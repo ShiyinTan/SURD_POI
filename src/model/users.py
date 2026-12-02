@@ -5,7 +5,8 @@ none: zeros. Same 17-block model, user query is zero.
 gnn: frozen snapshot vectors, trainable bias-free map into user_dim.
 
 A snapshot is usable for as_of only when data_cutoff, param_cutoff, and available_time
-are all <= as_of. The latest such snapshot wins. A missing row or a zero vector is missing.
+are all <= as_of. Among those, the greatest data_cutoff wins, then param_cutoff, then
+available_time. A missing row or a zero vector is missing.
 """
 
 import json
@@ -88,7 +89,9 @@ class SnapshotStore:
         usable = [snap for snap in self.snapshots if snap.usable(city, int(as_of))]
         if not usable:
             return None
-        usable.sort(key=lambda snap: (snap.available_time, snap.data_cutoff, snap.snapshot_id))
+        # Most recent graph that is already published. A later publish of an older
+        # graph does not beat a snapshot whose data cutoff is more recent.
+        usable.sort(key=lambda snap: (snap.data_cutoff, snap.param_cutoff, snap.available_time, snap.snapshot_id))
         return usable[-1]
 
     def gather(self, city, as_of, raw_user_keys):

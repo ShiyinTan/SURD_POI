@@ -13,7 +13,9 @@ timezone_name: Asia/Shanghai
 train_targets: all_prefixes
 eval_targets: last_only
 eval_manifest: null
-trust_row_order: true
+# false drops a sample whose history window overlaps a same-timestamp group.
+# true keeps source_index as the event order inside that group.
+trust_row_order: false
 max_history: 50
 
 encoder_dim: 32
@@ -36,7 +38,9 @@ seed: 0
 topk: [5, 10, 20]
 score_chunk: 4096
 
-# null picks the train target time at prior_cutoff_quantile (see src/data/massive_steps.py).
+# null picks the train target time at prior_cutoff_quantile (src/data/massive_steps.py resolve_cutoff).
+# The quantizer and prior use train rows with target_time < cutoff.
+# The auxiliary loss uses rows with as_of >= cutoff. as_of is the last history check-in.
 prior_cutoff: null
 prior_cutoff_quantile: 0.8
 kappa_n: 10.0

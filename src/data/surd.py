@@ -156,12 +156,21 @@ def encode_sources(quantizer, example, cache, cfg):
     return tuple(codes)
 
 
-def count_joint(quantizer, examples, cfg):
-    meta = quantizer["meta"]
+def _check_quantizer(meta, cfg):
     if meta["feature_version"] != FEATURE_VERSION:
         raise ValueError("quantizer feature version does not match the code")
-    if int(meta["n_clusters"]) != int(cfg["n_clusters"]):
-        raise ValueError("quantizer n_clusters does not match the config")
+    for key in ("n_clusters", "id_hash_dim", "hash_seed"):
+        if int(meta[key]) != int(cfg[key]):
+            raise ValueError(f"quantizer {key} {meta[key]} != config {cfg[key]}")
+    if abs(float(meta["summary_decay"]) - float(cfg["summary_decay"])) > 1e-12:
+        raise ValueError(
+            f"quantizer summary_decay {meta['summary_decay']} != config {cfg['summary_decay']}"
+        )
+
+
+def count_joint(quantizer, examples, cfg):
+    meta = quantizer["meta"]
+    _check_quantizer(meta, cfg)
     joint = Counter()
     cache = {}
     for example in examples:

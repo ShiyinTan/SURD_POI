@@ -3,9 +3,11 @@
 Time columns (float32, 6): hour sin/cos, weekday sin/cos, log(1+gap hours), gap_valid.
 Location columns (float32, 8): unit-sphere xyz, log(1+km), azimuth sin/cos, coord_valid, step_valid.
 
-Naive datetimes are civil time. Hour and weekday use that clock. Unix seconds use utc_offset_hours
-so snapshot cutoffs and as_of share one timeline. The first step of a window has gap_valid = 0 and
-step_valid = 0. Right-padding lives in collate_prefixes, not in the example.
+Naive datetimes are civil time. Hour is continuous (hour + minute/60 + second/3600). Weekday uses
+datetime.weekday(), so Monday is 0. Unix seconds use utc_offset_hours so snapshot cutoffs and as_of
+share one timeline. The first step of a window has gap_valid = 0 and step_valid = 0, including when
+max_history dropped earlier check-ins. Latitude outside [-90, 90] or longitude outside [-180, 180]
+is missing. Right-padding lives in collate_prefixes, not in the example.
 """
 
 import math
@@ -70,11 +72,14 @@ def azimuth_sin_cos(phi1, lam1, phi2, lam2):
 
 
 def _finite_pair(lat, lon):
+    """A usable coordinate. Out-of-range values are missing, same as null."""
     if lat is None or lon is None:
         return None
     lat = float(lat)
     lon = float(lon)
     if not math.isfinite(lat) or not math.isfinite(lon):
+        return None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
         return None
     return lat, lon
 

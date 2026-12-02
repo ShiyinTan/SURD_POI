@@ -1,7 +1,7 @@
 """Fit the city vocab, prefix examples, quantizer, and 26-d SURD prior.
 
-    python scripts/prepare.py --config configs/city.yaml --out artifacts/shanghai
-    python scripts/prepare.py --config configs/city.yaml --synthetic --out artifacts/synthetic
+    python3 scripts/prepare.py --config configs/city.yaml --out artifacts/shanghai
+    python3 scripts/prepare.py --config configs/city.yaml --synthetic --out artifacts/synthetic
 """
 
 import argparse
@@ -42,15 +42,18 @@ def prepare(cfg, splits, out_dir):
         raise ValueError("splits need a train key")
     vocab = fit_city_vocab(splits["train"], cfg)
     manifest_index = {}
+    manifest_venues = {}
     declared = []
     if cfg["eval_targets"] == "manifest":
-        manifest_index, declared = load_eval_manifest(cfg["eval_manifest"])
-    examples, stats = build_all_examples(splits, vocab, cfg, manifest_index)
+        manifest_index, declared, manifest_venues = load_eval_manifest(cfg["eval_manifest"], cfg["city"])
+    examples, stats = build_all_examples(splits, vocab, cfg, manifest_index, manifest_venues)
     if not examples["train"]:
         raise ValueError("no closed-set training examples")
     cutoff = resolve_cutoff(examples["train"], cfg)
     reference = reference_examples(examples["train"], cutoff)
     quantizer = fit_four_source_quantizers(reference, cfg)
+    # Rows in the fit satisfy target_time < cutoff. The loss later uses as_of >= cutoff.
+    quantizer["meta"]["reference_cutoff"] = int(cutoff)
     joint = count_joint(quantizer, reference, cfg)
     prior = make_26d_prior_from_marginals(
         joint, vocab.n_poi, float(cfg["kappa_n"]), float(cfg["kappa_I"]), cutoff
@@ -64,7 +67,12 @@ def prepare(cfg, splits, out_dir):
     manifest_report = None
     if declared:
         flat = [example for rows in examples.values() for example in rows]
-        manifest_report = reconcile_manifest(flat, declared, vocab)
+        mismatch_keys = [
+            tuple(key)
+            for split_stats in stats.values()
+            for key in split_stats["manifest_venue_mismatch_keys"]
+        ]
+        manifest_report = reconcile_manifest(flat, declared, vocab, mismatch_keys)
     manifest = {
         "city": cfg["city"],
         "cutoff": cutoff,

@@ -1,7 +1,7 @@
 """Train the full-vocabulary scorer and keep the best validation NDCG@10.
 
-    python scripts/train.py --config configs/city.yaml --data artifacts/synthetic
-    python scripts/train.py --config configs/city.yaml --data artifacts/synthetic --epochs 1 --max-steps 2
+    python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic
+    python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic --epochs 1 --max-steps 2
 """
 
 import argparse
@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.config import load_config, set_seed
-from src.data.features import FEATURE_VERSION, iter_batches
+from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS, iter_batches
 from src.data.massive_steps import load_examples, load_vocab
 from src.data.surd import load_prior, torch_prior
 from src.evaluate import run_ranking
@@ -103,6 +103,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             "vocab_fingerprint": vocab.fingerprint(),
             "block_signature": model.signature,
             "feature_version": FEATURE_VERSION,
+            "time_fields": list(TIME_FIELDS),
+            "loc_fields": list(LOC_FIELDS),
             "user_mode": cfg["user_mode"],
             "snapshot_manifest": snapshot_text,
             "prior_cutoff": prior.cutoff,

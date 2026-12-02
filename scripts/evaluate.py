@@ -1,7 +1,7 @@
 """Score a fixed split with exact full-vocabulary ranks.
 
-    python scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/synthetic/checkpoints/best.pt
-    python scripts/evaluate.py --data artifacts/synthetic --ckpt ... --split test
+    python3 scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/synthetic/checkpoints/best.pt
+    python3 scripts/evaluate.py --data artifacts/synthetic --ckpt ... --split test
 """
 
 import argparse
@@ -16,13 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.data.features import FEATURE_VERSION
+from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS
 from src.data.massive_steps import load_examples, load_vocab
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS, history_widths, block_signature
 from src.model.objectives import PriorDecoder
 from src.model.recommender import build_recommender
-from src.model.users import load_snapshot_dir
+from src.model.users import dumps_manifest, load_snapshot_dir
 
 
 def load_for_eval(data_dir, ckpt_path):
@@ -34,6 +34,8 @@ def load_for_eval(data_dir, ckpt_path):
         raise ValueError("checkpoint vocab fingerprint != vocab.json")
     if ckpt["feature_version"] != FEATURE_VERSION:
         raise ValueError("checkpoint feature version != this code")
+    if list(ckpt.get("time_fields", [])) != list(TIME_FIELDS) or list(ckpt.get("loc_fields", [])) != list(LOC_FIELDS):
+        raise ValueError("checkpoint time/location columns do not match this code")
     expected = block_signature(history_widths(cfg.get("history_widths")), int(cfg["user_dim"]))
     if ckpt["block_signature"] != expected:
         raise ValueError("checkpoint block layout does not match its config")
@@ -48,6 +50,8 @@ def load_for_eval(data_dir, ckpt_path):
         started = time.perf_counter()
         store = load_snapshot_dir(cfg["snapshot_dir"])
         graph_seconds = time.perf_counter() - started
+        if dumps_manifest(store) != ckpt.get("snapshot_manifest"):
+            raise ValueError("checkpoint snapshot manifest does not match snapshot_dir")
     model = build_recommender(cfg, vocab, store)
     model.load_state_dict(ckpt["model"])
     # Ranking does not use the redundancy head. Loading it checks the checkpoint is complete.
@@ -82,7 +86,7 @@ def evaluate(data_dir, ckpt_path, split):
         "user_vector_coverage": user_coverage,
         "coverage": manifest["coverage"].get(split),
         "timing": timing,
-        "known_user_note": "known_user is uid != 0; user_vector_coverage is the provider mask",
+        "known_user_note": "known_user is the provider mask (a usable user vector). user_vector_coverage is that mask's mean.",
     }
     return report
 

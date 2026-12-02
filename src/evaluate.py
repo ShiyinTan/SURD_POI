@@ -110,7 +110,6 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device):
         timing = {"samples_per_s": 0.0, "latency_p50": 0.0, "latency_p95": 0.0, "n": 0}
         return empty, {}, timing, 0.0
     ranks = []
-    known = []
     head = []
     covered = []
     latencies = []
@@ -123,15 +122,14 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device):
         rank = true_ranks(query, model.W, model.b, batch.y, int(cfg["score_chunk"]))
         latencies.append(time.perf_counter() - tick)
         ranks.append(rank.detach().cpu())
-        known.append((batch.uid != 0).detach().cpu())
         labels = batch.y.detach().cpu().tolist()
-        head.append(torch.tensor([float(poi_counts[int(y)]) >= float(head_min) for y in labels]))
+        head.append(torch.tensor([float(poi_counts[int(y)]) >= float(head_min) for y in labels], dtype=torch.bool))
+        # Known user = a usable vector, for lookup, gnn, and none. uid != 0 is only the lookup id.
         _, mask = model.user_provider(batch)
         covered.append((mask.squeeze(-1) > 0).detach().cpu())
         seen += batch.poi.shape[0]
     elapsed = time.perf_counter() - started
     ranks = torch.cat(ranks)
-    known = torch.cat(known)
     head = torch.cat(head)
     covered = torch.cat(covered)
     latency = np.asarray(latencies, dtype=np.float64)
@@ -146,8 +144,8 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device):
         {
             "head_poi": head,
             "tail_poi": ~head,
-            "known_user": known,
-            "unknown_user": ~known,
+            "known_user": covered,
+            "unknown_user": ~covered,
         },
         ks,
     )

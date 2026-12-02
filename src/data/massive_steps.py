@@ -5,7 +5,8 @@ Category input ids use their own PAD 0 / UNK 1. User id 0 is unknown.
 Output rows are train venues sorted by venue id. The same (user, trail) in two splits is reported
 and not merged. Exact duplicate rows are dropped. Adjacent visits to the same POI at different
 times stay. With trust_row_order false, a sample whose window overlaps a same-timestamp group is
-dropped and counted.
+dropped and counted. A manifest venue that disagrees with the event is dropped and counted; it is
+not an OOV target and it is not in the coverage denominator.
 """
 
 import hashlib
@@ -16,7 +17,7 @@ from datetime import datetime
 import numpy as np
 import torch
 
-from src.data.features import FEATURE_VERSION, make_example, parse_timestamp, to_unix
+from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS, make_example, parse_timestamp, to_unix
 
 PAD = 0
 UNK = 1
@@ -234,12 +235,15 @@ def trail_key_conflicts(splits):
     return conflicts
 
 
-def load_eval_manifest(path):
+def load_eval_manifest(path, city=None):
     with open(path, encoding="utf-8") as handle:
         rows = json.load(handle)
     index = defaultdict(list)
     declared = []
+    venues = {}
     for row in rows:
+        if city is not None and row.get("city") not in (None, "") and str(row["city"]) != str(city):
+            raise ValueError(f"manifest city {row['city']} != {city}")
         user = row["user_id"]
         if isinstance(user, str) and user.lstrip("-").isdigit():
             user = int(user)
@@ -247,33 +251,52 @@ def load_eval_manifest(path):
         target_index = int(row["target_index"])
         split = row["split"]
         index[(split, user, trail)].append(target_index)
-        declared.append((split, user, trail, target_index, row.get("venue_id")))
-    return index, declared
+        venue = row.get("venue_id")
+        declared.append((split, user, trail, target_index, venue))
+        if venue not in (None, ""):
+            key = (split, user, trail, target_index)
+            venue = int(venue)
+            if key in venues and venues[key] != venue:
+                raise ValueError(f"manifest lists two venues for {key}")
+            venues[key] = venue
+    return index, declared, venues
 
 
-def reconcile_manifest(examples, declared, vocab):
+def reconcile_manifest(examples, declared, vocab, mismatch_keys=None):
     have = {
         (ex["split"], ex["user_id"], str(ex["trail_id"]), int(ex["target_index"])) for ex in examples
     }
-    matched = oov = missing = 0
+    mismatch_keys = {tuple(key) for key in (mismatch_keys or [])}
+    matched = oov = missing = mismatch = 0
     for split, user, trail, target_index, venue in declared:
         key = (split, user, trail, target_index)
-        if key in have:
+        if key in mismatch_keys:
+            mismatch += 1
+        elif key in have:
             matched += 1
         elif venue is not None and int(venue) not in vocab.poi_to_out:
             oov += 1
         else:
             missing += 1
-    return {"manifest": len(declared), "matched": matched, "oov": oov, "missing": missing}
+    return {
+        "manifest": len(declared),
+        "matched": matched,
+        "oov": oov,
+        "venue_mismatch": mismatch,
+        "missing": missing,
+    }
 
 
-def build_split(rows, split, vocab, cfg, manifest_index):
+def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None):
+    manifest_venues = manifest_venues or {}
     stats = {
         "n_rows": len(rows),
         "n_duplicate_rows": 0,
         "n_tie_groups": 0,
         "n_target_positions": 0,
         "n_tie_excluded": 0,
+        "n_manifest_venue_mismatch": 0,
+        "manifest_venue_mismatch_keys": [],
         "n_oov_targets": 0,
         "n_closed": 0,
     }
@@ -293,6 +316,12 @@ def build_split(rows, split, vocab, cfg, manifest_index):
                 stats["n_tie_excluded"] += 1
                 continue
             target = events[target_index]
+            venue_key = (split, user_id, str(trail_id), int(target_index))
+            expected = manifest_venues.get(venue_key)
+            if expected is not None and int(target["venue_id"]) != int(expected):
+                stats["n_manifest_venue_mismatch"] += 1
+                stats["manifest_venue_mismatch_keys"].append(list(venue_key))
+                continue
             if int(target["venue_id"]) not in vocab.poi_to_out:
                 stats["n_oov_targets"] += 1
                 continue
@@ -312,16 +341,23 @@ def build_split(rows, split, vocab, cfg, manifest_index):
             )
             examples.append(example)
     stats["n_closed"] = len(examples)
-    stats["n_valid_targets"] = stats["n_target_positions"] - stats["n_tie_excluded"]
+    # Coverage denominator: requested targets that are ordered and agree with the manifest.
+    # OOV targets stay in this count. Tie drops and venue mismatches do not.
+    stats["n_valid_targets"] = (
+        stats["n_target_positions"] - stats["n_tie_excluded"] - stats["n_manifest_venue_mismatch"]
+    )
     return examples, stats
 
 
-def build_all_examples(splits, vocab, cfg, manifest_index=None):
+def build_all_examples(splits, vocab, cfg, manifest_index=None, manifest_venues=None):
     manifest_index = manifest_index or {}
+    manifest_venues = manifest_venues or {}
     examples = {}
     stats = {}
     for split, rows in splits.items():
-        examples[split], stats[split] = build_split(rows, split, vocab, cfg, manifest_index)
+        examples[split], stats[split] = build_split(
+            rows, split, vocab, cfg, manifest_index, manifest_venues
+        )
     return examples, stats
 
 
@@ -362,6 +398,8 @@ def save_examples(path, examples, fingerprint):
     torch.save(
         {
             "feature_version": FEATURE_VERSION,
+            "time_fields": list(TIME_FIELDS),
+            "loc_fields": list(LOC_FIELDS),
             "vocab_fingerprint": fingerprint,
             "splits": examples,
         },
@@ -375,6 +413,8 @@ def load_examples(path, fingerprint):
         raise ValueError(
             f"feature version {blob['feature_version']} != {FEATURE_VERSION}; rebuild examples"
         )
+    if list(blob.get("time_fields", [])) != list(TIME_FIELDS) or list(blob.get("loc_fields", [])) != list(LOC_FIELDS):
+        raise ValueError("example time/location columns do not match this code; rebuild examples")
     if blob["vocab_fingerprint"] != fingerprint:
         raise ValueError("examples were built for a different vocab")
     return blob["splits"]

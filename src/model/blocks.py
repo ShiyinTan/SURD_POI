@@ -147,7 +147,7 @@ class SourceEncoder(nn.Module):
             {name: CausalEncoder(d_model, n_layers, n_heads, d_ff) for name in SOURCES}
         )
 
-    def forward(self, batch):
+    def forward(self, batch, return_states=False):
         length = batch.poi.shape[1]
         if length > self.max_history:
             raise ValueError(f"prefix length {length} exceeds max_history {self.max_history}")
@@ -158,13 +158,19 @@ class SourceEncoder(nn.Module):
             "T": self.time_proj(batch.time) + pos,
             "L": self.loc_proj(batch.loc) + pos,
         }
+        # True = ignore. Right-padding, so the last valid step is the readout.
         padding = ~batch.valid
         last = last_valid_index(batch.valid)
         hidden = {}
+        full = {}
         rows = torch.arange(batch.poi.shape[0], device=batch.poi.device)
         for name in SOURCES:
             states = self.encoders[name](tokens[name], padding)
             hidden[name] = states[rows, last]
+            if return_states:
+                full[name] = states
+        if return_states:
+            return hidden, full
         return hidden
 
 

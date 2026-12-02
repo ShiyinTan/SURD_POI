@@ -1,8 +1,9 @@
 """Acceptance checks from the scoring spec. Run from the repo root:
 
-    python tests/test_contract.py
+    python3 tests/test_contract.py
 """
 
+import json
 import sys
 import tempfile
 import unittest
@@ -25,6 +26,7 @@ from src.data.massive_steps import (
     build_split,
     depends_on_tie,
     fit_city_vocab,
+    load_eval_manifest,
     reconcile_manifest,
     target_positions,
     tie_spans,
@@ -95,6 +97,10 @@ class TestFeatures(unittest.TestCase):
         self.assertEqual(loc[3, 6], 0.0)
         self.assertEqual(loc[3, 7], 0.0)
         self.assertEqual(cats[2], "")
+        bad = [{"venue_id": 1, "category_id": "food", "time": start, "lat": 999.0, "lon": 10.0}]
+        _, _, _, bad_loc = prefix_arrays(bad)
+        self.assertEqual(float(bad_loc[0, 6]), 0.0)
+        self.assertEqual(float(bad_loc[0, 3]), 0.0)
 
     def test_all_prefix_and_future_does_not_enter_history(self):
         rows = []
@@ -115,6 +121,19 @@ class TestFeatures(unittest.TestCase):
         self.assertTrue(torch.equal(torch.from_numpy(last["time"]), torch.from_numpy(alt[-1]["time"])))
         self.assertTrue(torch.equal(torch.from_numpy(last["loc"]), torch.from_numpy(alt[-1]["loc"])))
         self.assertNotEqual(int(last["y"]), int(alt[-1]["y"]))
+
+    def test_truncated_window_clears_the_first_step(self):
+        config = cfg()
+        config["max_history"] = 2
+        rows = [row("t", 1, 10 + i, "food", i, lat=31.2 + 0.01 * i, lon=121.4, source=i) for i in range(5)]
+        vocab = fit_city_vocab(rows, config)
+        examples, _ = build_split(rows, "train", vocab, config, {})
+        last = examples[-1]
+        self.assertEqual(last["raw_poi"], [12, 13])
+        self.assertEqual(float(last["time"][0, 5]), 0.0)
+        self.assertEqual(float(last["loc"][0, 7]), 0.0)
+        self.assertEqual(float(last["time"][1, 5]), 1.0)
+        self.assertEqual(float(last["loc"][1, 7]), 1.0)
 
     def test_tie_exclusion_and_duplicates(self):
         config = cfg()
@@ -182,8 +201,41 @@ class TestFeatures(unittest.TestCase):
         index = {("validation", 7, "t"): [3]}
         examples, _ = build_split(rows, "validation", vocab, config, index)
         report = reconcile_manifest(examples, declared[:1], vocab)
-        self.assertEqual(report, {"manifest": 1, "matched": 1, "oov": 0, "missing": 0})
+        self.assertEqual(
+            report, {"manifest": 1, "matched": 1, "oov": 0, "venue_mismatch": 0, "missing": 0}
+        )
         self.assertEqual(target_positions(4, "train", config, {}, 7, "t"), [1, 2, 3])
+        wrong = {("validation", 7, "t", 3): 27}
+        dropped, bad = build_split(rows, "validation", vocab, config, index, wrong)
+        self.assertEqual(bad["n_manifest_venue_mismatch"], 1)
+        self.assertEqual(bad["n_closed"], 0)
+        self.assertEqual(bad["n_valid_targets"], 0)
+        books = reconcile_manifest(
+            dropped, [("validation", 7, "t", 3, 27)], vocab, {("validation", 7, "t", 3)}
+        )
+        self.assertEqual(books["venue_mismatch"], 1)
+        self.assertEqual(
+            books["matched"] + books["oov"] + books["missing"] + books["venue_mismatch"],
+            books["manifest"],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "split": "test",
+                            "user_id": 7,
+                            "trail_id": "t",
+                            "target_index": 3,
+                            "venue_id": 83,
+                            "city": "beijing",
+                        }
+                    ]
+                )
+            )
+            with self.assertRaises(ValueError):
+                load_eval_manifest(path, "shanghai")
 
 
 class TestSurd(unittest.TestCase):
@@ -238,6 +290,43 @@ class TestModel(unittest.TestCase):
         self.assertEqual(query.shape[-1], 128)
         again = self.model.encode_query(batch)
         self.assertTrue(torch.allclose(query, again))
+
+    def test_gates_start_open(self):
+        for gate in self.model.blocks.gate:
+            self.assertEqual(float(gate.weight.detach().abs().sum()), 0.0)
+            self.assertEqual(float(gate.bias.detach().abs().sum()), 0.0)
+        self.assertEqual(float(self.model.user_gate.weight.detach().abs().sum()), 0.0)
+        self.assertEqual(float(self.model.user_gate.bias.detach().abs().sum()), 0.0)
+
+    def test_sources_do_not_cross_and_attention_is_causal(self):
+        example = max(self.examples, key=lambda item: len(item["poi"]))
+        self.assertGreaterEqual(len(example["poi"]), 2)
+        batch = collate_prefixes([example], "shanghai")
+        _, before = self.model.encoder(batch, return_states=True)
+        query = self.model.encode_query(batch)
+        mutated = collate_prefixes([example], "shanghai")
+        mutated.poi = mutated.poi.clone()
+        last = int(mutated.poi[0, -1])
+        mutated.poi[0, -1] = 1 if last != 1 else 2
+        _, after = self.model.encoder(mutated, return_states=True)
+        self.assertTrue(torch.allclose(before["P"][:, :-1], after["P"][:, :-1], atol=1e-6))
+        self.assertFalse(torch.allclose(before["P"][:, -1], after["P"][:, -1], atol=1e-5))
+        for name in ("C", "T", "L"):
+            self.assertTrue(torch.allclose(before[name], after[name], atol=1e-6))
+        query2 = self.model.encode_query(mutated)
+
+        def sl(name):
+            start = 0
+            for spec in self.model.signature["blocks"]:
+                width = spec["width"]
+                if spec["name"] == name:
+                    return slice(start, start + width)
+                start += width
+            raise AssertionError(name)
+
+        self.assertTrue(torch.allclose(query[:, sl("TL")], query2[:, sl("TL")], atol=1e-5))
+        self.assertTrue(torch.allclose(query[:, sl("C")], query2[:, sl("C")], atol=1e-5))
+        self.assertFalse(torch.allclose(query[:, sl("P")], query2[:, sl("P")], atol=1e-5))
 
     def test_user_block_difference_and_unknown_user(self):
         base = self.examples[0]
@@ -376,8 +465,9 @@ class TestSnapshots(unittest.TestCase):
         store = SnapshotStore([early, late, unpublished])
         self.assertIsNone(store.latest("shanghai", 1))
         self.assertEqual(store.latest("shanghai", 2).snapshot_id, "early")
-        # Published at time 3, so a sample at time 2 still cannot see it; time 4 can.
-        self.assertEqual(store.latest("shanghai", 4).snapshot_id, "held")
+        # held is published by time 4, and its graph is older than early. early wins.
+        self.assertTrue(unpublished.usable("shanghai", 4))
+        self.assertEqual(store.latest("shanghai", 4).snapshot_id, "early")
         self.assertEqual(store.latest("shanghai", 5).snapshot_id, "late")
         config = cfg()
         rows = [row("t", 7, 1, "food", 0, source=0), row("t", 7, 2, "food", 1, source=1)]
