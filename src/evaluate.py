@@ -1,0 +1,155 @@
+"""Exact full-vocabulary ranks and top-k.
+
+Ties keep the smaller output row. Block top-k uses the same rule, so it matches a full sort
+when the scores are exact. Rank is 1-based. With one relevant POI, Recall@K is a hit,
+NDCG@K is 1/log2(rank+1) on a hit, and MRR is 1/rank.
+"""
+
+import time
+
+import numpy as np
+import torch
+
+from src.data.features import iter_batches
+from src.model.blocks import history_widths
+
+
+def _order_scores(scores, indices, k):
+    # Sort by index first, then by score. Stable score order keeps the smaller index on a tie.
+    by_index = torch.argsort(indices, dim=-1, descending=False, stable=True)
+    scores = scores.gather(1, by_index)
+    indices = indices.gather(1, by_index)
+    by_score = torch.argsort(scores, dim=-1, descending=True, stable=True)[:, :k]
+    return scores.gather(1, by_score), indices.gather(1, by_score)
+
+
+def exact_blockwise_topk(query, weight, bias, k, chunk=4096):
+    rows = weight.shape[0]
+    if k < 1 or k > rows:
+        raise ValueError(f"k must be in 1..{rows}, got {k}")
+    best_scores = None
+    best_index = None
+    for start in range(0, rows, chunk):
+        end = min(start + chunk, rows)
+        scores = query @ weight[start:end].T + bias[start:end]
+        local = torch.arange(end - start, device=query.device).view(1, -1).expand(query.shape[0], -1)
+        take = min(k, end - start)
+        picked_scores, picked_local = _order_scores(scores, local, take)
+        picked_index = picked_local + start
+        if best_scores is None:
+            best_scores, best_index = picked_scores, picked_index
+            continue
+        merged_scores = torch.cat([best_scores, picked_scores], dim=1)
+        merged_index = torch.cat([best_index, picked_index], dim=1)
+        best_scores, best_index = _order_scores(merged_scores, merged_index, k)
+    return best_scores, best_index
+
+
+def true_ranks(query, weight, bias, labels, chunk=4096):
+    true = (query * weight.index_select(0, labels)).sum(-1) + bias.index_select(0, labels)
+    ranks = torch.ones(labels.shape[0], dtype=torch.long, device=query.device)
+    span = torch.arange(weight.shape[0], device=query.device)
+    for start in range(0, weight.shape[0], chunk):
+        end = min(start + chunk, weight.shape[0])
+        scores = query @ weight[start:end].T + bias[start:end]
+        index = span[start:end].view(1, -1)
+        not_self = index != labels[:, None]
+        ahead = (scores > true[:, None]) & not_self
+        tie_ahead = (scores == true[:, None]) & (index < labels[:, None])
+        ranks = ranks + (ahead | tie_ahead).sum(dim=1)
+    return ranks
+
+
+def ranking_metrics(ranks, ks):
+    ranks = ranks.float()
+    out = {"n": int(ranks.numel()), "mrr": (1.0 / ranks).mean().item() if ranks.numel() else 0.0}
+    for k in ks:
+        hit = ranks <= k
+        out[f"recall@{k}"] = hit.float().mean().item() if ranks.numel() else 0.0
+        gain = torch.where(hit, 1.0 / torch.log2(ranks + 1.0), torch.zeros_like(ranks))
+        out[f"ndcg@{k}"] = gain.mean().item() if ranks.numel() else 0.0
+    return out
+
+
+def coverage_counts(n_targets, n_closed):
+    n_targets = int(n_targets)
+    n_closed = int(n_closed)
+    return {
+        "n_targets": n_targets,
+        "n_closed": n_closed,
+        "n_oov": n_targets - n_closed,
+        "coverage": (n_closed / n_targets) if n_targets else 0.0,
+    }
+
+
+def metrics_by_mask(ranks, masks, ks):
+    report = {}
+    for name, mask in masks.items():
+        report[name] = ranking_metrics(ranks[mask], ks) if int(mask.sum()) else {"n": 0}
+    return report
+
+
+@torch.no_grad()
+def predict_topk(model, batch, vocab, k, chunk):
+    query = model.encode_query(batch)
+    scores, index = exact_blockwise_topk(query, model.W, model.b, k, chunk)
+    return vocab.decode_output(index), scores
+
+
+def output_dim_ok(cfg):
+    widths = history_widths(cfg.get("history_widths"))
+    return sum(widths) + int(cfg["user_dim"]) == int(cfg["output_dim"])
+
+
+@torch.no_grad()
+def run_ranking(model, examples, poi_counts, head_min, cfg, device):
+    model.eval()
+    ks = tuple(int(k) for k in cfg["topk"])
+    if not examples:
+        empty = ranking_metrics(torch.zeros(0), ks)
+        timing = {"samples_per_s": 0.0, "latency_p50": 0.0, "latency_p95": 0.0, "n": 0}
+        return empty, {}, timing, 0.0
+    ranks = []
+    known = []
+    head = []
+    covered = []
+    latencies = []
+    started = time.perf_counter()
+    seen = 0
+    for batch in iter_batches(examples, int(cfg["batch_size"]), cfg["city"]):
+        batch.to(device)
+        tick = time.perf_counter()
+        query = model.encode_query(batch)
+        rank = true_ranks(query, model.W, model.b, batch.y, int(cfg["score_chunk"]))
+        latencies.append(time.perf_counter() - tick)
+        ranks.append(rank.detach().cpu())
+        known.append((batch.uid != 0).detach().cpu())
+        labels = batch.y.detach().cpu().tolist()
+        head.append(torch.tensor([float(poi_counts[int(y)]) >= float(head_min) for y in labels]))
+        _, mask = model.user_provider(batch)
+        covered.append((mask.squeeze(-1) > 0).detach().cpu())
+        seen += batch.poi.shape[0]
+    elapsed = time.perf_counter() - started
+    ranks = torch.cat(ranks)
+    known = torch.cat(known)
+    head = torch.cat(head)
+    covered = torch.cat(covered)
+    latency = np.asarray(latencies, dtype=np.float64)
+    timing = {
+        "samples_per_s": seen / elapsed if elapsed else 0.0,
+        "latency_p50": float(np.percentile(latency, 50)),
+        "latency_p95": float(np.percentile(latency, 95)),
+        "n": seen,
+    }
+    grouped = metrics_by_mask(
+        ranks,
+        {
+            "head_poi": head,
+            "tail_poi": ~head,
+            "known_user": known,
+            "unknown_user": ~known,
+        },
+        ks,
+    )
+    coverage = float(covered.float().mean()) if covered.numel() else 0.0
+    return ranking_metrics(ranks, ks), grouped, timing, coverage

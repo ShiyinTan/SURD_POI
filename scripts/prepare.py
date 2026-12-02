@@ -1,0 +1,112 @@
+"""Fit the city vocab, prefix examples, quantizer, and 26-d SURD prior.
+
+    python scripts/prepare.py --config configs/city.yaml --out artifacts/shanghai
+    python scripts/prepare.py --config configs/city.yaml --synthetic --out artifacts/synthetic
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.config import load_config
+from src.data.massive_steps import (
+    build_all_examples,
+    fit_city_vocab,
+    head_threshold,
+    load_city_tabular,
+    load_eval_manifest,
+    reconcile_manifest,
+    reference_examples,
+    resolve_cutoff,
+    save_examples,
+    save_vocab,
+    trail_key_conflicts,
+    train_poi_counts,
+)
+from src.data.surd import count_joint, fit_four_source_quantizers, make_26d_prior_from_marginals, save_prior, save_quantizer
+from src.data.synthetic import make_synthetic_splits
+from src.evaluate import coverage_counts
+
+
+def prepare(cfg, splits, out_dir):
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if "train" not in splits:
+        raise ValueError("splits need a train key")
+    vocab = fit_city_vocab(splits["train"], cfg)
+    manifest_index = {}
+    declared = []
+    if cfg["eval_targets"] == "manifest":
+        manifest_index, declared = load_eval_manifest(cfg["eval_manifest"])
+    examples, stats = build_all_examples(splits, vocab, cfg, manifest_index)
+    if not examples["train"]:
+        raise ValueError("no closed-set training examples")
+    cutoff = resolve_cutoff(examples["train"], cfg)
+    reference = reference_examples(examples["train"], cutoff)
+    quantizer = fit_four_source_quantizers(reference, cfg)
+    joint = count_joint(quantizer, reference, cfg)
+    prior = make_26d_prior_from_marginals(
+        joint, vocab.n_poi, float(cfg["kappa_n"]), float(cfg["kappa_I"]), cutoff
+    )
+    counts = train_poi_counts(examples["train"], vocab.n_poi)
+    threshold = head_threshold(counts, cfg["head_quantile"])
+    conflicts = trail_key_conflicts(splits)
+    coverage = {
+        split: coverage_counts(stats[split]["n_valid_targets"], stats[split]["n_closed"]) for split in stats
+    }
+    manifest_report = None
+    if declared:
+        flat = [example for rows in examples.values() for example in rows]
+        manifest_report = reconcile_manifest(flat, declared, vocab)
+    manifest = {
+        "city": cfg["city"],
+        "cutoff": cutoff,
+        "head_min_count": threshold,
+        "poi_train_count": counts.tolist(),
+        "conflicts": conflicts,
+        "stats": stats,
+        "coverage": coverage,
+        "manifest_report": manifest_report,
+        "n_reference": len(reference),
+        "prior_max_abs_gap": prior["max_abs_gap"],
+        "n_prior_rows": int(prior["valid"].sum()),
+        "vocab_fingerprint": vocab.fingerprint(),
+    }
+    save_vocab(out_dir / "vocab.json", vocab)
+    save_examples(out_dir / "examples.pt", examples, vocab.fingerprint())
+    save_quantizer(out_dir / "quantizer.npz", quantizer)
+    save_prior(out_dir / "prior.npz", prior)
+    with open(out_dir / "manifest.json", "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2)
+        handle.write("\n")
+    with open(out_dir / "config.yaml", "w", encoding="utf-8") as handle:
+        yaml.safe_dump(cfg, handle, sort_keys=False)
+    return manifest
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Prepare one city for SURD scoring")
+    parser.add_argument("--config", default="configs/city.yaml")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--synthetic", action="store_true")
+    args = parser.parse_args()
+    cfg = load_config(args.config)
+    if args.synthetic:
+        splits = make_synthetic_splits(cfg["seed"])
+    else:
+        splits = load_city_tabular(
+            cfg["dataset_id"], cfg["dataset_config"], cfg.get("revision"), cfg["category_field"]
+        )
+    manifest = prepare(cfg, splits, args.out)
+    print(json.dumps({k: manifest[k] for k in ("cutoff", "coverage", "n_reference", "n_prior_rows", "prior_max_abs_gap", "conflicts")}, indent=2))
+
+
+if __name__ == "__main__":
+    main()
