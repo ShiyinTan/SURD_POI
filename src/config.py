@@ -114,6 +114,14 @@ def load_config(path):
         raise ValueError("distance_km must be positive")
     if "multihop_hops" in cfg and int(cfg["multihop_hops"]) < 2:
         raise ValueError("multihop_hops must be >= 2")
+    if "early_stop_patience" in cfg:
+        patience = cfg["early_stop_patience"]
+        if isinstance(patience, bool) or int(patience) < 0:
+            raise ValueError("early_stop_patience must be an integer >= 0")
+    if "epochs" in cfg:
+        epochs = cfg["epochs"]
+        if isinstance(epochs, bool) or int(epochs) < 1:
+            raise ValueError("epochs must be an integer >= 1")
     if "collab_min_overlap" in cfg:
         overlap = cfg["collab_min_overlap"]
         if isinstance(overlap, bool) or int(overlap) < 1:

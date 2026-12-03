@@ -1,6 +1,8 @@
 # Climb plan
 
-One city at a time. Tokyo is first. Do not start another city's climb until this one is adopted. Adoption means the user says a setting may become that city's default. Until then, `configs/city.yaml` and every `configs/<city>/base.yaml` keep new flags off. A lever is turned on only in `configs/<city>/<setting>.yaml`.
+One city at a time. Beijing is the active climb: 573 trails and 1470 check-ins, the smallest Massive-STEPS city. Do not start the next city until the user reviews Beijing. Tokyo stays the measured reference above and is not the city being trained. Adoption means the user says a setting may become that city's default. Until then, `configs/city.yaml` and every `configs/<city>/base.yaml` keep new signal flags off. A lever is turned on only in `configs/<city>/<setting>.yaml`.
+
+The training budget is global, in `configs/city.yaml`: `epochs: 100` and `early_stop_patience: 30`. Patience counts epochs that do not strictly raise the tracked metric. A tie still replaces `checkpoints/best.pt`. `0` would run every epoch. Do not set a different budget in a city or setting yaml.
 
 Target, Massive-STEPS STHGCN on Tokyo: Acc@1 0.250, Acc@5 0.432, NDCG@5 0.350. Acc@K is Recall@K. A run beats the target only when all three are at or above those numbers on the test split, with `test_context: train` and `select_by: val`. `select_by: test` is not a win.
 

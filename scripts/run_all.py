@@ -549,6 +549,8 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
             "best_val_ndcg@10": trained.get("best_val_ndcg@10"),
             "best_test_ndcg@10": trained.get("best_test_ndcg@10"),
             "epochs_ran": len(history),
+            "early_stop_patience": trained.get("early_stop_patience"),
+            "early_stopped": trained.get("early_stopped"),
             "train_loss": last.get("train_loss"),
             "history": history,
         }
