@@ -129,6 +129,13 @@ class TestDefaults(unittest.TestCase):
         self.assertIs(fpmc["use_collab"], False)
         self.assertIs(fpmc["use_pair"], False)
         self.assertIs(fpmc["use_user_transition"], False)
+        self.assertIs(fpmc["use_tfidf"], False)
+        tfidf = load_config(ROOT / "configs" / "tokyo" / "tfidf.yaml")
+        self.assertIs(tfidf["use_tfidf"], True)
+        self.assertIs(tfidf["use_user_popularity"], False)
+        for flag in SIGNAL_FLAGS:
+            if flag != "use_tfidf":
+                self.assertIs(tfidf[flag], False)
         early = load_config(ROOT / "configs" / "tokyo" / "all-early.yaml")
         self.assertIs(early["use_transition"], True)
         self.assertIs(early["use_multihop"], True)
@@ -136,6 +143,7 @@ class TestDefaults(unittest.TestCase):
         self.assertIs(early["use_user_recency"], False)
         self.assertIs(early["use_collab"], False)
         self.assertIs(early["use_pair"], False)
+        self.assertIs(early["use_tfidf"], False)
 
     def test_bad_switch_is_rejected(self):
         raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
@@ -352,6 +360,33 @@ class TestModelSignals(unittest.TestCase):
         self.assertEqual(float(index.collab_counts(uid, stamp, 2).sum()), 0.0)
         self.assertTrue(torch.allclose(parts["use_pair"][0], torch.from_numpy(np.log1p(pair)), atol=1e-5))
         self.assertTrue(torch.allclose(parts["use_collab"][0], torch.from_numpy(np.log1p(collab)), atol=1e-5))
+
+    def test_tfidf_is_user_minus_global_log1p(self):
+        config = cfg()
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 2, source=1),
+            row(1, 10, 4, source=2),
+            row(2, 10, 1, source=3),
+            row(2, 10, 3, source=4),
+            row(2, 12, 5, source=5),
+        ]
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        examples, _stats = build_all_examples({"train": rows}, vocab, config)
+        turned = dict(config)
+        turned["use_tfidf"] = True
+        model = build_recommender(turned, vocab)
+        model.attach_signals(index)
+        batch = collate_prefixes(examples["train"][:1], config["city"])
+        part = model.candidate_signals.parts(batch, index)["use_tfidf"]
+        uid = int(batch.uid[0])
+        stamp = int(batch.as_of[0])
+        expected = np.log1p(index.user_poi_counts(uid, stamp)) - index.log_popularity(stamp)
+        self.assertTrue(torch.allclose(part[0], torch.from_numpy(expected.astype(np.float32)), atol=1e-5))
+        poi10 = vocab.output_id(10)
+        poi12 = vocab.output_id(12)
+        self.assertGreater(float(part[0, poi10]), float(part[0, poi12]))
 
 
 class TestContextAndSelection(unittest.TestCase):

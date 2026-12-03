@@ -33,6 +33,7 @@ SIGNAL_FLAGS = (
     "use_user_recency",
     "use_collab",
     "use_pair",
+    "use_tfidf",
 )
 
 
