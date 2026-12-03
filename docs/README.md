@@ -50,6 +50,7 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `use_distance` | false | `exp(-km / distance_km)` from the last valid point to each POI. `distance_km` is 5 |
 | `use_hour_popularity` | false | log1p count of POIs visited at the civil hour of `as_of` |
 | `use_category_transition` | false | log1p of POIs that followed the last category |
+| `use_user_category_transition` | false | log1p of POIs this user visited after leaving a POI of the last category |
 | `use_transition` | false | log1p of 1-hop departures from the last POI |
 | `use_multihop` | false | log1p of a `multihop_hops`-step walk from the last POI. `multihop_hops` is 2 |
 | `use_user_transition` | false | log1p of this user's own departures from the last POI |
@@ -103,7 +104,7 @@ A count at `as_of` includes check-ins with time `<= as_of`. The target is later,
 
 `test_context: train_val` also builds each test example's history from that user's train and validation check-ins before the target, then the test trail, truncated to `max_history`. Train and validation examples stay inside their own split. Edges do not cross from train into validation. Prepare and train have to use the same config: the extended history is stored in `examples.pt`, and a later yaml cannot put it back.
 
-Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits` (user frequency, full-history recency, the user's own transitions, distance, and the global one-hop), `all`, and `probe`. `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off. Signal tables are version `v2` (each user visit stores the POI it left). Rebuild `signals_*.npz` after this change. The order of Tokyo runs is `climb-plan.md`.
+Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits` (user frequency, full-history recency, the user's own transitions, distance, and the global one-hop), `all`, `probe`, and `user_category_transition` (that flag alone). `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off. Signal tables are version `v2` (each user visit stores the POI it left). Rebuild `signals_*.npz` after this change. The order of Tokyo runs is `climb-plan.md`.
 
 ## Protocol
 

@@ -48,6 +48,7 @@ def _window(batch, index, decay):
             continue
         last = int(steps[-1])
         prev_poi = -1
+        prev_cat = -1
         for step in steps:
             step = int(step)
             venue = int(poi[row, step])
@@ -59,23 +60,27 @@ def _window(batch, index, decay):
                     poi_add[row, target] += 1.0
                     added_pois[row].append(target)
                     if prev_poi >= 0:
-                        added_edges[row].append((prev_poi, target))
+                        added_edges[row].append((prev_poi, target, prev_cat))
                 cat = int(category[row, step])
                 if cat >= 2:
                     cat_index = cat - 2
                     if 0 <= cat_index < index.n_categories:
                         cat_add[row, cat_index] += 1.0
+            cat = int(category[row, step])
+            cat_index = -1
+            if cat >= 2:
+                found = cat - 2
+                if 0 <= found < index.n_categories:
+                    cat_index = found
+                    last_cat[row] = cat_index
             if target >= 0:
                 repeat[row, target] += float(decay) ** (last - step)
                 last_poi[row] = target
                 prev_poi = target
+                prev_cat = cat_index
             else:
                 prev_poi = -1
-            cat = int(category[row, step])
-            if cat >= 2:
-                cat_index = cat - 2
-                if 0 <= cat_index < index.n_categories:
-                    last_cat[row] = cat_index
+                prev_cat = -1
             if loc[row, step, 6] >= 0.5:
                 x, y, z = loc[row, step, :3]
                 z = float(np.clip(z, -1.0, 1.0))
@@ -135,7 +140,7 @@ class CandidateSignals(nn.Module):
             rows = []
             for row, stamp, user, src in zip(range(len(as_of)), as_of, uid, window["last_poi"]):
                 counts = index.user_transition_counts(int(user), int(stamp), int(src)).copy()
-                for edge_src, edge_dst in window["added_edges"][row]:
+                for edge_src, edge_dst, _edge_cat in window["added_edges"][row]:
                     if edge_src == int(src):
                         counts[edge_dst] += 1.0
                 rows.append(np.log1p(counts))
@@ -174,6 +179,15 @@ class CandidateSignals(nn.Module):
                 for stamp, cat in zip(as_of, window["last_cat"])
             ]
             out["use_category_transition"] = _tensor(rows, device)
+        if self.use["use_user_category_transition"]:
+            rows = []
+            for row, stamp, user, cat in zip(range(len(as_of)), as_of, uid, window["last_cat"]):
+                counts = index.user_category_transition_counts(int(user), int(stamp), int(cat)).copy()
+                for _edge_src, edge_dst, edge_cat in window["added_edges"][row]:
+                    if edge_cat == int(cat):
+                        counts[edge_dst] += 1.0
+                rows.append(np.log1p(counts))
+            out["use_user_category_transition"] = _tensor(rows, device)
         if self.use["use_transition"]:
             rows = [
                 np.log1p(index.transition_counts(int(stamp), int(src)))
