@@ -11,8 +11,10 @@ not an OOV target and it is not in the coverage denominator.
 
 import hashlib
 import json
+import os
 from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -420,7 +422,48 @@ def load_examples(path, fingerprint):
     return blob["splits"]
 
 
+def hf_cache_dir(explicit=None):
+    """Where hub downloads go. `SURD_HF_CACHE` or `explicit` wins; otherwise results/hf-cache."""
+    if explicit:
+        return Path(explicit).expanduser()
+    if os.environ.get("SURD_HF_CACHE"):
+        return Path(os.environ["SURD_HF_CACHE"]).expanduser()
+    return Path(__file__).resolve().parents[2] / "results" / "hf-cache"
+
+
+def hf_cache_env(cache_dir):
+    """Env vars that override HF_HOME / XDG, including a read-only cache such as /data2/tan."""
+    cache_dir = Path(cache_dir).expanduser()
+    hub = cache_dir / "hub"
+    datasets_cache = cache_dir / "datasets"
+    return {
+        "HF_HOME": str(cache_dir),
+        "HF_HUB_CACHE": str(hub),
+        "HUGGINGFACE_HUB_CACHE": str(hub),
+        "HF_DATASETS_CACHE": str(datasets_cache),
+        "SURD_HF_CACHE": str(cache_dir),
+    }
+
+
+def configure_hf_cache(cache_dir=None):
+    """Point the hub and datasets caches at a writable directory before they are imported."""
+    cache_dir = hf_cache_dir(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "hub").mkdir(parents=True, exist_ok=True)
+    (cache_dir / "datasets").mkdir(parents=True, exist_ok=True)
+    previous = os.environ.get("HF_HOME")
+    os.environ.update(hf_cache_env(cache_dir))
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if token:
+        os.environ["HF_TOKEN"] = token
+        os.environ["HUGGING_FACE_HUB_TOKEN"] = token
+    if previous != os.environ["HF_HOME"]:
+        print(f"Hugging Face cache: {cache_dir}", flush=True)
+    return cache_dir
+
+
 def load_city_tabular(dataset_id, dataset_config, revision, category_field):
+    configure_hf_cache()
     try:
         from datasets import load_dataset
     except ImportError as exc:

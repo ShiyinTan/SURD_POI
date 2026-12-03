@@ -102,7 +102,7 @@ POI input ids: pad 0, unknown 1, known = output index + 2. Category ids have the
 | Query, `W`, `b`, per-POI explanation | `src/model/recommender.py` | `encode_query`, `forward`, `explain_one` |
 | Cross-entropy and SURD KL | `src/model/objectives.py` | `training_step`, `prior_loss`, `PriorDecoder` |
 | Time and location layout | `src/data/features.py` | `TIME_FIELDS`, `LOC_FIELDS`, `prefix_arrays` |
-| Vocab, trails, prefixes, cutoff | `src/data/massive_steps.py` | `fit_city_vocab`, `build_split`, `resolve_cutoff`, `reference_examples` |
+| Vocab, trails, prefixes, cutoff, HF cache | `src/data/massive_steps.py` | `fit_city_vocab`, `build_split`, `resolve_cutoff`, `configure_hf_cache` |
 | Quantizer, joint counts, 26-d prior | `src/data/surd.py` | `fit_four_source_quantizers`, `count_joint`, `allocate_26`, `make_26d_prior_from_marginals` |
 | Top-k, rank, Recall / NDCG / MRR, mean and median rank | `src/evaluate.py` | `exact_blockwise_topk`, `true_ranks`, `ranking_metrics`, `run_ranking` |
 | YAML load | `src/config.py` | `load_config` |
@@ -176,6 +176,8 @@ python3 tests/test_contract.py
 | `results/summary.json` | The run.json files together |
 
 Acc@K in the summary is Recall@K. Each sample has one target. `--cities shanghai,tokyo` runs a subset. `--resume` skips a city whose `run.json` already says `ok`. `--reprepare` rebuilds the prepared files. `results/` is gitignored.
+
+Downloads ignore an existing `HF_HOME`, `HF_HUB_CACHE`, `HF_DATASETS_CACHE`, or `XDG_CACHE_HOME` (including a read-only path such as `/data2/tan`). The runner sets those three HF variables to `results/hf-cache` before importing `datasets`. `scripts/prepare.py` uses the same directory. `--hf-cache PATH` or the env var `SURD_HF_CACHE` moves it. A token is optional: export `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`) to raise the hub rate limit and skip the unauthenticated warning. Public Massive-STEPS datasets download without a token. Do not commit the token.
 
 Drop `--synthetic` on `scripts/prepare.py` to download `dataset_id` / `dataset_config` from the Hugging Face hub. `artifacts/` is gitignored.
 

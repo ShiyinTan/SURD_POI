@@ -1,6 +1,7 @@
 """The all-city runner: 4-GPU assignment, download-if-missing, and the results/<city> summary."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -10,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.run_all import CITIES, assign_cities, launch, parse_args, prepared_ready, run_city, write_city_config
+from scripts.run_all import CITIES, assign_cities, chosen_hf_cache, launch, parse_args, prepared_ready, run_city, write_city_config
+from src.data.massive_steps import configure_hf_cache, hf_cache_env
 import yaml
 
 
@@ -45,6 +47,42 @@ class TestAssignment(unittest.TestCase):
 
     def test_default_output_root_is_results(self):
         self.assertEqual(parse_args([]).out, "results")
+
+    def test_hf_cache_ignores_an_unwritable_home(self):
+        keys = (
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "HUGGINGFACE_HUB_CACHE",
+            "HF_DATASETS_CACHE",
+            "SURD_HF_CACHE",
+            "HF_TOKEN",
+            "HUGGING_FACE_HUB_TOKEN",
+        )
+        saved = {key: os.environ.get(key) for key in keys}
+        try:
+            os.environ["HF_HOME"] = "/data2/tan/huggingface"
+            os.environ["HF_HUB_CACHE"] = "/data2/tan/huggingface/hub"
+            os.environ.pop("SURD_HF_CACHE", None)
+            os.environ.pop("HF_TOKEN", None)
+            os.environ["HUGGING_FACE_HUB_TOKEN"] = "test-token"
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(chosen_hf_cache(Path(tmp) / "results", None), Path(tmp) / "results" / "hf-cache")
+                self.assertEqual(chosen_hf_cache(Path(tmp) / "results", Path(tmp) / "custom"), Path(tmp) / "custom")
+                cache = configure_hf_cache(Path(tmp) / "hf-cache")
+                self.assertTrue((cache / "hub").is_dir())
+                self.assertTrue((cache / "datasets").is_dir())
+            self.assertEqual(os.environ["HF_HOME"], str(cache))
+            self.assertEqual(os.environ["HF_HUB_CACHE"], str(cache / "hub"))
+            self.assertEqual(os.environ["HF_DATASETS_CACHE"], str(cache / "datasets"))
+            self.assertEqual(hf_cache_env(cache)["HF_HOME"], str(cache))
+            self.assertNotIn("data2/tan", os.environ["HF_HOME"])
+            self.assertEqual(os.environ["HF_TOKEN"], "test-token")
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 class TestSyntheticSweep(unittest.TestCase):

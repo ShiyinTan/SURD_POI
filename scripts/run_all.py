@@ -4,7 +4,9 @@ Cities are dealt round-robin across GPU ids 0,1,2,3. Each GPU runs its own citie
 one after another. The script does not look at whether a card is free.
 
 Missing cities are downloaded from the Hugging Face hub and prepared in this process.
-Prepared files and metrics are written under results/<city>/.
+Prepared files and metrics are written under results/<city>/. Hub files go to
+results/hf-cache (or --hf-cache / SURD_HF_CACHE), not whatever HF_HOME already says.
+HF_TOKEN is optional and is only read from the environment.
 
     python3 scripts/run_all.py
     python3 scripts/run_all.py --cities shanghai,tokyo --gpus 0,1
@@ -402,7 +404,7 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
     return 0 if report["status"] == "ok" else 1
 
 
-def _run_bucket(gpu, cities, out_dir, base_cfg, topk, synthetic, epochs, max_steps, reprepare, resume):
+def _run_bucket(gpu, cities, out_dir, base_cfg, topk, synthetic, epochs, max_steps, reprepare, resume, hf_cache):
     for city in cities:
         city_dir = Path(out_dir) / city.name
         run_path = city_dir / "run.json"
@@ -441,6 +443,13 @@ def _run_bucket(gpu, cities, out_dir, base_cfg, topk, synthetic, epochs, max_ste
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = str(gpu)
         env["PYTHONUNBUFFERED"] = "1"
+        from src.data.massive_steps import hf_cache_env
+
+        env.update(hf_cache_env(hf_cache))
+        token = env.get("HF_TOKEN") or env.get("HUGGING_FACE_HUB_TOKEN")
+        if token:
+            env["HF_TOKEN"] = token
+            env["HUGGING_FACE_HUB_TOKEN"] = token
         log(f"gpu {gpu} start {city.name}")
         log_path = city_dir / "log.txt"
         with open(log_path, "w", encoding="utf-8") as handle:
@@ -628,13 +637,26 @@ def write_summary(out_dir):
     return reports
 
 
-def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max_steps=None, reprepare=False, resume=False, topk=None):
+def chosen_hf_cache(out_dir, flag):
+    """`--hf-cache`, else SURD_HF_CACHE, else <out>/hf-cache."""
+    from src.data.massive_steps import hf_cache_dir
+
+    if flag:
+        return hf_cache_dir(flag)
+    if os.environ.get("SURD_HF_CACHE"):
+        return hf_cache_dir()
+    return hf_cache_dir(Path(out_dir) / "hf-cache")
+
+
+def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max_steps=None, reprepare=False, resume=False, topk=None, hf_cache=None):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     topk = list(topk or [1, 5, 10, 20])
+    hf_cache = chosen_hf_cache(out_dir, hf_cache)
     with open(base_config, encoding="utf-8") as handle:
         base_cfg = yaml.safe_load(handle)
     buckets = assign_cities(cities, gpus)
+    log(f"HF cache: {hf_cache}")
     log("GPU assignment (round-robin, idle state ignored):")
     for gpu, bucket in buckets.items():
         names = ", ".join(city.name for city in bucket) or "(none)"
@@ -645,7 +667,7 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
             continue
         thread = threading.Thread(
             target=_run_bucket,
-            args=(gpu, bucket, out_dir, base_cfg, topk, synthetic, epochs, max_steps, reprepare, resume),
+            args=(gpu, bucket, out_dir, base_cfg, topk, synthetic, epochs, max_steps, reprepare, resume, hf_cache),
             daemon=False,
         )
         thread.start()
@@ -676,6 +698,11 @@ def parse_args(argv):
     parser.add_argument("--reprepare", action="store_true")
     parser.add_argument("--resume", action="store_true", help="skip a city whose run.json already says ok")
     parser.add_argument("--topk", default="1,5,10,20")
+    parser.add_argument(
+        "--hf-cache",
+        default=None,
+        help="Hugging Face download directory. Default: <out>/hf-cache. Overrides HF_HOME.",
+    )
     return parser.parse_args(argv)
 
 
@@ -706,6 +733,7 @@ def main(argv=None):
         reprepare=args.reprepare,
         resume=args.resume,
         topk=parse_topk(args.topk),
+        hf_cache=args.hf_cache,
     )
     sys.exit(code)
 
