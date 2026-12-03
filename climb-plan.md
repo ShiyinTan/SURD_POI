@@ -6,7 +6,7 @@ Target, Massive-STEPS STHGCN on Tokyo: Acc@1 0.250, Acc@5 0.432, NDCG@5 0.350. A
 
 Fair protocol for every climb run: `eval_targets: last_only`, `test_context: train`, `select_by: val`, `select_metric: ndcg@10` unless that setting's yaml says otherwise. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
 
-STHGCN is not beaten. Best test numbers so far, on n=949: Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. No single run leads all three. `collab` did not move those bests.
+STHGCN is not beaten. Best test numbers so far, on n=949: Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. No single run leads all three. `collab` and `pair` did not move those bests.
 
 ## How an entry is named
 
@@ -133,18 +133,18 @@ Do not rerun. The overlap files below stay uncreated: this run did not improve o
 
 ## Phase 2 — order-2 transitions
 
-Next. `collab` test Acc@1 is 0.2013, which is not above 0.2255, so this class runs. Tokyo has 2494 POIs and 9691 user visits, so many pairs are empty. Drop the lever if validation Acc@1 does not move.
+Done, and dropped. `collab` did not raise Acc@1, so this class ran. The test score sits on the base run. Do not stack `pair`.
 
 ### pair
 
-In the code. `SignalIndex.user_pair_counts` walks one user's v2 visits. The source pair is the last two known POIs in the window (`last_poi2`, `last_poi`). An out-of-vocab venue breaks the pair. The predecessor of the middle POI is the source stored on this user's most recent earlier arrival there. Log1p and one scale. No new npz field.
+Flag alone. Best validation NDCG@10 at epoch 43 (0.2495). Test n=949: Acc@1 0.1844, Acc@5 0.3056, NDCG@5 0.2477. That is the base run (Acc@1 0.1791, Acc@5 0.3056, NDCG@5 0.2470), not `all-early` or `habits`. `SignalIndex.user_pair_counts` counts this user's arrivals after the last two known POIs. An out-of-vocab venue breaks the pair. Log1p and one scale. No new npz field. The learned scale was 1.434.
 
 - Config: `configs/tokyo/pair.yaml`
 - Results: `results/tokyo/pair/`
 - Flags: `use_pair: true`. Everything else stays false.
 - Default in `configs/city.yaml`: `use_pair: false`. There is no numeric knob yet.
 
-If `results/tokyo/pair/` shows the feature is almost all zeros and validation Acc@1 still moved, the next knob is a minimum count before the feature is allowed to be nonzero. Do not add it before that. Range 2, then 3:
+Do not rerun. The minimum-count files below stay uncreated: validation NDCG@10 did not move past the base model, so a support threshold is not the next lever.
 
 - `pair_min_count: 2` — Config: `configs/tokyo/pair-min-2.yaml` — Results: `results/tokyo/pair-min-2/`
 - `pair_min_count: 3` — Config: `configs/tokyo/pair-min-3.yaml` — Results: `results/tokyo/pair-min-3/`
@@ -155,7 +155,7 @@ This class adds no new feature. It only pairs two flags that were measured insid
 
 ### fpmc
 
-User frequency plus the global one-hop from the last POI. This is the factorization-machine split (personal preference, then a Markov step) mapped onto flags that already exist. No new parameter besides those two scales.
+Running. User frequency plus the global one-hop from the last POI. This is the factorization-machine split (personal preference, then a Markov step) mapped onto flags that already exist. No new parameter besides those two scales. Do not start a second copy.
 
 - Config: `configs/tokyo/fpmc.yaml`
 - Results: `results/tokyo/fpmc/`
@@ -337,4 +337,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-Phase order from here: `pair` (phase 1 did not raise Acc@1), with `fpmc` allowed beside it when a GPU already has exactly one SURD job. Phases 4 through 7 wait on those scores.
+`fpmc` is running. Phases 4 through 7 wait on that score.
