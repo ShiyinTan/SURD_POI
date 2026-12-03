@@ -4,7 +4,7 @@ Cities are dealt round-robin across GPU ids 0,1,2,3. Each GPU runs its own citie
 one after another. The script does not look at whether a card is free.
 
 Missing cities are downloaded from the Hugging Face hub and prepared in this process.
-Prepared files and metrics are written under results/data/.
+Prepared files and metrics are written under results/<city>/.
 
     python3 scripts/run_all.py
     python3 scripts/run_all.py --cities shanghai,tokyo --gpus 0,1
@@ -665,7 +665,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description="Run every Massive-STEPS city on 4 GPUs")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config", default="configs/city.yaml")
-    parser.add_argument("--out", default="results/data")
+    parser.add_argument("--out", default="results")
     parser.add_argument("--gpus", default="0,1,2,3")
     parser.add_argument("--cities", default="", help="comma-separated subset, default all 15 cities")
     parser.add_argument("--city", default="", help=argparse.SUPPRESS)

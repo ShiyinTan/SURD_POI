@@ -1,4 +1,4 @@
-"""The all-city runner: 4-GPU assignment, download-if-missing, and the results/data summary."""
+"""The all-city runner: 4-GPU assignment, download-if-missing, and the results/<city> summary."""
 
 import json
 import sys
@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.run_all import CITIES, assign_cities, launch, prepared_ready, run_city, write_city_config
+from scripts.run_all import CITIES, assign_cities, launch, parse_args, prepared_ready, run_city, write_city_config
 import yaml
 
 
@@ -42,6 +42,9 @@ class TestAssignment(unittest.TestCase):
         self.assertEqual(written["utc_offset_hours"], 9)
         self.assertEqual(written["topk"], [1, 5, 10, 20])
         self.assertEqual(written["encoder_dim"], base["encoder_dim"])
+
+    def test_default_output_root_is_results(self):
+        self.assertEqual(parse_args([]).out, "results")
 
 
 class TestSyntheticSweep(unittest.TestCase):
