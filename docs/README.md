@@ -163,17 +163,17 @@ python3 scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/syntheti
 python3 tests/test_contract.py
 ```
 
-`scripts/run_all.py` is the all-city entry. It deals the 15 Massive-STEPS cities round-robin across GPU ids `0,1,2,3` and does not check whether a card is free. If `results/data/<city>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/data/`.
+`scripts/run_all.py` is the all-city entry. It deals the 15 Massive-STEPS cities round-robin across GPU ids `0,1,2,3` and does not check whether a card is free. If `results/<city>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/`. Shanghai, for example, is `results/shanghai/`.
 
 | Path | Contents |
 |---|---|
-| `results/data/<city>/config.yaml` | City yaml: dataset id, fixed UTC offset, topk `1,5,10,20` |
-| `results/data/<city>/prepared/` | Vocab, examples, quantizer, prior, checkpoints |
-| `results/data/<city>/run.json` | Full metrics, timing, memory, data counts |
-| `results/data/<city>/log.txt` | Worker stdout |
-| `results/data/summary.csv` | One row per city, including grouped Acc/Recall/NDCG |
-| `results/data/summary.md` | Short test-set table |
-| `results/data/summary.json` | The run.json files together |
+| `results/<city>/config.yaml` | City yaml: dataset id, fixed UTC offset, topk `1,5,10,20` |
+| `results/<city>/prepared/` | Vocab, examples, quantizer, prior, checkpoints |
+| `results/<city>/run.json` | Full metrics, timing, memory, data counts |
+| `results/<city>/log.txt` | Worker stdout |
+| `results/summary.csv` | One row per city, including grouped Acc/Recall/NDCG |
+| `results/summary.md` | Short test-set table |
+| `results/summary.json` | The run.json files together |
 
 Acc@K in the summary is Recall@K. Each sample has one target. `--cities shanghai,tokyo` runs a subset. `--resume` skips a city whose `run.json` already says `ok`. `--reprepare` rebuilds the prepared files. `results/` is gitignored.
 
