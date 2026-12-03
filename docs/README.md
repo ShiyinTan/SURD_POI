@@ -207,7 +207,7 @@ python3 tests/test_contract.py
 
 One small city, signals off, is the first command. Palembang is the smallest of beijing, shanghai, tokyo, palembang, and melbourne. `--setting popularity` reads `configs/palembang/popularity.yaml` and writes `results/palembang/popularity/`. With no setting the same command writes `results/palembang/base/`. Other settings for those five cities: `signals`, `graph`, `testcontext`, `select_test`. A direct `scripts/train.py` run prints `best_epoch`, `select_by`, `best_val_ndcg@10`, and `best_test_ndcg@10`. The test score is filled when test was evaluated. The log line ends in `kept` on an epoch that replaced `checkpoints/best.pt`.
 
-`scripts/run_all.py` deals cities round-robin across the GPU ids you pass. A physical GPU runs at most 2 SURD jobs. The launcher takes a seat for each worker and also counts SURD processes already pinned to that card (`scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare.py`, and `scripts/run_all.py --worker`). It waits instead of starting a third job. Seats live under `/tmp/surd_poi_gpu_slots/`. If `results/<city>/<setting>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (100 unless `--epochs` is set) and can stop after `early_stop_patience` epochs without a strict metric increase (30). It then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/<setting>/run.json`. The summary files cover the setting this launch just ran. Finish one city and wait for review before climbing the next. Beijing is the active city (`climb-plan.md`).
+`scripts/run_all.py` deals cities round-robin across the GPU ids you pass. A physical GPU runs at most 2 SURD jobs. The launcher takes a seat for each worker and also counts SURD processes already pinned to that card (`scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare.py`, and `scripts/run_all.py --worker`). It waits instead of starting a third job. Seats live under `/tmp/surd_poi_gpu_slots/`. If `results/<city>/<setting>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (100 unless `--epochs` is set) and can stop after `early_stop_patience` epochs without a strict metric increase (30). It then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/<setting>/run.json`. After each launch, `results/summary.*` is rewritten from every existing `results/<city>/<setting>/run.json` (one row per city/setting, not only the setting just run). Each finished run also appends a row to `results/<city>/climb_history.csv`. Finish one city and wait for review before climbing the next. Beijing is the active city (`climb-plan.md`).
 
 | Path | Contents |
 |---|---|
@@ -215,8 +215,9 @@ One small city, signals off, is the first command. Palembang is the smallest of 
 | `results/<city>/<setting>/prepared/` | Vocab, examples, quantizer, prior, and `checkpoints/best.pt` |
 | `results/<city>/<setting>/run.json` | Full metrics, timing, memory, data counts |
 | `results/<city>/<setting>/log.txt` | Worker stdout |
-| `results/summary.csv` | One row per city for this setting, including grouped Acc/Recall/NDCG |
-| `results/summary.md` | Short test-set table |
+| `results/<city>/climb_history.csv` | Append-only log of finished settings for that city |
+| `results/summary.csv` | One row per city/setting across all finished runs, including grouped Acc/Recall/NDCG |
+| `results/summary.md` | Short test-set table (city + setting) |
 | `results/summary.json` | The run.json files together |
 
 Acc@K in the summary is Recall@K. Each sample has one target. `--cities shanghai,tokyo` runs a subset. `--resume` skips a city whose `run.json` already says `ok`. `--reprepare` rebuilds the prepared files. `results/` is gitignored.

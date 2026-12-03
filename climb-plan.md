@@ -337,6 +337,6 @@ From the repo root, on a GPU that already has fewer than 2 SURD jobs:
 python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 ```
 
-That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. The narrative log stays `results/hillclimb/tokyo/log.md`.
+That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. Each finished run appends a row to `results/tokyo/climb_history.csv`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
 `fpmc` is running. Phases 4 through 7 wait on that score.
