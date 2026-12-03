@@ -15,6 +15,10 @@ results/<city>/popularity/. No setting writes results/<city>/base/.
 
 One relevant POI per sample, so Acc@K and Recall@K are the same number. The summary
 writes both names. mean_rank and median_rank are over the full training vocabulary.
+
+After each finished city/setting run, the launcher refreshes results/summary.{csv,json,md}
+with one row per existing results/<city>/<setting>/run.json (every setting, not only the
+setting just launched). It also appends a row to results/<city>/climb_history.csv.
 """
 
 import argparse
@@ -484,10 +488,13 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
     from src.data.signals import active_signal_names
 
     cfg = load_config(config_path)
+    setting_name = out_dir.name or "base"
     report = {
         "city": city_name,
+        "setting": setting_name,
         "dataset_id": cfg["dataset_id"],
         "gpu": int(gpu),
+        "config": str(Path(config_path).resolve()) if config_path else "",
         "signals": ",".join(active_signal_names(cfg)),
         "test_context": cfg.get("test_context", "train"),
         "select_by": cfg.get("select_by", "val"),
@@ -581,6 +588,7 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
         report["memory"]["vm_rss_mb"] = _mb_from_kb(rss_kb)
         report["finished_at_tokyo"] = tokyo_now()
         _write_json(out_dir / "run.json", report)
+        append_climb_history(out_dir.parent, report)
     return 0 if report["status"] == "ok" else 1
 
 
@@ -658,17 +666,18 @@ def _run_bucket(gpu, cities, out_dir, template_path, setting, topk, synthetic, e
                 release_seat(gpu, proc.pid)
                 proc._surd_log.close()
             if code != 0 and not run_path.is_file():
-                _write_json(
-                    run_path,
-                    {
-                        "city": city.name,
-                        "dataset_id": city.dataset_id,
-                        "gpu": int(gpu),
-                        "status": "error",
-                        "error": f"worker exit {code} and no run.json; see log.txt",
-                        "finished_at_tokyo": tokyo_now(),
-                    },
-                )
+                stub = {
+                    "city": city.name,
+                    "setting": setting or "base",
+                    "dataset_id": city.dataset_id,
+                    "gpu": int(gpu),
+                    "config": str(config_path.resolve()),
+                    "status": "error",
+                    "error": f"worker exit {code} and no run.json; see log.txt",
+                    "finished_at_tokyo": tokyo_now(),
+                }
+                _write_json(run_path, stub)
+                append_climb_history(city_dir.parent, stub)
             log(f"gpu {gpu} finish {city.name} exit {code}")
 
     width = min(MAX_SURD_JOBS_PER_GPU, len(cities))
@@ -681,9 +690,99 @@ def _run_bucket(gpu, cities, out_dir, template_path, setting, topk, synthetic, e
         thread.join()
 
 
+CLIMB_HISTORY_COLUMNS = (
+    "timestamp",
+    "setting",
+    "status",
+    "config",
+    "signals",
+    "select_by",
+    "test_context",
+    "best_epoch",
+    "best_ndcg@10",
+    "test_acc@1",
+    "test_acc@5",
+    "test_acc@10",
+    "test_acc@20",
+    "test_mrr",
+    "test_ndcg@5",
+    "test_ndcg@10",
+    "validation_ndcg@10",
+    "seconds_total",
+    "gpu",
+    "error",
+)
+
+
+def collect_run_reports(out_dir):
+    """Load every results/<city>/<setting>/run.json under out_dir."""
+    out_dir = Path(out_dir)
+    reports = []
+    for path in sorted(out_dir.glob("*/*/run.json")):
+        city = path.parent.parent.name
+        setting_name = path.parent.name
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            report = {
+                "city": city,
+                "setting": setting_name,
+                "status": "error",
+                "error": str(exc),
+            }
+        else:
+            report.setdefault("city", city)
+            report.setdefault("setting", setting_name)
+        reports.append(report)
+    return reports
+
+
+def climb_history_row(report):
+    """One readable row for results/<city>/climb_history.csv."""
+    flat = flat_row(report)
+    return {
+        "timestamp": report.get("finished_at_tokyo") or report.get("started_at_tokyo") or tokyo_now(),
+        "setting": flat.get("setting") or "base",
+        "status": flat.get("status"),
+        "config": report.get("config") or "",
+        "signals": flat.get("signals") or "",
+        "select_by": flat.get("select_by") or "",
+        "test_context": flat.get("test_context") or "",
+        "best_epoch": flat.get("best_epoch"),
+        "best_ndcg@10": flat.get("best_ndcg@10"),
+        "test_acc@1": flat.get("test_acc@1"),
+        "test_acc@5": flat.get("test_acc@5"),
+        "test_acc@10": flat.get("test_acc@10"),
+        "test_acc@20": flat.get("test_acc@20"),
+        "test_mrr": flat.get("test_mrr"),
+        "test_ndcg@5": flat.get("test_ndcg@5"),
+        "test_ndcg@10": flat.get("test_ndcg@10"),
+        "validation_ndcg@10": flat.get("validation_ndcg@10"),
+        "seconds_total": flat.get("seconds_total"),
+        "gpu": flat.get("gpu"),
+        "error": (report.get("error") or "").splitlines()[0] if report.get("error") else "",
+    }
+
+
+def append_climb_history(city_root, report):
+    """Append one finished run into results/<city>/climb_history.csv."""
+    city_root = Path(city_root)
+    city_root.mkdir(parents=True, exist_ok=True)
+    path = city_root / "climb_history.csv"
+    row = climb_history_row(report)
+    write_header = not path.is_file() or path.stat().st_size == 0
+    with open(path, "a", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(CLIMB_HISTORY_COLUMNS), extrasaction="ignore")
+        if write_header:
+            writer.writeheader()
+        writer.writerow(row)
+    return path
+
+
 def flat_row(report):
     row = {
         "city": report.get("city"),
+        "setting": report.get("setting") or "base",
         "dataset_id": report.get("dataset_id"),
         "gpu": report.get("gpu"),
         "status": report.get("status"),
@@ -696,6 +795,7 @@ def flat_row(report):
         "select_by": report.get("select_by"),
         "test_context": report.get("test_context"),
         "signals": report.get("signals"),
+        "config": report.get("config"),
         "best_val_ndcg@10": (report.get("train") or {}).get("best_val_ndcg@10"),
         "best_test_ndcg@10": (report.get("train") or {}).get("best_test_ndcg@10"),
         "train_loss": (report.get("train") or {}).get("train_loss"),
@@ -736,14 +836,14 @@ def flat_row(report):
     return row
 
 
-def write_summary(out_dir, setting="base"):
+def write_summary(out_dir, setting=None):
+    """Rewrite results/summary.* from every city/setting run.json under out_dir.
+
+    `setting` is kept for callers; aggregation always includes every finished setting
+    so a later popularity run does not erase base (or other) rows from the summary.
+    """
     out_dir = Path(out_dir)
-    reports = []
-    for path in sorted(out_dir.glob(f"*/{setting}/run.json")):
-        try:
-            reports.append(json.loads(path.read_text(encoding="utf-8")))
-        except json.JSONDecodeError as exc:
-            reports.append({"city": path.parent.parent.name, "status": "error", "error": str(exc)})
+    reports = collect_run_reports(out_dir)
     _write_json(
         out_dir / "summary.json",
         {"written_at_tokyo": tokyo_now(), "n": len(reports), "runs": reports},
@@ -753,6 +853,7 @@ def write_summary(out_dir, setting="base"):
     seen = set()
     preferred = [
         "city",
+        "setting",
         "status",
         "gpu",
         "device",
@@ -777,6 +878,7 @@ def write_summary(out_dir, setting="base"):
         "select_by",
         "test_context",
         "signals",
+        "config",
         "best_test_ndcg@10",
         "train_loss",
     ]
@@ -815,18 +917,20 @@ def write_summary(out_dir, setting="base"):
                 columns.append(name)
                 seen.add(name)
     with open(out_dir / "summary.csv", "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+        writer = csv.DictWriter(handle, fieldnames=columns or ["city", "setting", "status"], extrasaction="ignore")
         writer.writeheader()
         for row in rows:
             writer.writerow(row)
+    settings = sorted({row.get("setting") or "base" for row in rows}) or [setting or "base"]
+    title = ", ".join(settings) if len(settings) <= 6 else f"{len(settings)} settings"
     lines = [
-        f"# SURD {setting} runs ({tokyo_now()} Asia/Tokyo)",
+        f"# SURD runs ({title}) ({tokyo_now()} Asia/Tokyo)",
         "",
-        "Acc@K equals Recall@K because each sample has one target. Device memory is the whole GPU.",
-        "A physical GPU runs at most 2 SURD jobs. The launcher waits for a free seat.",
+        "One row per city/setting. Acc@K equals Recall@K because each sample has one target.",
+        "Device memory is the whole GPU. A physical GPU runs at most 2 SURD jobs.",
         "",
-        "| city | status | gpu | seconds | RSS MiB | GPU MiB | Acc@1 | Acc@5 | Acc@10 | Acc@20 | MRR | NDCG@10 |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| city | setting | status | gpu | seconds | RSS MiB | GPU MiB | Acc@1 | Acc@5 | Acc@10 | Acc@20 | MRR | NDCG@10 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         def cell(key, digits=4):
@@ -842,6 +946,7 @@ def write_summary(out_dir, setting="base"):
             + " | ".join(
                 [
                     cell("city", 0),
+                    cell("setting", 0),
                     cell("status", 0),
                     cell("gpu", 0),
                     cell("seconds_total", 1),
@@ -885,8 +990,14 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
     for thread in threads:
         thread.join()
     reports = write_summary(out_dir, setting or "base")
-    failed = [report.get("city") for report in reports if report.get("status") != "ok"]
-    log(f"wrote {out_dir / 'summary.csv'}")
+    launched = setting or "base"
+    failed = [
+        f"{report.get('city')}/{report.get('setting') or launched}"
+        for report in reports
+        if report.get("status") != "ok" and (report.get("setting") or "base") == launched
+        and report.get("city") in {city.name for city in cities}
+    ]
+    log(f"wrote {out_dir / 'summary.csv'} ({len(reports)} city/setting rows)")
     if failed:
         log(f"failed: {', '.join(str(name) for name in failed)}")
         return 1

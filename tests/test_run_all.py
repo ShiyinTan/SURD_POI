@@ -16,7 +16,9 @@ from scripts.run_all import (
     CITIES,
     MAX_SURD_JOBS_PER_GPU,
     admit_gpu,
+    append_climb_history,
     assign_cities,
+    collect_run_reports,
     launch,
     materialize_city_config,
     parse_args,
@@ -25,8 +27,8 @@ from scripts.run_all import (
     resolve_city_config,
     run_city,
     write_city_config,
+    write_summary,
 )
-from scripts.train import metric_improved
 import yaml
 
 
@@ -65,6 +67,8 @@ class TestAssignment(unittest.TestCase):
         self.assertEqual(MAX_SURD_JOBS_PER_GPU, 2)
 
     def test_metric_improved_keeps_ties_and_drops_regressions(self):
+        from scripts.train import metric_improved
+
         self.assertTrue(metric_improved(0.2, None))
         self.assertTrue(metric_improved(0.2, 0.2))
         self.assertFalse(metric_improved(0.1, 0.2))
@@ -201,12 +205,88 @@ class TestSyntheticSweep(unittest.TestCase):
             self.assertEqual(by_city["tokyo"]["gpu"], 1)
             self.assertEqual(by_city["shanghai"]["prepare"], "skipped")
             self.assertEqual(by_city["tokyo"]["prepare"], "ran")
+            self.assertEqual(by_city["shanghai"]["setting"], "base")
+            self.assertEqual(by_city["tokyo"]["setting"], "base")
             table = (out / "summary.csv").read_text(encoding="utf-8")
+            self.assertIn("setting", table.splitlines()[0])
             self.assertIn("test_acc@1", table)
             self.assertIn("test_acc@10", table)
             self.assertIn("memory_ru_maxrss_mb", table)
             self.assertIn("tokyo", table)
             self.assertTrue((out / "summary.md").is_file())
+            self.assertIn("| setting |", (out / "summary.md").read_text(encoding="utf-8"))
+            shanghai_history = (out / "shanghai" / "climb_history.csv").read_text(encoding="utf-8")
+            tokyo_history = (out / "tokyo" / "climb_history.csv").read_text(encoding="utf-8")
+            self.assertIn("timestamp,setting,status,config", shanghai_history.splitlines()[0])
+            self.assertGreaterEqual(len(shanghai_history.splitlines()), 3)
+            self.assertIn(",base,", tokyo_history)
+
+
+class TestSummaryAndClimbHistory(unittest.TestCase):
+    def test_summary_keeps_every_setting_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for setting, acc in (("base", 0.1), ("popularity", 0.2), ("signals", 0.3)):
+                run_dir = out / "tokyo" / setting
+                run_dir.mkdir(parents=True)
+                (run_dir / "run.json").write_text(
+                    json.dumps(
+                        {
+                            "city": "tokyo",
+                            "setting": setting,
+                            "status": "ok",
+                            "gpu": 0,
+                            "signals": setting,
+                            "select_by": "val",
+                            "test_context": "train",
+                            "finished_at_tokyo": "2026-12-03T12:00:00+09:00",
+                            "test": {"metrics": {"recall@1": acc, "ndcg@10": acc + 0.05, "mrr": acc}},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            reports = write_summary(out)
+            self.assertEqual(len(reports), 3)
+            table = (out / "summary.csv").read_text(encoding="utf-8")
+            self.assertIn("popularity", table)
+            self.assertIn("signals", table)
+            rows = collect_run_reports(out)
+            self.assertEqual([row["setting"] for row in rows], ["base", "popularity", "signals"])
+            md = (out / "summary.md").read_text(encoding="utf-8")
+            self.assertIn("| tokyo | popularity |", md)
+            self.assertIn("| tokyo | signals |", md)
+
+    def test_climb_history_appends_per_city(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            city_root = Path(tmp) / "beijing"
+            first = {
+                "city": "beijing",
+                "setting": "base",
+                "status": "ok",
+                "config": "/tmp/beijing/base/config.yaml",
+                "signals": "",
+                "select_by": "val",
+                "test_context": "train",
+                "finished_at_tokyo": "2026-12-03T10:00:00+09:00",
+                "gpu": 1,
+                "train": {"best_epoch": 12, "best_ndcg@10": 0.2},
+                "test": {"metrics": {"recall@1": 0.11, "recall@5": 0.22, "ndcg@5": 0.18, "ndcg@10": 0.21, "mrr": 0.15}},
+                "validation": {"metrics": {"ndcg@10": 0.19}},
+                "seconds": {"total": 42.5},
+            }
+            second = dict(first)
+            second["setting"] = "popularity"
+            second["finished_at_tokyo"] = "2026-12-03T11:00:00+09:00"
+            second["test"] = {"metrics": {"recall@1": 0.15, "recall@5": 0.3, "ndcg@5": 0.24, "ndcg@10": 0.28, "mrr": 0.2}}
+            path = append_climb_history(city_root, first)
+            append_climb_history(city_root, second)
+            self.assertEqual(path, city_root / "climb_history.csv")
+            lines = path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(lines[0].split(",")[0], "timestamp")
+            self.assertEqual(len(lines), 3)
+            self.assertIn(",base,", lines[1])
+            self.assertIn(",popularity,", lines[2])
+            self.assertIn("0.15", lines[2])
 
 
 if __name__ == "__main__":
