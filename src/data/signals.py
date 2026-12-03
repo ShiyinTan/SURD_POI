@@ -26,6 +26,7 @@ SIGNAL_FLAGS = (
     "use_distance",
     "use_hour_popularity",
     "use_category_transition",
+    "use_user_category_transition",
     "use_transition",
     "use_multihop",
     "use_user_transition",
@@ -235,6 +236,31 @@ class SignalIndex:
             return np.log1p(counts.astype(np.float32))
 
         return self._memo(("ctr", int(as_of), int(category)), build)
+
+    def user_category_transition_counts(self, uid, as_of, category):
+        """How often this user arrived at each POI after leaving a POI of `category`.
+
+        The source category is that POI's majority category. An unknown source
+        drops the edge. The count is raw, not log1p.
+        """
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            if int(category) < 0:
+                return feat
+            start, stop = self._user_stop(uid, as_of)
+            src = self.user_src[start:stop]
+            ok = src >= 0
+            if not np.any(ok):
+                return feat
+            src_cat = np.full(src.shape, -1, np.int64)
+            src_cat[ok] = self.poi_category[src[ok]]
+            take = src_cat == int(category)
+            if np.any(take):
+                feat += np.bincount(self.user_poi[start:stop][take], minlength=self.n_poi)
+            return feat
+
+        return self._memo(("uctr", int(uid), int(as_of), int(category)), build)
 
     def transition_counts(self, as_of, source):
         def build():

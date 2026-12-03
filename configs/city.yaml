@@ -67,6 +67,7 @@ use_repeat: false
 use_distance: false
 use_hour_popularity: false
 use_category_transition: false
+use_user_category_transition: false
 use_transition: false
 use_multihop: false
 use_user_transition: false
