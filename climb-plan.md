@@ -19,6 +19,8 @@ Tokyo test, n=949. Checkpoint is best validation NDCG@10 unless noted. These job
 | habits | 0.2107 | 0.4162 | 0.3181 | best Acc@5 and NDCG@5, epoch 38 |
 | probe | 0.1981 | 0.3741 | 0.2933 | frozen scales, best validation Acc@1, epoch 12 |
 | all (without user transition or recency) | 0.2255 | 0.3836 | 0.3074 | best trained Acc@1 so far |
+| all (every signal) | 0.1939 | 0.3730 | 0.2897 | epoch 15, `runs/all_v2` |
+| user_category_transition | 0.1960 | 0.3203 | 0.2607 | flag alone, epoch 45, `results/tokyo/user_category_transition/` |
 | linear feature probe | 0.2150 | 0.4036 | 0.3143 | not a trained model |
 | distance × count probe | 0.2044 | 0.3741 | 0.2939 | worse than the linear probe |
 
@@ -28,9 +30,9 @@ A linear mix of the current features does not clear Acc@1 0.250. Freezing those 
 
 1. **`all`** — done. Every current signal, including user transition and full-history recency. Files: `results/hillclimb/tokyo/runs/all_v2/`. Best validation NDCG@10 was epoch 15 (0.3075). Test Acc@1 0.1939, Acc@5 0.3730, NDCG@5 0.2897. Worse than the earlier `all` run that omitted user transition and recency. Do not rerun the kitchen sink. STHGCN is not beaten.
 
-2. **`user_category_transition`** — one new flag, off everywhere except `configs/tokyo/user_category_transition.yaml`. Log1p of the POIs this user visited after leaving a POI of the last category (the source POI's majority category). Run it alone, not stacked on `all`: stacking every signal just dropped Acc@1 from 0.2255 to 0.1939. Write `results/tokyo/user_category_transition/`. Keep the lever only if test Acc@1 beats 0.2255 or Acc@5 beats 0.4162. Otherwise go to `collab`.
+2. **`user_category_transition`** — done, and dropped. Flag alone in `configs/tokyo/user_category_transition.yaml`. Files: `results/tokyo/user_category_transition/`. Best validation NDCG@10 at epoch 45 (0.2749). Test Acc@1 0.1960, Acc@5 0.3203, NDCG@5 0.2607. It does not beat Acc@1 0.2255 or Acc@5 0.4162. Do not stack it.
 
-3. **`collab`** — new flag, off everywhere except `configs/tokyo/collab.yaml`. Score POIs visited by users who share this user's POIs. About 58% of Tokyo test targets never appear in that user's train history, so another personal-count feature cannot hit them. Run this even if step 2 moves Acc@1, unless the target is already beaten.
+3. **`collab`** — next. New flag, off everywhere except `configs/tokyo/collab.yaml`. Score POIs visited by users who share this user's POIs. About 58% of Tokyo test targets never appear in that user's train history, so another personal-count feature cannot hit them. Run this alone first. Write `results/tokyo/collab/`.
 
 4. **`pair`** — new flag, off everywhere except `configs/tokyo/pair.yaml`. Order-2 transition from the last two known POIs. Run only if `collab` does not raise Acc@1. Tokyo has 2494 POIs and 9691 user visits, so many pairs will be empty. Drop the lever if the validation Acc@1 does not move.
 
