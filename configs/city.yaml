@@ -33,7 +33,8 @@ snapshot_dir: null
 lambda_surd: 0.1
 batch_size: 64
 lr: 0.001
-epochs: 5
+# Research budget. scripts/train.py keeps the best validation NDCG@10, not the last epoch.
+epochs: 50
 seed: 0
 topk: [5, 10, 20]
 score_chunk: 4096
