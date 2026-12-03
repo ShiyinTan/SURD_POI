@@ -114,6 +114,10 @@ def load_config(path):
         raise ValueError("distance_km must be positive")
     if "multihop_hops" in cfg and int(cfg["multihop_hops"]) < 2:
         raise ValueError("multihop_hops must be >= 2")
+    if "collab_min_overlap" in cfg:
+        overlap = cfg["collab_min_overlap"]
+        if isinstance(overlap, bool) or int(overlap) < 1:
+            raise ValueError("collab_min_overlap must be an integer >= 1")
     return cfg
 
 

@@ -37,6 +37,7 @@ def _window(batch, index, decay):
     cat_add = np.zeros((batch_size, index.n_categories), np.float32)
     repeat = np.zeros((batch_size, index.n_poi), np.float32)
     last_poi = np.full(batch_size, -1, np.int64)
+    last_poi2 = np.full(batch_size, -1, np.int64)
     last_cat = np.full(batch_size, -1, np.int64)
     added_pois = [[] for _ in range(batch_size)]
     added_edges = [[] for _ in range(batch_size)]
@@ -49,6 +50,7 @@ def _window(batch, index, decay):
         last = int(steps[-1])
         prev_poi = -1
         prev_cat = -1
+        prev2 = -1
         for step in steps:
             step = int(step)
             venue = int(poi[row, step])
@@ -60,7 +62,7 @@ def _window(batch, index, decay):
                     poi_add[row, target] += 1.0
                     added_pois[row].append(target)
                     if prev_poi >= 0:
-                        added_edges[row].append((prev_poi, target, prev_cat))
+                        added_edges[row].append((prev_poi, target, prev_cat, prev2))
                 cat = int(category[row, step])
                 if cat >= 2:
                     cat_index = cat - 2
@@ -75,12 +77,16 @@ def _window(batch, index, decay):
                     last_cat[row] = cat_index
             if target >= 0:
                 repeat[row, target] += float(decay) ** (last - step)
+                last_poi2[row] = prev_poi
                 last_poi[row] = target
+                prev2 = prev_poi
                 prev_poi = target
                 prev_cat = cat_index
             else:
                 prev_poi = -1
                 prev_cat = -1
+                prev2 = -1
+                last_poi2[row] = -1
             if loc[row, step, 6] >= 0.5:
                 x, y, z = loc[row, step, :3]
                 z = float(np.clip(z, -1.0, 1.0))
@@ -92,6 +98,7 @@ def _window(batch, index, decay):
         "cat_add": cat_add,
         "repeat": repeat,
         "last_poi": last_poi,
+        "last_poi2": last_poi2,
         "last_cat": last_cat,
         "added_pois": added_pois,
         "added_edges": added_edges,
@@ -114,6 +121,7 @@ class CandidateSignals(nn.Module):
         self.repeat_decay = float(cfg.get("repeat_decay", 0.5))
         self.distance_km = float(cfg.get("distance_km", 5.0))
         self.multihop_hops = int(cfg.get("multihop_hops", 2))
+        self.collab_min_overlap = int(cfg.get("collab_min_overlap", 1))
         self.offset_hours = float(cfg["utc_offset_hours"])
         inits = cfg.get("scale_init") or {}
         for flag, enabled in self.use.items():
@@ -140,7 +148,7 @@ class CandidateSignals(nn.Module):
             rows = []
             for row, stamp, user, src in zip(range(len(as_of)), as_of, uid, window["last_poi"]):
                 counts = index.user_transition_counts(int(user), int(stamp), int(src)).copy()
-                for edge_src, edge_dst, _edge_cat in window["added_edges"][row]:
+                for edge_src, edge_dst, _edge_cat, _edge_prev2 in window["added_edges"][row]:
                     if edge_src == int(src):
                         counts[edge_dst] += 1.0
                 rows.append(np.log1p(counts))
@@ -183,7 +191,7 @@ class CandidateSignals(nn.Module):
             rows = []
             for row, stamp, user, cat in zip(range(len(as_of)), as_of, uid, window["last_cat"]):
                 counts = index.user_category_transition_counts(int(user), int(stamp), int(cat)).copy()
-                for _edge_src, edge_dst, edge_cat in window["added_edges"][row]:
+                for _edge_src, edge_dst, edge_cat, _edge_prev2 in window["added_edges"][row]:
                     if edge_cat == int(cat):
                         counts[edge_dst] += 1.0
                 rows.append(np.log1p(counts))
@@ -200,6 +208,23 @@ class CandidateSignals(nn.Module):
                 for stamp, src in zip(as_of, window["last_poi"])
             ]
             out["use_multihop"] = _tensor(rows, device)
+        if self.use["use_collab"]:
+            rows = [
+                np.log1p(index.collab_counts(int(user), int(stamp), self.collab_min_overlap))
+                for stamp, user in zip(as_of, uid)
+            ]
+            out["use_collab"] = _tensor(rows, device)
+        if self.use["use_pair"]:
+            rows = []
+            for row, stamp, user, src2, src1 in zip(
+                range(len(as_of)), as_of, uid, window["last_poi2"], window["last_poi"]
+            ):
+                counts = index.user_pair_counts(int(user), int(stamp), int(src2), int(src1)).copy()
+                for edge_src, edge_dst, _edge_cat, edge_prev2 in window["added_edges"][row]:
+                    if edge_src == int(src1) and edge_prev2 == int(src2):
+                        counts[edge_dst] += 1.0
+                rows.append(np.log1p(counts))
+            out["use_pair"] = _tensor(rows, device)
         return out
 
     def forward(self, batch, index):

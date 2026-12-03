@@ -4,45 +4,328 @@ One city at a time. Tokyo is first. Do not start another city's climb until this
 
 Target, Massive-STEPS STHGCN on Tokyo: Acc@1 0.250, Acc@5 0.432, NDCG@5 0.350. Acc@K is Recall@K. A run beats the target only when all three are at or above those numbers on the test split, with `test_context: train` and `select_by: val`. `select_by: test` is not a win.
 
-Fair protocol for every climb run: `eval_targets: last_only`, `test_context: train`, `select_by: val`, `select_metric: ndcg@10` unless a setting says otherwise. Results go to `results/<city>/<setting>/`. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
+Fair protocol for every climb run: `eval_targets: last_only`, `test_context: train`, `select_by: val`, `select_metric: ndcg@10` unless that setting's yaml says otherwise. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
 
-## Already measured (do not rerun)
+STHGCN is not beaten. Best test numbers so far, on n=949: Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. No single run leads all three. `collab` and `pair` did not move those bests.
 
-Tokyo test, n=949. Checkpoint is best validation NDCG@10 unless noted. These jobs started before the `results/<city>/<setting>/` layout, so the files are under `results/hillclimb/tokyo/runs/`.
+## How an entry is named
 
-| setting | Acc@1 | Acc@5 | NDCG@5 | note |
-|---|---:|---:|---:|---|
-| base, 50 epochs | 0.1791 | 0.3056 | 0.2470 | signals off, epoch 35 |
-| popularity | 0.1992 | 0.3498 | 0.2797 | epoch 30 |
-| signals | 0.2002 | 0.3857 | 0.2970 | epoch 17 |
-| graph | 0.1981 | 0.3161 | 0.2596 | transition and multihop only |
-| habits | 0.2107 | 0.4162 | 0.3181 | best Acc@5 and NDCG@5, epoch 38 |
-| probe | 0.1981 | 0.3741 | 0.2933 | frozen scales, best validation Acc@1, epoch 12 |
-| all (without user transition or recency) | 0.2255 | 0.3836 | 0.3074 | best trained Acc@1 so far |
-| all (every signal) | 0.1939 | 0.3730 | 0.2897 | epoch 15, `runs/all_v2` |
-| user_category_transition | 0.1960 | 0.3203 | 0.2607 | flag alone, epoch 45, `results/tokyo/user_category_transition/` |
-| linear feature probe | 0.2150 | 0.4036 | 0.3143 | not a trained model |
-| distance × count probe | 0.2044 | 0.3741 | 0.2939 | worse than the linear probe |
+Every experiment is one setting:
 
-A linear mix of the current features does not clear Acc@1 0.250. Freezing those weights and training the SURD weights on top made Acc@1 worse (0.198). Do not retune `lr`, `epochs`, `repeat_decay`, or `distance_km` instead of adding a signal.
+- Config: `configs/tokyo/<setting>.yaml`
+- Results: `results/tokyo/<setting>/`
 
-## In order
+The yaml overlays `configs/tokyo/base.yaml`, which overlays `configs/city.yaml`. Unlisted keys stay at the default. A new signal is a logit term outside the 16 SURD blocks: raw feature times a learned scale (init 1). Do not change `output_dim` or the block widths. Counts use check-ins with unix time `<= as_of`. User id 0 stays empty.
 
-1. **`all`** — done. Every current signal, including user transition and full-history recency. Files: `results/hillclimb/tokyo/runs/all_v2/`. Best validation NDCG@10 was epoch 15 (0.3075). Test Acc@1 0.1939, Acc@5 0.3730, NDCG@5 0.2897. Worse than the earlier `all` run that omitted user transition and recency. Do not rerun the kitchen sink. STHGCN is not beaten.
+Runs that finished before this layout kept their files under `results/hillclimb/tokyo/runs/<name>/`. Those paths are listed on the entry. Do not copy them into git, and do not rerun the entry to fill `results/tokyo/<setting>/`.
 
-2. **`user_category_transition`** — done, and dropped. Flag alone in `configs/tokyo/user_category_transition.yaml`. Files: `results/tokyo/user_category_transition/`. Best validation NDCG@10 at epoch 45 (0.2749). Test Acc@1 0.1960, Acc@5 0.3203, NDCG@5 0.2607. It does not beat Acc@1 0.2255 or Acc@5 0.4162. Do not stack it.
+A numeric range on an entry is not a search to start now. After that entry's default improves Acc@1, Acc@5, or NDCG@5 on validation, try the range one value at a time, each value in its own yaml. Do not grid `lr`, `epochs`, `batch_size`, or the 16 block widths.
 
-3. **`collab`** — next. New flag, off everywhere except `configs/tokyo/collab.yaml`. Score POIs visited by users who share this user's POIs. About 58% of Tokyo test targets never appear in that user's train history, so another personal-count feature cannot hit them. Run this alone first. Write `results/tokyo/collab/`.
+`use_collab` and `use_pair` read the v2 user tables (`user_poi`, `user_src`). They do not bump `SIGNAL_VERSION` and do not need a new `signals_*.npz`.
 
-4. **`pair`** — new flag, off everywhere except `configs/tokyo/pair.yaml`. Order-2 transition from the last two known POIs. Run only if `collab` does not raise Acc@1. Tokyo has 2494 POIs and 9691 user visits, so many pairs will be empty. Drop the lever if the validation Acc@1 does not move.
+## Phase 0 — personal counts and one-hop transitions
+
+Done. This class is the user's own frequencies, recency, distance, and departures from the last POI. A linear mix of these features does not clear Acc@1 0.250 (probe Acc@1 0.2150). Freezing those weights and training SURD on top made Acc@1 worse (0.198). Do not rerun this phase. Do not stack every flag again: `all` did that and lost to `all-early`.
+
+### base
+
+Signals off, 50 epochs, best validation NDCG@10 at epoch 35. Test Acc@1 0.1791, Acc@5 0.3056, NDCG@5 0.2470.
+
+- Config: `configs/tokyo/base.yaml`
+- Results: `results/tokyo/base/`
+- Scores from this run: `results/hillclimb/tokyo/runs/baseline/`
+
+### popularity
+
+Global popularity and this user's popularity. Epoch 30. Test Acc@1 0.1992, Acc@5 0.3498, NDCG@5 0.2797.
+
+- Config: `configs/tokyo/popularity.yaml`
+- Results: `results/tokyo/popularity/`
+- Scores from this run: `results/hillclimb/tokyo/runs/popularity/`
+
+### signals
+
+Popularity, user category, repeat, distance, hour, and category transition. Graph stays off. Epoch 17. Test Acc@1 0.2002, Acc@5 0.3857, NDCG@5 0.2970.
+
+- Config: `configs/tokyo/signals.yaml`
+- Results: `results/tokyo/signals/`
+- Scores from this run: `results/hillclimb/tokyo/runs/signals/`
+
+### graph
+
+Global one-hop and a 2-hop walk. Epoch was the best validation NDCG@10. Test Acc@1 0.1981, Acc@5 0.3161, NDCG@5 0.2596. About 8× slower than the habit signals (~230 samples/s). The checkpoint is signal version v1; score it with the v1 tree, not current `evaluate.py`.
+
+- Config: `configs/tokyo/graph.yaml`
+- Results: `results/tokyo/graph/`
+- Scores from this run: `results/hillclimb/tokyo/runs/graph/`
+
+### habits
+
+Best Acc@5 and best NDCG@5. User frequency, repeat, distance, hour, category transition, global one-hop, the user's own one-hop, and full-history recency. Epoch 38. Validation NDCG@10 0.3482. Test Acc@1 0.2107, Acc@5 0.4162, NDCG@5 0.3181.
+
+- Config: `configs/tokyo/habits.yaml`
+- Results: `results/tokyo/habits/`
+- Scores from this run: `results/hillclimb/tokyo/runs/habits/`
+
+### all-early
+
+Best trained Acc@1. Same flags as `signals` plus `use_transition` and `use_multihop`. User transition and user recency stay off. Test Acc@1 0.2255, Acc@5 0.3836, NDCG@5 0.3074. The yaml is recorded so this subset has a file. Do not launch it again.
+
+- Config: `configs/tokyo/all-early.yaml`
+- Results: `results/tokyo/all-early/`
+- Scores from this run: `results/hillclimb/tokyo/runs/all/`
+
+### all
+
+Every signal that `all.yaml` turns on, including user transition and user recency. Epoch 15, validation NDCG@10 0.3075. Test Acc@1 0.1939, Acc@5 0.3730, NDCG@5 0.2897. Worse than `all-early`. Do not rerun, and do not add `use_collab` or `use_pair` to this file.
+
+- Config: `configs/tokyo/all.yaml`
+- Results: `results/tokyo/all/`
+- Scores from this run: `results/hillclimb/tokyo/runs/all_v2/`
+
+### probe
+
+Frozen scales from a validation Acc@1 fit (`select_metric: recall@1`). Epoch 12, validation Acc@1 0.2132. Test Acc@1 0.1981, Acc@5 0.3741, NDCG@5 0.2933.
+
+- Config: `configs/tokyo/probe.yaml`
+- Results: `results/tokyo/probe/`
+- Scores from this run: `results/hillclimb/tokyo/runs/probe/`
+
+### user_category_transition
+
+Flag alone. Epoch 45, validation NDCG@10 0.2749. Test Acc@1 0.1960, Acc@5 0.3203, NDCG@5 0.2607. Dropped. Do not stack it.
+
+- Config: `configs/tokyo/user_category_transition.yaml`
+- Results: `results/tokyo/user_category_transition/`
+
+### linear feature probe
+
+Not a trained model. Validation-tuned weights, test scored once: frequency 2, recency 1, user transition 4, global transition 1, distance 1, popularity 0. Test Acc@1 0.2150, Acc@5 0.4036, NDCG@5 0.3143.
+
+- Config: none. There is no `configs/tokyo/<setting>.yaml` for this fit.
+- Results: none. There is no `results/tokyo/<setting>/`. The numbers are in `results/hillclimb/tokyo/log.md`.
+
+### distance × count probe
+
+Not a trained model. Products of distance and counts. Test Acc@1 0.2044, Acc@5 0.3741, NDCG@5 0.2939. Worse than the linear probe.
+
+- Config: none. There is no `configs/tokyo/<setting>.yaml` for this fit.
+- Results: none. There is no `results/tokyo/<setting>/`. The numbers are in `results/hillclimb/tokyo/log.md`.
+
+## Phase 1 — other users
+
+Done, and dropped. About 58% of Tokyo test targets never appear in that user's train history, so this class was the one that could name a POI the user has never visited. It did not. Do not stack `collab` on `habits` or `all-early`.
+
+### collab
+
+Flag alone. Best validation NDCG@10 at epoch 49 (0.2783). Test n=949: Acc@1 0.2013, Acc@5 0.3646, NDCG@5 0.2878. Below `all-early` on Acc@1 and below `habits` on Acc@5 and NDCG@5. `SignalIndex.collab_counts` sums other users' visits when they share at least `collab_min_overlap` POIs. This user's own visits are not in the feature. Log1p and one scale. The v2 tables are enough.
+
+- Config: `configs/tokyo/collab.yaml`
+- Results: `results/tokyo/collab/`
+- Flags: `use_collab: true`. Everything else stays false. `collab_min_overlap` stays 1.
+- Default in `configs/city.yaml`: `use_collab: false`, `collab_min_overlap: 1`.
+
+Do not rerun. The overlap files below stay uncreated: this run did not improve on the phase 0 bests.
+
+- `collab_min_overlap: 2` — Config: `configs/tokyo/collab-overlap-2.yaml` — Results: `results/tokyo/collab-overlap-2/`
+- `collab_min_overlap: 3` — Config: `configs/tokyo/collab-overlap-3.yaml` — Results: `results/tokyo/collab-overlap-3/`
+- `collab_min_overlap: 5` — Config: `configs/tokyo/collab-overlap-5.yaml` — Results: `results/tokyo/collab-overlap-5/`
+
+## Phase 2 — order-2 transitions
+
+Done, and dropped. `collab` did not raise Acc@1, so this class ran. The test score sits on the base run. Do not stack `pair`.
+
+### pair
+
+Flag alone. Best validation NDCG@10 at epoch 43 (0.2495). Test n=949: Acc@1 0.1844, Acc@5 0.3056, NDCG@5 0.2477. That is the base run (Acc@1 0.1791, Acc@5 0.3056, NDCG@5 0.2470), not `all-early` or `habits`. `SignalIndex.user_pair_counts` counts this user's arrivals after the last two known POIs. An out-of-vocab venue breaks the pair. Log1p and one scale. No new npz field. The learned scale was 1.434.
+
+- Config: `configs/tokyo/pair.yaml`
+- Results: `results/tokyo/pair/`
+- Flags: `use_pair: true`. Everything else stays false.
+- Default in `configs/city.yaml`: `use_pair: false`. There is no numeric knob yet.
+
+Do not rerun. The minimum-count files below stay uncreated: validation NDCG@10 did not move past the base model, so a support threshold is not the next lever.
+
+- `pair_min_count: 2` — Config: `configs/tokyo/pair-min-2.yaml` — Results: `results/tokyo/pair-min-2/`
+- `pair_min_count: 3` — Config: `configs/tokyo/pair-min-3.yaml` — Results: `results/tokyo/pair-min-3/`
+
+## Phase 3 — thin stacks of flags that already exist
+
+This class adds no new feature. It only pairs two flags that were measured inside larger stacks. Run `fpmc` when a GPU already has exactly one SURD job. Do not turn the kitchen sink back on.
+
+### fpmc
+
+Running. User frequency plus the global one-hop from the last POI. This is the factorization-machine split (personal preference, then a Markov step) mapped onto flags that already exist. No new parameter besides those two scales. Do not start a second copy.
+
+- Config: `configs/tokyo/fpmc.yaml`
+- Results: `results/tokyo/fpmc/`
+- Flags: `use_user_popularity: true`, `use_transition: true`. `use_collab`, `use_pair`, and `use_user_transition` stay false.
+
+## Phase 4 — data-mining features still to add
+
+Code one flag, leave it false in `configs/city.yaml` and `configs/tokyo/base.yaml`, and turn it on only in the yaml named here. Run the next entry only after the previous one in this phase has a validation number. Do not start this phase before phase 1 is scored. None of these flags exist yet.
+
+### tfidf
+
+Down-weight a POI this user visits as often as everyone else. Feature is `log1p(user count) - log1p(global count)` in `CandidateSignals`, from `user_poi_counts` and the popularity table. The value may be negative; the scale can flip the sign. No numeric knob.
+
+- Config: `configs/tokyo/tfidf.yaml`
+- Results: `results/tokyo/tfidf/`
+- Flag to add: `use_tfidf`, default false. Do not also turn on `use_user_popularity` in this file.
+
+### how
+
+Hour-of-week incidence, the piece of a spatiotemporal model worth adding as a logit. Civil hour-of-week is `(weekday * 24 + hour)` in `0..167` from `as_of` and `utc_offset_hours`. Feature is log1p of this user's visits in that bin. Prefer this one flag over separate hour and weekday flags.
+
+- Config: `configs/tokyo/how.yaml`
+- Results: `results/tokyo/how/`
+- Flag to add: `use_how`, default false. No numeric knob.
+
+### session
+
+Keep a transition only when the previous check-in is within a gap. Implement next to `user_transition_counts`, using `user_time`. Default gap 6 hours. The first run uses 6. Try the other gaps only if that run improves a validation metric, one yaml each.
+
+- Config: `configs/tokyo/session.yaml` (`session_gap_hours: 6`)
+- Results: `results/tokyo/session/`
+- Flag to add: `use_session`, default false. Knob: `session_gap_hours`, default 6, used only when the flag is true.
+- `session_gap_hours: 1` — Config: `configs/tokyo/session-gap-1.yaml` — Results: `results/tokyo/session-gap-1/`
+- `session_gap_hours: 2` — Config: `configs/tokyo/session-gap-2.yaml` — Results: `results/tokyo/session-gap-2/`
+- `session_gap_hours: 4` — Config: `configs/tokyo/session-gap-4.yaml` — Results: `results/tokyo/session-gap-4/`
+- `session_gap_hours: 12` — Config: `configs/tokyo/session-gap-12.yaml` — Results: `results/tokyo/session-gap-12/`
+
+### knn
+
+Hard top-m nearest POIs to the last point, value 1 inside the set and 0 outside. Distinct from `use_distance`, which is a smooth kernel with bandwidth `distance_km`. Implement beside `distance_kernel`. Do not retune `distance_km` on `habits`.
+
+- Config: `configs/tokyo/knn.yaml` (`knn_m: 20`)
+- Results: `results/tokyo/knn/`
+- Flag to add: `use_knn`, default false. Knob: `knn_m`, default 20.
+- `knn_m: 5` — Config: `configs/tokyo/knn-m-5.yaml` — Results: `results/tokyo/knn-m-5/`
+- `knn_m: 10` — Config: `configs/tokyo/knn-m-10.yaml` — Results: `results/tokyo/knn-m-10/`
+- `knn_m: 50` — Config: `configs/tokyo/knn-m-50.yaml` — Results: `results/tokyo/knn-m-50/`
+
+### shrink
+
+Shrink this user's counts toward the global rate: `(count + alpha * global_rate) / (1 + alpha)`, then log1p. Implement in `CandidateSignals` from the existing user and global counts. Do not also turn on `use_user_popularity`.
+
+- Config: `configs/tokyo/shrink.yaml` (`shrink_alpha: 5`)
+- Results: `results/tokyo/shrink/`
+- Flag to add: `use_user_shrink`, default false. Knob: `shrink_alpha`, default 5.
+- `shrink_alpha: 1` — Config: `configs/tokyo/shrink-alpha-1.yaml` — Results: `results/tokyo/shrink-alpha-1/`
+- `shrink_alpha: 10` — Config: `configs/tokyo/shrink-alpha-10.yaml` — Results: `results/tokyo/shrink-alpha-10/`
+- `shrink_alpha: 20` — Config: `configs/tokyo/shrink-alpha-20.yaml` — Results: `results/tokyo/shrink-alpha-20/`
+
+## Phase 5 — graph methods still to add
+
+`graph` (phase 0) already lost to `habits`. This phase is a different walk, not a rerun of `use_transition` or `use_multihop`. Start it only if phases 1 and 2 miss Acc@1 0.2255. One entry at a time. `multihop_hops` stays 2; do not open `configs/tokyo/graph-hops-3.yaml` unless a new walk wins a metric and the same hop range is the question. That file would write `results/tokyo/graph-hops-3/`.
+
+### ppr
+
+Personalized PageRank from the last POI on the causal one-hop graph. Row-normalize the adjacency already built for `multihop_counts`, restart with `ppr_alpha`, iterate `ppr_iters`, log1p the mass. Implement as `SignalIndex.ppr_mass`.
+
+- Config: `configs/tokyo/ppr.yaml` (`ppr_alpha: 0.5`, `ppr_iters: 10`)
+- Results: `results/tokyo/ppr/`
+- Flag to add: `use_ppr`, default false. Knobs, used only when the flag is true: `ppr_alpha` default 0.5, `ppr_iters` default 10.
+- `ppr_alpha: 0.15` — Config: `configs/tokyo/ppr-alpha-0.15.yaml` — Results: `results/tokyo/ppr-alpha-0.15/`
+- `ppr_alpha: 0.3` — Config: `configs/tokyo/ppr-alpha-0.3.yaml` — Results: `results/tokyo/ppr-alpha-0.3/`
+- `ppr_alpha: 0.85` — Config: `configs/tokyo/ppr-alpha-0.85.yaml` — Results: `results/tokyo/ppr-alpha-0.85/`
+- `ppr_iters: 5` — Config: `configs/tokyo/ppr-iters-5.yaml` — Results: `results/tokyo/ppr-iters-5/`
+- `ppr_iters: 20` — Config: `configs/tokyo/ppr-iters-20.yaml` — Results: `results/tokyo/ppr-iters-20/`
+
+Alpha variants keep `ppr_iters: 10`. Iteration variants keep `ppr_alpha: 0.5`. Change one knob per file.
+
+### transition-decay
+
+Same one-hop as `use_transition`, with each edge multiplied by `exp(-hours / trans_decay_hours)` before the count. Do not also turn on `use_transition`.
+
+- Config: `configs/tokyo/transition-decay.yaml` (`trans_decay_hours: 24`)
+- Results: `results/tokyo/transition-decay/`
+- Flag to add: `use_transition_decay`, default false. Knob: `trans_decay_hours`, default 24.
+- `trans_decay_hours: 6` — Config: `configs/tokyo/transition-decay-6.yaml` — Results: `results/tokyo/transition-decay-6/`
+- `trans_decay_hours: 168` — Config: `configs/tokyo/transition-decay-168.yaml` — Results: `results/tokyo/transition-decay-168/`
+
+### cat-walk
+
+A 2-hop walk that keeps an edge only when the next POI has the last POI's majority category. Implement beside `multihop_counts`. `user_category_transition` already lost; drop this if validation Acc@1 does not move.
+
+- Config: `configs/tokyo/cat-walk.yaml`
+- Results: `results/tokyo/cat-walk/`
+- Flag to add: `use_cat_walk`, default false. No numeric knob. Hops stay 2.
+
+## Phase 6 — train-only augmentation
+
+Augment the training batch only. Validation and test keep the real history. Hook the train batch path, not the signal tables. Do not reverse a trajectory. `trust_row_order` stays false. Start this phase only on the setting from phases 1–5 with the best validation Acc@1, by copying that setting's flags into the yaml below and adding one augmentation knob. Do not augment `base`.
+
+The first values are the ones in the default yaml. The other values wait until that default improves the best validation Acc@1.
+
+### aug-poi-drop
+
+Replace a history POI with unknown with probability `aug_poi_drop`. 0 leaves the history alone.
+
+- Config: `configs/tokyo/aug-poi-drop.yaml` (`aug_poi_drop: 0.1`, plus the flags of the winning setting)
+- Results: `results/tokyo/aug-poi-drop/`
+- Knob: `aug_poi_drop`, default 0 in `configs/city.yaml`. Range after the 0.1 run: 0.05, then 0.2.
+- `aug_poi_drop: 0.05` — Config: `configs/tokyo/aug-poi-drop-0.05.yaml` — Results: `results/tokyo/aug-poi-drop-0.05/`
+- `aug_poi_drop: 0.2` — Config: `configs/tokyo/aug-poi-drop-0.2.yaml` — Results: `results/tokyo/aug-poi-drop-0.2/`
+
+### aug-crop
+
+With probability `aug_crop_prob`, keep a random suffix of the history of at least `aug_crop_min` steps.
+
+- Config: `configs/tokyo/aug-crop.yaml` (`aug_crop_prob: 0.3`, `aug_crop_min: 5`, plus the flags of the winning setting)
+- Results: `results/tokyo/aug-crop/`
+- Knobs: `aug_crop_prob` default 0, `aug_crop_min` default 5. The other probability is 0.1.
+- `aug_crop_prob: 0.1` — Config: `configs/tokyo/aug-crop-0.1.yaml` — Results: `results/tokyo/aug-crop-0.1/`
+
+### aug-time-jitter
+
+Add a uniform jitter in hours to history times. Clamp so a time never moves past `as_of` and never past the target.
+
+- Config: `configs/tokyo/aug-time-jitter.yaml` (`aug_time_jitter_hours: 0.5`, plus the flags of the winning setting)
+- Results: `results/tokyo/aug-time-jitter/`
+- Knob: `aug_time_jitter_hours`, default 0. The other value is 1.
+- `aug_time_jitter_hours: 1` — Config: `configs/tokyo/aug-time-jitter-1.yaml` — Results: `results/tokyo/aug-time-jitter-1/`
+
+## Phase 7 — ensembles and a mixture of scales
+
+Eval-time combinations, after two checkpoints each win a different metric. Choose every weight on validation. Score test once. `select_by: test` is not a win. The v1 `all-early` checkpoint does not load under signal version v2; retrain is not allowed (phase 0). Fuse only checkpoints this code can load.
+
+### ensemble
+
+Average the full logits of `habits` and the best phase-1–6 checkpoint. Weight `w` on the second model, `w` in 0, 0.25, 0.5, 0.75, 1. The yaml records the two checkpoint paths and the chosen `w`. It is not a training overlay.
+
+- Config: `configs/tokyo/ensemble.yaml`
+- Results: `results/tokyo/ensemble/`
+- The five weights are five result directories, written by the same config after the validation pick, only the chosen `w` is the reported test run:
+- `w: 0` — Results: `results/tokyo/ensemble-w-0/`
+- `w: 0.25` — Results: `results/tokyo/ensemble-w-0.25/`
+- `w: 0.5` — Results: `results/tokyo/ensemble-w-0.5/`
+- `w: 0.75` — Results: `results/tokyo/ensemble-w-0.75/`
+- `w: 1` — Results: `results/tokyo/ensemble-w-1/`
+
+Validation may look at all five. Test is written only for the chosen `w`, under `results/tokyo/ensemble/`.
+
+### signal-moe
+
+A gate on the query mixes group scales (personal, geo, graph) instead of one independent scale per flag. Do not add this while independent scales still fit in one setting. `n_experts` default 2.
+
+- Config: `configs/tokyo/signal-moe.yaml` (`use_signal_moe: true`, `n_experts: 2`, plus the flags of the winning setting)
+- Results: `results/tokyo/signal-moe/`
+- Flag to add: `use_signal_moe`, default false. Knob: `n_experts`, default 2, range 3 then 4.
+- `n_experts: 3` — Config: `configs/tokyo/signal-moe-3.yaml` — Results: `results/tokyo/signal-moe-3/`
+- `n_experts: 4` — Config: `configs/tokyo/signal-moe-4.yaml` — Results: `results/tokyo/signal-moe-4/`
 
 ## Not in this climb
 
-- Hyperparameter search.
+- A grid on `lr`, `epochs`, `batch_size`, or `history_widths`.
 - Turning a flag on in `configs/city.yaml` or `configs/tokyo/base.yaml` before the user adopts it.
-- `select_test` / `testcontext` as the reported comparison. Those settings exist for the five small cities and stay unused here.
-- Any city other than Tokyo.
+- `select_by: test` as the reported comparison. Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
+- `test_context: train_val` as the reported comparison. Config: `configs/tokyo/testcontext.yaml`. Results: `results/tokyo/testcontext/`. Do not launch it for this climb.
+- Any city other than Tokyo. The same setting names exist for beijing, shanghai, palembang, and melbourne under `configs/<city>/<setting>.yaml` and would write `results/<city>/<setting>/`. Leave them unused.
 - Pushing `results/`.
+- Porting STHGCN, or turning `user_mode: gnn` on without a `snapshot_dir`.
+- `user_category_transition` stacked on another setting.
+- Rerunning phase 0.
 
 ## Run
 
@@ -53,3 +336,5 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 ```
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. The narrative log stays `results/hillclimb/tokyo/log.md`.
+
+`fpmc` is running. Phases 4 through 7 wait on that score.

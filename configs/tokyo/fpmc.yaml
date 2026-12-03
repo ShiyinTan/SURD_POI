@@ -1,0 +1,4 @@
+# tokyo, setting fpmc. User frequency plus the global one-hop from the last POI.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_user_popularity: true
+use_transition: true

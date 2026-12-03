@@ -1,0 +1,12 @@
+# tokyo, setting all-early. The signal subset that produced the best Tokyo Acc@1 so far.
+# Already measured under results/hillclimb/tokyo/runs/all/. Do not launch this again.
+# User transition, user recency, collab, and pair stay off.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
