@@ -38,6 +38,8 @@ def _window(batch, index, decay):
     repeat = np.zeros((batch_size, index.n_poi), np.float32)
     last_poi = np.full(batch_size, -1, np.int64)
     last_cat = np.full(batch_size, -1, np.int64)
+    added_pois = [[] for _ in range(batch_size)]
+    added_edges = [[] for _ in range(batch_size)]
     lat = np.full(batch_size, np.nan, np.float64)
     lon = np.full(batch_size, np.nan, np.float64)
     for row in range(batch_size):
@@ -45,25 +47,30 @@ def _window(batch, index, decay):
         if steps.size == 0:
             continue
         last = int(steps[-1])
+        prev_poi = -1
         for step in steps:
             step = int(step)
+            venue = int(poi[row, step])
+            target = venue - 2 if venue >= 2 else -1
+            if not (0 <= target < index.n_poi):
+                target = -1
             if _add_origin(origin[row, step], kind):
-                venue = int(poi[row, step])
-                if venue >= 2:
-                    target = venue - 2
-                    if 0 <= target < index.n_poi:
-                        poi_add[row, target] += 1.0
+                if target >= 0:
+                    poi_add[row, target] += 1.0
+                    added_pois[row].append(target)
+                    if prev_poi >= 0:
+                        added_edges[row].append((prev_poi, target))
                 cat = int(category[row, step])
                 if cat >= 2:
                     cat_index = cat - 2
                     if 0 <= cat_index < index.n_categories:
                         cat_add[row, cat_index] += 1.0
-            venue = int(poi[row, step])
-            if venue >= 2:
-                target = venue - 2
-                if 0 <= target < index.n_poi:
-                    repeat[row, target] += float(decay) ** (last - step)
-                    last_poi[row] = target
+            if target >= 0:
+                repeat[row, target] += float(decay) ** (last - step)
+                last_poi[row] = target
+                prev_poi = target
+            else:
+                prev_poi = -1
             cat = int(category[row, step])
             if cat >= 2:
                 cat_index = cat - 2
@@ -81,6 +88,8 @@ def _window(batch, index, decay):
         "repeat": repeat,
         "last_poi": last_poi,
         "last_cat": last_cat,
+        "added_pois": added_pois,
+        "added_edges": added_edges,
         "lat": lat,
         "lon": lon,
     }
@@ -120,6 +129,24 @@ class CandidateSignals(nn.Module):
                 counts = index.user_poi_counts(int(user), int(stamp)) + window["poi_add"][row]
                 rows.append(np.log1p(counts))
             out["use_user_popularity"] = _tensor(rows, device)
+        if self.use["use_user_transition"]:
+            rows = []
+            for row, stamp, user, src in zip(range(len(as_of)), as_of, uid, window["last_poi"]):
+                counts = index.user_transition_counts(int(user), int(stamp), int(src)).copy()
+                for edge_src, edge_dst in window["added_edges"][row]:
+                    if edge_src == int(src):
+                        counts[edge_dst] += 1.0
+                rows.append(np.log1p(counts))
+            out["use_user_transition"] = _tensor(rows, device)
+        if self.use["use_user_recency"]:
+            rows = []
+            for row, stamp, user in zip(range(len(as_of)), as_of, uid):
+                recency = index.user_recency(int(user), int(stamp), self.repeat_decay).copy()
+                for poi_id in window["added_pois"][row]:
+                    recency *= self.repeat_decay
+                    recency[poi_id] = 1.0
+                rows.append(np.log1p(recency))
+            out["use_user_recency"] = _tensor(rows, device)
         if self.use["use_user_category"]:
             rows = [
                 index.log_user_category(int(user), int(stamp), window["cat_add"][row])

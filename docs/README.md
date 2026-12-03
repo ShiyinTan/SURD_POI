@@ -52,6 +52,8 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>.y
 | `use_category_transition` | false | log1p of POIs that followed the last category |
 | `use_transition` | false | log1p of 1-hop departures from the last POI |
 | `use_multihop` | false | log1p of a `multihop_hops`-step walk from the last POI. `multihop_hops` is 2 |
+| `use_user_transition` | false | log1p of this user's own departures from the last POI |
+| `use_user_recency` | false | log1p of `repeat_decay` ** steps since this user's last visit to each POI |
 | `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
 | `select_by` | `val` | `test` scores the test split every epoch and keeps the best test NDCG@10 |
 | `eval_test_every_epoch` | false | log test NDCG@10 every epoch. `select_by: test` does this even when the flag is false |
@@ -98,7 +100,7 @@ A count at `as_of` includes check-ins with time `<= as_of`. The target is later,
 
 `test_context: train_val` also builds each test example's history from that user's train and validation check-ins before the target, then the test trail, truncated to `max_history`. Train and validation examples stay inside their own split. Edges do not cross from train into validation. Prepare and train have to use the same config: the extended history is stored in `examples.pt`, and a later yaml cannot put it back.
 
-Turn a flag on in `configs/<city>_<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. `configs/city.yaml` and `configs/<city>.yaml` keep every new flag off.
+Turn a flag on in `configs/<city>_<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits` (user frequency, full-history recency, the user's own transitions, distance, and the global one-hop) and `all`. `configs/city.yaml` and `configs/<city>.yaml` keep every new flag off. Signal tables are version `v2` (each user visit stores the POI it left). Rebuild `signals_*.npz` after this change.
 
 ## Protocol
 

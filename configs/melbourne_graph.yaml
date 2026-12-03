@@ -69,6 +69,8 @@ use_hour_popularity: false
 use_category_transition: false
 use_transition: true
 use_multihop: true
+use_user_transition: false
+use_user_recency: false
 # Used only when the matching flag above is true.
 repeat_decay: 0.5
 distance_km: 5.0

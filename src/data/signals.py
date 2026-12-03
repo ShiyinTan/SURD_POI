@@ -17,7 +17,7 @@ import numpy as np
 from src.data.features import _finite_pair, to_unix
 from src.data.massive_steps import ordered_trails
 
-SIGNAL_VERSION = "v1"
+SIGNAL_VERSION = "v2"
 SIGNAL_FLAGS = (
     "use_popularity",
     "use_user_popularity",
@@ -28,6 +28,8 @@ SIGNAL_FLAGS = (
     "use_category_transition",
     "use_transition",
     "use_multihop",
+    "use_user_transition",
+    "use_user_recency",
 )
 
 
@@ -84,6 +86,7 @@ class SignalIndex:
         user_time,
         user_poi,
         user_cat,
+        user_src,
         ctr_time,
         ctr_cat,
         ctr_poi,
@@ -105,6 +108,7 @@ class SignalIndex:
         self.user_time = np.asarray(user_time, dtype=np.int64)
         self.user_poi = np.asarray(user_poi, dtype=np.int64)
         self.user_cat = np.asarray(user_cat, dtype=np.int16)
+        self.user_src = np.asarray(user_src, dtype=np.int64)
         self.ctr_time = np.asarray(ctr_time, dtype=np.int64)
         self.ctr_cat = np.asarray(ctr_cat, dtype=np.int16)
         self.ctr_poi = np.asarray(ctr_poi, dtype=np.int64)
@@ -156,6 +160,40 @@ class SignalIndex:
             return np.bincount(self.user_poi[start:stop], minlength=self.n_poi).astype(np.float32)
 
         return self._memo(("upc", int(uid), int(as_of)), build)
+
+    def user_transition_counts(self, uid, as_of, source):
+        """How often this user left `source` for each POI. The edge time is the arrival."""
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            if int(source) < 0:
+                return feat
+            start, stop = self._user_stop(uid, as_of)
+            take = self.user_src[start:stop] == int(source)
+            if np.any(take):
+                feat += np.bincount(self.user_poi[start:stop][take], minlength=self.n_poi)
+            return feat
+
+        return self._memo(("utr", int(uid), int(as_of), int(source)), build)
+
+    def user_recency(self, uid, as_of, decay):
+        """decay ** steps since this user's last visit to each POI. The latest visit is 1."""
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            start, stop = self._user_stop(uid, as_of)
+            pois = self.user_poi[start:stop]
+            if pois.size == 0:
+                return feat
+            last = {}
+            for step, poi in enumerate(pois.tolist()):
+                last[int(poi)] = step
+            span = len(pois)
+            for poi, step in last.items():
+                feat[poi] = float(decay) ** (span - 1 - step)
+            return feat
+
+        return self._memo(("urec", int(uid), int(as_of), float(decay)), build)
 
     def user_category_counts(self, uid, as_of):
         def build():
@@ -293,7 +331,8 @@ def _pack_group(rows, vocab, offset_hours, into):
             if cat >= 0 and into["cat_votes"] is not None:
                 into["cat_votes"][poi, cat] += 1
             if uid != 0:
-                into["users"][uid].append((unix, int(poi), int(cat)))
+                source = int(prev[0]) if prev is not None else -1
+                into["users"][uid].append((unix, int(poi), int(cat), source))
             if prev is not None:
                 prev_poi, prev_cat = prev
                 into["tr_time"].append(unix)
@@ -356,6 +395,7 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
     user_time_parts = []
     user_poi_parts = []
     user_cat_parts = []
+    user_src_parts = []
     cursor = 0
     users = into["users"]
     for uid in range(vocab.n_users):
@@ -365,11 +405,13 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
             user_time_parts.append(np.asarray([item[0] for item in rows], dtype=np.int64))
             user_poi_parts.append(np.asarray([item[1] for item in rows], dtype=np.int64))
             user_cat_parts.append(np.asarray([item[2] for item in rows], dtype=np.int16))
+            user_src_parts.append(np.asarray([item[3] for item in rows], dtype=np.int64))
             cursor += len(rows)
     user_ptr[vocab.n_users] = cursor
     user_time = np.concatenate(user_time_parts) if user_time_parts else _empty_int()
     user_poi = np.concatenate(user_poi_parts) if user_poi_parts else _empty_int()
     user_cat = np.concatenate(user_cat_parts) if user_cat_parts else _empty_int(np.int16)
+    user_src = np.concatenate(user_src_parts) if user_src_parts else _empty_int()
 
     poi_lat = np.full(vocab.n_poi, np.nan, np.float64)
     poi_lon = np.full(vocab.n_poi, np.nan, np.float64)
@@ -396,6 +438,7 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
         user_time,
         user_poi,
         user_cat,
+        user_src,
         ctr_time.astype(np.int64, copy=False),
         ctr_cat,
         ctr_poi,
@@ -423,6 +466,7 @@ def save_signal_index(path, index):
         user_time=index.user_time,
         user_poi=index.user_poi,
         user_cat=index.user_cat,
+        user_src=index.user_src,
         ctr_time=index.ctr_time,
         ctr_cat=index.ctr_cat,
         ctr_poi=index.ctr_poi,
@@ -453,6 +497,7 @@ def load_signal_index(path, kind=None):
         blob["user_time"],
         blob["user_poi"],
         blob["user_cat"],
+        blob["user_src"],
         blob["ctr_time"],
         blob["ctr_cat"],
         blob["ctr_poi"],
