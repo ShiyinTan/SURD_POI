@@ -1,0 +1,15 @@
+# tokyo, setting probe. Frozen scales from a validation Acc@1 fit. Checkpoint is best validation Acc@1.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_user_popularity: true
+use_distance: true
+use_transition: true
+use_user_transition: true
+use_user_recency: true
+select_metric: recall@1
+freeze_signal_scales: true
+scale_init:
+  use_user_popularity: 2
+  use_user_recency: 1
+  use_user_transition: 4
+  use_transition: 1
+  use_distance: 1

@@ -1,6 +1,12 @@
-"""Read configs/city.yaml and seed RNGs. The yaml is the experiment; this is not a config framework."""
+"""Read a run yaml and seed RNGs.
+
+configs/city.yaml is the global base. configs/<city>/base.yaml replaces the
+city identity. configs/<city>/<setting>.yaml is one experiment on that city.
+A yaml that is not inside configs/<city>/ is used as written.
+"""
 
 import random
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -45,11 +51,33 @@ REQUIRED = (
 )
 
 
-def load_config(path):
-    with open(path, encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
-    if not isinstance(cfg, dict):
+def _read_mapping(path):
+    with open(path, encoding="utf-8") as handle:
+        loaded = yaml.safe_load(handle)
+    if not isinstance(loaded, dict):
         raise ValueError(f"config must be a mapping: {path}")
+    return loaded
+
+
+def _overlay_city(path, raw):
+    """Merge the global base and the city base when path is configs/<city>/<file>.yaml."""
+    path = Path(path)
+    if path.parent.parent.name != "configs":
+        return raw
+    global_path = path.parent.parent / "city.yaml"
+    if not global_path.is_file():
+        return raw
+    cfg = _read_mapping(global_path)
+    if path.name == "base.yaml":
+        return {**cfg, **raw}
+    base_path = path.parent / "base.yaml"
+    if not base_path.is_file():
+        raise KeyError(f"missing {base_path}")
+    return {**cfg, **_read_mapping(base_path), **raw}
+
+
+def load_config(path):
+    cfg = _overlay_city(path, _read_mapping(path))
     missing = [key for key in REQUIRED if key not in cfg]
     if missing:
         raise KeyError(f"config missing {missing}")

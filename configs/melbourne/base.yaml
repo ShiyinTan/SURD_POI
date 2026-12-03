@@ -1,0 +1,7 @@
+# melbourne. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/melbourne/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Melbourne
+city: melbourne
+utc_offset_hours: 10
+timezone_name: Australia/Melbourne
+topk: [1, 5, 10, 20]

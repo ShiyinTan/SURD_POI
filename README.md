@@ -8,7 +8,7 @@ One small city, with signals left off. A physical GPU runs at most 2 SURD jobs.
 python3 scripts/run_all.py --cities palembang --gpus 0
 ```
 
-Popularity for that city only, in `configs/palembang_popularity.yaml`:
+Popularity for that city only, in `configs/palembang/popularity.yaml`. The run lands in `results/palembang/popularity/`.
 
 ```bash
 python3 scripts/run_all.py --cities palembang --setting popularity --gpus 0

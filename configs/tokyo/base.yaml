@@ -1,0 +1,7 @@
+# tokyo. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/tokyo/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Tokyo
+city: tokyo
+utc_offset_hours: 9
+timezone_name: Asia/Tokyo
+topk: [1, 5, 10, 20]

@@ -1,0 +1,4 @@
+# tokyo, setting graph. One-hop transitions and multi-hop walks. Other signals stay off.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_transition: true
+use_multihop: true

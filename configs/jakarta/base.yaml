@@ -1,0 +1,7 @@
+# jakarta. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/jakarta/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Jakarta
+city: jakarta
+utc_offset_hours: 7
+timezone_name: Asia/Jakarta
+topk: [1, 5, 10, 20]

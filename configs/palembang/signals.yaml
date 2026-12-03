@@ -1,0 +1,9 @@
+# palembang, setting signals. Popularity, repeat, distance, hour, and category. Graph stays off.
+# Overrides configs/palembang/base.yaml. Unlisted keys stay at the global default.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true

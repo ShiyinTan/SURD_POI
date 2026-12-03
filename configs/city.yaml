@@ -1,4 +1,5 @@
-# One city, one run. Scalar hyperparameters live here.
+# Global base. City identity lives in configs/<city>/base.yaml.
+# A setting is configs/<city>/<setting>.yaml. That file is the only place a new flag is turned on.
 # Block order and the default 16 history widths live in src/model/blocks.py.
 # Feature layout (time 6, location 8) lives in src/data/features.py.
 
@@ -55,7 +56,7 @@ hash_seed: 0
 # A train POI is "head" when its target count is at or above this quantile.
 head_quantile: 0.8
 
-# Candidate signals. All off. Turn one on in configs/<city>_<setting>.yaml, not here.
+# Candidate signals. All off. Turn one on in configs/<city>/<setting>.yaml, not here.
 # An enabled signal adds feature * scale to every POI logit. scale starts at 1.
 # Features are log1p counts, a recency weight, or a distance kernel.
 # Counts include check-ins at or before as_of. These terms sit outside the 17 blocks.

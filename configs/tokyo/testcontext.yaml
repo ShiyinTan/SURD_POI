@@ -1,0 +1,3 @@
+# tokyo, setting testcontext. Test histories and test signal tables may use train+val. Signals stay off.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+test_context: train_val

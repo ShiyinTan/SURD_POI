@@ -1,0 +1,7 @@
+# bandung. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/bandung/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Bandung
+city: bandung
+utc_offset_hours: 7
+timezone_name: Asia/Jakarta
+topk: [1, 5, 10, 20]

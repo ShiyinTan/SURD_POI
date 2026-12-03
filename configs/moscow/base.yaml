@@ -1,0 +1,7 @@
+# moscow. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/moscow/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Moscow
+city: moscow
+utc_offset_hours: 3
+timezone_name: Europe/Moscow
+topk: [1, 5, 10, 20]

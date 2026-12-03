@@ -1,0 +1,7 @@
+# sao-paulo. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/sao-paulo/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Sao-Paulo
+city: sao-paulo
+utc_offset_hours: -3
+timezone_name: America/Sao_Paulo
+topk: [1, 5, 10, 20]
