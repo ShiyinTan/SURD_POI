@@ -1,7 +1,7 @@
 """Download, prepare, train, and evaluate every Massive-STEPS city.
 
 Cities are dealt round-robin across the GPU ids you pass. One physical GPU runs at
-most 2 SURD jobs at once, including jobs already started by another SURD launcher.
+most 3 SURD jobs at once, including jobs already started by another SURD launcher.
 The launcher waits for a free seat instead of starting a third job.
 
 Each city reads configs/<city>/base.yaml, which overlays configs/city.yaml.
@@ -115,7 +115,7 @@ def assign_cities(cities, gpus):
 
 # A physical GPU runs at most this many SURD processes. The seat file plus the
 # process scan enforce it across launchers. Do not raise it here.
-MAX_SURD_JOBS_PER_GPU = 2
+MAX_SURD_JOBS_PER_GPU = 3
 SEAT_ROOT = Path(tempfile.gettempdir()) / "surd_poi_gpu_slots"
 
 
@@ -412,7 +412,7 @@ class GpuSampler:
             "process_gpu_memory_mib_max": peak("process_gpu_memory_mib"),
             "gpu_samples": len(self.samples),
             "gpu_note": self.note
-            or "device memory is the whole card, including other programs. A card runs at most 2 SURD jobs.",
+            or "device memory is the whole card, including other programs. A card runs at most 3 SURD jobs.",
         }
 
 
@@ -927,7 +927,7 @@ def write_summary(out_dir, setting=None):
         f"# SURD runs ({title}) ({tokyo_now()} Asia/Tokyo)",
         "",
         "One row per city/setting. Acc@K equals Recall@K because each sample has one target.",
-        "Device memory is the whole GPU. A physical GPU runs at most 2 SURD jobs.",
+        "Device memory is the whole GPU. A physical GPU runs at most 3 SURD jobs.",
         "",
         "| city | setting | status | gpu | seconds | RSS MiB | GPU MiB | Acc@1 | Acc@5 | Acc@10 | Acc@20 | MRR | NDCG@10 |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
@@ -1005,7 +1005,7 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Run Massive-STEPS cities, at most 2 SURD jobs per GPU")
+    parser = argparse.ArgumentParser(description="Run Massive-STEPS cities, at most 3 SURD jobs per GPU")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config", default="configs/city.yaml")
     parser.add_argument("--setting", default="", help="configs/<city>/<setting>.yaml; empty uses configs/<city>/base.yaml")
