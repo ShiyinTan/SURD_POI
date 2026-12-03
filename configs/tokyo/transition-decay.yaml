@@ -1,0 +1,3 @@
+# tokyo phase-5 setting
+use_transition_decay: true
+trans_decay_hours: 24

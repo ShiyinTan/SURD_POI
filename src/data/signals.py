@@ -38,6 +38,9 @@ SIGNAL_FLAGS = (
     "use_session",
     "use_knn",
     "use_user_shrink",
+    "use_ppr",
+    "use_transition_decay",
+    "use_cat_walk",
 )
 
 
@@ -399,6 +402,82 @@ class SignalIndex:
                 if dest.size == 0:
                     continue
                 nxt[dest] += mass[int(row)] * weight
+            mass = nxt
+        return mass
+
+    def _row_normalized_adjacency(self, as_of):
+        rows = self._adjacency(as_of)
+        out = []
+        for dest, weight in rows:
+            if dest.size == 0:
+                out.append((dest, weight))
+                continue
+            total = float(weight.sum())
+            if total <= 0.0:
+                out.append((dest, np.zeros_like(weight)))
+            else:
+                out.append((dest, (weight / total).astype(np.float32)))
+        return out
+
+    def ppr_mass(self, as_of, source, ppr_alpha, ppr_iters):
+        """Personalized PageRank mass from `source` on the causal one-hop graph."""
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(source) < 0 or int(ppr_iters) < 1:
+            return feat
+        alpha = float(ppr_alpha)
+        alpha = min(max(alpha, 0.0), 1.0)
+        adj = self._row_normalized_adjacency(as_of)
+        restart = np.zeros(self.n_poi, np.float32)
+        restart[int(source)] = 1.0
+        mass = restart.copy()
+        for _step in range(int(ppr_iters)):
+            nxt = np.zeros(self.n_poi, np.float32)
+            for row in np.flatnonzero(mass):
+                dest, weight = adj[int(row)]
+                if dest.size == 0:
+                    continue
+                nxt[dest] += mass[int(row)] * weight
+            mass = alpha * restart + (1.0 - alpha) * nxt
+        return mass
+
+    def transition_decay_counts(self, as_of, source, decay_hours):
+        """One-hop transitions from `source`, weighted by exp(-age_hours / decay_hours)."""
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(source) < 0 or float(decay_hours) <= 0.0:
+            return feat
+        k = self._prefix(self.tr_time, as_of)
+        src = self.tr_src[:k]
+        dst = self.tr_dst[:k]
+        times = self.tr_time[:k]
+        taken = src == int(source)
+        if not np.any(taken):
+            return feat
+        age_hours = (float(as_of) - times[taken].astype(np.float64)) / 3600.0
+        weights = np.exp(-age_hours / float(decay_hours)).astype(np.float32)
+        np.add.at(feat, dst[taken], weights)
+        return feat
+
+    def cat_walk_counts(self, as_of, source, hops=2):
+        """`hops`-step walk keeping only edges into the last POI's majority category."""
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(source) < 0 or int(hops) < 1:
+            return feat
+        want = int(self.poi_category[int(source)]) if 0 <= int(source) < self.n_poi else -1
+        if want < 0:
+            return feat
+        adj = self._adjacency(as_of)
+        mass = np.zeros(self.n_poi, np.float32)
+        mass[int(source)] = 1.0
+        for _step in range(int(hops)):
+            nxt = np.zeros(self.n_poi, np.float32)
+            for row in np.flatnonzero(mass):
+                dest, weight = adj[int(row)]
+                if dest.size == 0:
+                    continue
+                keep = self.poi_category[dest] == want
+                if not np.any(keep):
+                    continue
+                nxt[dest[keep]] += mass[int(row)] * weight[keep]
             mass = nxt
         return mass
 

@@ -82,6 +82,9 @@ use_how: false
 use_session: false
 use_knn: false
 use_user_shrink: false
+use_ppr: false
+use_transition_decay: false
+use_cat_walk: false
 # Used only when the matching flag above is true.
 repeat_decay: 0.5
 # Other users must share at least this many POIs. Used only when use_collab is true.
@@ -91,6 +94,9 @@ multihop_hops: 2
 session_gap_hours: 6
 knn_m: 20
 shrink_alpha: 5
+ppr_alpha: 0.5
+ppr_iters: 10
+trans_decay_hours: 24
 # Test examples only. train = the test trail. train_val = that trail plus the user's
 # train and validation check-ins before the target. Test signal tables follow this switch.
 test_context: train

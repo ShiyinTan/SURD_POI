@@ -134,6 +134,16 @@ def load_config(path):
             raise ValueError("knn_m must be an integer >= 1")
     if "shrink_alpha" in cfg and float(cfg["shrink_alpha"]) < 0.0:
         raise ValueError("shrink_alpha must be >= 0")
+    if "ppr_alpha" in cfg:
+        alpha = float(cfg["ppr_alpha"])
+        if not 0.0 <= alpha <= 1.0:
+            raise ValueError("ppr_alpha must be in [0, 1]")
+    if "ppr_iters" in cfg:
+        iters = cfg["ppr_iters"]
+        if isinstance(iters, bool) or int(iters) < 1:
+            raise ValueError("ppr_iters must be an integer >= 1")
+    if "trans_decay_hours" in cfg and float(cfg["trans_decay_hours"]) <= 0.0:
+        raise ValueError("trans_decay_hours must be positive")
     return cfg
 
 

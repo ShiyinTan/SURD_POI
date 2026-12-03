@@ -67,6 +67,12 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `session_gap_hours` | 6 | max hours between previous check-in and arrival for `use_session` |
 | `knn_m` | 20 | neighborhood size for `use_knn` |
 | `shrink_alpha` | 5 | shrink strength for `use_user_shrink` |
+| `use_ppr` | false | log1p Personalized PageRank mass from the last POI (`ppr_alpha`, `ppr_iters`) |
+| `use_transition_decay` | false | time-decayed one-hop counts (`trans_decay_hours`) |
+| `use_cat_walk` | false | 2-hop walk restricted to the last POI majority category |
+| `ppr_alpha` | 0.5 | PPR restart probability |
+| `ppr_iters` | 10 | PPR iterations |
+| `trans_decay_hours` | 24 | decay timescale for `use_transition_decay` |
 | `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
 | `select_by` | `val` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric` |
 | `select_metric` | `ndcg@10` | `ndcg@5`, `recall@1`, or `recall@5`. Recall@K is Acc@K |
