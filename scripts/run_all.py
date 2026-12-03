@@ -4,9 +4,9 @@ Cities are dealt round-robin across the GPU ids you pass. One physical GPU runs 
 most 2 SURD jobs at once, including jobs already started by another SURD launcher.
 The launcher waits for a free seat instead of starting a third job.
 
-Each city reads configs/<city>.yaml. --setting popularity reads
-configs/<city>_popularity.yaml and, when --out is left at results/, writes
-results/popularity/<city>/.
+Each city reads configs/<city>/base.yaml, which overlays configs/city.yaml.
+--setting popularity reads configs/<city>/popularity.yaml and writes
+results/<city>/popularity/. No setting writes results/<city>/base/.
 
     python3 scripts/run_all.py --cities palembang --gpus 0
     python3 scripts/run_all.py --cities palembang --setting popularity --gpus 0
@@ -233,26 +233,31 @@ def release_seat(gpu, pid, root=None):
 
 
 def resolve_city_config(city_name, setting, template_path):
-    """configs/<city>_<setting>.yaml, else an explicit yaml for this city, else configs/<city>.yaml."""
+    """configs/<city>/<setting>.yaml, else an explicit yaml for this city, else configs/<city>/base.yaml."""
+    from src.config import load_config
+
     configs = ROOT / "configs"
+    city_dir = configs / city_name
     if setting:
-        path = configs / f"{city_name}_{setting}.yaml"
+        path = city_dir / f"{setting}.yaml"
         if not path.is_file():
-            known = ", ".join(sorted(item.name for item in configs.glob(f"{city_name}_*.yaml"))) or "none"
+            known = ", ".join(sorted(item.stem for item in city_dir.glob("*.yaml") if item.name != "base.yaml")) or "none"
             raise SystemExit(f"missing {path}. known for {city_name}: {known}")
         return path
     template = Path(template_path)
     if template.is_file() and template.name != "city.yaml":
-        loaded = yaml.safe_load(template.read_text(encoding="utf-8")) or {}
+        loaded = load_config(template)
         if str(loaded.get("city")) == str(city_name):
             return template
-    per_city = configs / f"{city_name}.yaml"
-    if per_city.is_file():
-        return per_city
+    base = city_dir / "base.yaml"
+    if base.is_file():
+        return base
     return None
 
 
 def materialize_city_config(city, setting, template_path, dest, topk):
+    from src.config import load_config
+
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     path = resolve_city_config(city.name, setting, template_path)
@@ -260,7 +265,7 @@ def materialize_city_config(city, setting, template_path, dest, topk):
         with open(template_path, encoding="utf-8") as handle:
             base = yaml.safe_load(handle)
         return write_city_config(base, city, dest, topk)
-    cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    cfg = load_config(path)
     if str(cfg.get("city")) != city.name:
         raise SystemExit(f"{path} is city {cfg.get('city')}, not {city.name}")
     cfg["topk"] = list(topk)
@@ -624,7 +629,7 @@ def _run_bucket(gpu, cities, out_dir, template_path, setting, topk, synthetic, e
             city = take()
             if city is None:
                 return
-            city_dir = Path(out_dir) / city.name
+            city_dir = Path(out_dir) / city.name / (setting or "base")
             run_path = city_dir / "run.json"
             if resume and run_path.is_file():
                 try:
@@ -729,14 +734,14 @@ def flat_row(report):
     return row
 
 
-def write_summary(out_dir):
+def write_summary(out_dir, setting="base"):
     out_dir = Path(out_dir)
     reports = []
-    for path in sorted(out_dir.glob("*/run.json")):
+    for path in sorted(out_dir.glob(f"*/{setting}/run.json")):
         try:
             reports.append(json.loads(path.read_text(encoding="utf-8")))
         except json.JSONDecodeError as exc:
-            reports.append({"city": path.parent.name, "status": "error", "error": str(exc)})
+            reports.append({"city": path.parent.parent.name, "status": "error", "error": str(exc)})
     _write_json(
         out_dir / "summary.json",
         {"written_at_tokyo": tokyo_now(), "n": len(reports), "runs": reports},
@@ -813,7 +818,7 @@ def write_summary(out_dir):
         for row in rows:
             writer.writerow(row)
     lines = [
-        f"# SURD city runs ({tokyo_now()} Asia/Tokyo)",
+        f"# SURD {setting} runs ({tokyo_now()} Asia/Tokyo)",
         "",
         "Acc@K equals Recall@K because each sample has one target. Device memory is the whole GPU.",
         "A physical GPU runs at most 2 SURD jobs. The launcher waits for a free seat.",
@@ -877,7 +882,7 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
         threads.append(thread)
     for thread in threads:
         thread.join()
-    reports = write_summary(out_dir)
+    reports = write_summary(out_dir, setting or "base")
     failed = [report.get("city") for report in reports if report.get("status") != "ok"]
     log(f"wrote {out_dir / 'summary.csv'}")
     if failed:
@@ -890,7 +895,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description="Run Massive-STEPS cities, at most 2 SURD jobs per GPU")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config", default="configs/city.yaml")
-    parser.add_argument("--setting", default="", help="configs/<city>_<setting>.yaml; empty uses configs/<city>.yaml")
+    parser.add_argument("--setting", default="", help="configs/<city>/<setting>.yaml; empty uses configs/<city>/base.yaml")
     parser.add_argument("--out", default="results")
     parser.add_argument("--gpus", default="0,1,2,3")
     parser.add_argument("--cities", default="", help="comma-separated subset, default all 15 cities")
@@ -922,8 +927,6 @@ def main(argv=None):
         )
         sys.exit(code)
     out = args.out
-    if args.setting and args.out == "results":
-        out = str(Path("results") / args.setting)
     code = launch(
         args.config,
         select_cities(args.cities),

@@ -1,0 +1,10 @@
+# tokyo, setting habits. User frequency, recency, and the user's own transitions, plus distance and the global 1-hop.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_user_popularity: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_user_transition: true
+use_user_recency: true

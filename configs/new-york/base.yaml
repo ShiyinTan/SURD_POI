@@ -1,0 +1,7 @@
+# new-york. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/new-york/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-New-York
+city: new-york
+utc_offset_hours: -5
+timezone_name: America/New_York
+topk: [1, 5, 10, 20]

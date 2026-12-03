@@ -2,7 +2,7 @@
 
 Spec: `SURD_POI_Efficient_Scoring_Design2.md`. One city, one training vocabulary. The model scores every train POI. A query is 128-d by default: 16 trajectory blocks (112) plus a user block (16). The logit of POI `y` is `q · W[y] + b[y]`. `explain_one` returns those 17 dots and the bias.
 
-Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>.yaml` with those signals off. A setting lives in `configs/<city>_<setting>.yaml` and is the only place a new flag is turned on. Edit block order only in `src/model/blocks.py`.
+Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/base.yaml` (dataset, clock, topk) with those signals off. A setting lives in `configs/<city>/<setting>.yaml` and is the only place a new flag is turned on. The Tokyo climb order is `climb-plan.md` at the repo root. Edit block order only in `src/model/blocks.py`.
 
 ## Hyperparameters
 
@@ -103,7 +103,7 @@ A count at `as_of` includes check-ins with time `<= as_of`. The target is later,
 
 `test_context: train_val` also builds each test example's history from that user's train and validation check-ins before the target, then the test trail, truncated to `max_history`. Train and validation examples stay inside their own split. Edges do not cross from train into validation. Prepare and train have to use the same config: the extended history is stored in `examples.pt`, and a later yaml cannot put it back.
 
-Turn a flag on in `configs/<city>_<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits` (user frequency, full-history recency, the user's own transitions, distance, and the global one-hop) and `all`. `configs/city.yaml` and `configs/<city>.yaml` keep every new flag off. Signal tables are version `v2` (each user visit stores the POI it left). Rebuild `signals_*.npz` after this change.
+Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits` (user frequency, full-history recency, the user's own transitions, distance, and the global one-hop), `all`, and `probe`. `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off. Signal tables are version `v2` (each user visit stores the POI it left). Rebuild `signals_*.npz` after this change. The order of Tokyo runs is `climb-plan.md`.
 
 ## Protocol
 
@@ -156,7 +156,7 @@ Fixed choices in those modules: post-norm ReLU encoders, one shared position tab
 | `manifest.json` | Counts, OOV, tie drops, venue mismatches, cutoff, head threshold, conflicts, `test_context` |
 | `config.yaml` | The yaml used for that prepare |
 
-`scripts/train.py` writes `checkpoints/best.pt` and `checkpoints/last.pt`. `best.pt` is the best NDCG@10 on the split named by `select_by` (validation by default). A later epoch wins a tie. The saved dict also stores `best_epoch`, `select_by`, and the validation and test metrics of that epoch. The test metric is present when `select_by` is `test` or `eval_test_every_epoch` is true. Each checkpoint stores the config, seed, vocab fingerprint, block signature, feature version, time and location field names, user mode, snapshot manifest, prior cutoff, and `signal_version` (`v1` when a candidate signal is on). Evaluate refuses a mismatch. In `gnn` mode it also refuses a snapshot directory whose manifest differs from the checkpoint.
+`scripts/train.py` writes `checkpoints/best.pt` only when the tracked metric improves (`select_metric` on the split named by `select_by`, validation NDCG@10 by default). A later epoch wins a tie. Epochs that do not improve are not saved, and `checkpoints/last.pt` is removed if an older run left one. The saved dict stores `best_epoch`, `select_by`, and the validation and test metrics of that epoch. The test metric is present when `select_by` is `test` or `eval_test_every_epoch` is true. Each checkpoint stores the config, seed, vocab fingerprint, block signature, feature version, time and location field names, user mode, snapshot manifest, prior cutoff, and `signal_version` (`v2` when a candidate signal is on). Evaluate refuses a mismatch. In `gnn` mode it also refuses a snapshot directory whose manifest differs from the checkpoint.
 
 ## Tests
 
@@ -191,8 +191,8 @@ From the repo root, with `numpy`, `pyyaml`, and `torch` (`requirements.txt`). Re
 ```bash
 python3 scripts/run_all.py --cities palembang --gpus 0
 python3 scripts/run_all.py --cities palembang --setting popularity --gpus 0
-python3 scripts/prepare.py --config configs/palembang_popularity.yaml --out artifacts/palembang_popularity
-python3 scripts/train.py --config configs/palembang_popularity.yaml --data artifacts/palembang_popularity
+python3 scripts/prepare.py --config configs/palembang/popularity.yaml --out artifacts/palembang_popularity
+python3 scripts/train.py --config configs/palembang/popularity.yaml --data artifacts/palembang_popularity
 python3 scripts/evaluate.py --data artifacts/palembang_popularity --ckpt artifacts/palembang_popularity/checkpoints/best.pt --split test
 python3 scripts/prepare.py --config configs/city.yaml --synthetic --out artifacts/synthetic
 python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic --epochs 1
@@ -200,17 +200,17 @@ python3 scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/syntheti
 python3 tests/test_contract.py
 ```
 
-One small city, signals off, is the first command. Palembang is the smallest of beijing, shanghai, tokyo, palembang, and melbourne. `--setting popularity` reads `configs/palembang_popularity.yaml` and writes `results/popularity/palembang/` when `--out` is left at `results/`. Other settings for those five cities: `signals`, `graph`, `testcontext`, `select_test`. A direct `scripts/train.py` run prints `best_epoch`, `select_by`, `best_val_ndcg@10`, and `best_test_ndcg@10`. The test score is filled when test was evaluated.
+One small city, signals off, is the first command. Palembang is the smallest of beijing, shanghai, tokyo, palembang, and melbourne. `--setting popularity` reads `configs/palembang/popularity.yaml` and writes `results/palembang/popularity/`. With no setting the same command writes `results/palembang/base/`. Other settings for those five cities: `signals`, `graph`, `testcontext`, `select_test`. A direct `scripts/train.py` run prints `best_epoch`, `select_by`, `best_val_ndcg@10`, and `best_test_ndcg@10`. The test score is filled when test was evaluated. The log line ends in `kept` on an epoch that replaced `checkpoints/best.pt`.
 
-`scripts/run_all.py` deals cities round-robin across the GPU ids you pass. A physical GPU runs at most 2 SURD jobs. The launcher takes a seat for each worker and also counts SURD processes already pinned to that card (`scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare.py`, and `scripts/run_all.py --worker`). It waits instead of starting a third job. Seats live under `/tmp/surd_poi_gpu_slots/`. If `results/<city>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (50 unless `--epochs` is set), then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/run.json`. With no setting, Shanghai is `results/shanghai/`. A setting writes `results/<setting>/<city>/` instead. The table below is the no-setting layout.
+`scripts/run_all.py` deals cities round-robin across the GPU ids you pass. A physical GPU runs at most 2 SURD jobs. The launcher takes a seat for each worker and also counts SURD processes already pinned to that card (`scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare.py`, and `scripts/run_all.py --worker`). It waits instead of starting a third job. Seats live under `/tmp/surd_poi_gpu_slots/`. If `results/<city>/<setting>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (50 unless `--epochs` is set), then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/<setting>/run.json`. The summary files cover the setting this launch just ran. Finish one city and wait for it to be adopted before climbing the next. Tokyo is first (`climb-plan.md`).
 
 | Path | Contents |
 |---|---|
-| `results/<city>/config.yaml` | City yaml: dataset id, fixed UTC offset, topk `1,5,10,20` |
-| `results/<city>/prepared/` | Vocab, examples, quantizer, prior, checkpoints |
-| `results/<city>/run.json` | Full metrics, timing, memory, data counts |
-| `results/<city>/log.txt` | Worker stdout |
-| `results/summary.csv` | One row per city, including grouped Acc/Recall/NDCG |
+| `results/<city>/<setting>/config.yaml` | Merged yaml: dataset id, fixed UTC offset, topk `1,5,10,20` |
+| `results/<city>/<setting>/prepared/` | Vocab, examples, quantizer, prior, and `checkpoints/best.pt` |
+| `results/<city>/<setting>/run.json` | Full metrics, timing, memory, data counts |
+| `results/<city>/<setting>/log.txt` | Worker stdout |
+| `results/summary.csv` | One row per city for this setting, including grouped Acc/Recall/NDCG |
 | `results/summary.md` | Short test-set table |
 | `results/summary.json` | The run.json files together |
 

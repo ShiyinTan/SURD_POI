@@ -1,0 +1,7 @@
+# sydney. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/sydney/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Sydney
+city: sydney
+utc_offset_hours: 10
+timezone_name: Australia/Sydney
+topk: [1, 5, 10, 20]

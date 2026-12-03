@@ -1,0 +1,7 @@
+# petaling-jaya. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/petaling-jaya/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Petaling-Jaya
+city: petaling-jaya
+utc_offset_hours: 8
+timezone_name: Asia/Kuala_Lumpur
+topk: [1, 5, 10, 20]

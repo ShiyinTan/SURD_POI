@@ -1,0 +1,4 @@
+# beijing, setting popularity. Global popularity and this user's popularity. Other signals stay off.
+# Overrides configs/beijing/base.yaml. Unlisted keys stay at the global default.
+use_popularity: true
+use_user_popularity: true

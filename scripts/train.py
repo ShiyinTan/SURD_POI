@@ -1,6 +1,8 @@
-"""Train the full-vocabulary scorer and keep the best NDCG@10.
+"""Train the full-vocabulary scorer and keep one improving checkpoint.
 
 The checkpoint split is validation unless the config sets select_by: test.
+checkpoints/best.pt is written only when the tracked metric improves.
+checkpoints/last.pt is not kept.
 
     python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic
     python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic --epochs 1 --max-steps 2
@@ -31,6 +33,11 @@ from src.model.users import dumps_manifest, load_snapshot_dir
 
 def _device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def metric_improved(score, best_score):
+    """True when this epoch should replace checkpoints/best.pt. A tie keeps the later epoch."""
+    return best_score is None or score >= best_score
 
 
 def _signal_getter(data_dir):
@@ -84,8 +91,13 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     optimizer = torch.optim.Adam(trainable, lr=float(cfg["lr"]))
     epochs = int(cfg["epochs"] if epochs is None else epochs)
     best_score = None
-    best_path = data_dir / "checkpoints" / "best.pt"
-    best_path.parent.mkdir(parents=True, exist_ok=True)
+    ckpt_dir = data_dir / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    best_path = ckpt_dir / "best.pt"
+    # A non-improving epoch used to land in last.pt. Drop it, including one left by an older run.
+    last_path = ckpt_dir / "last.pt"
+    if last_path.is_file():
+        last_path.unlink()
     history = []
     steps = 0
     stopped = False
@@ -167,8 +179,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             "val_metrics": validation,
             "test_metrics": test_metrics,
         }
-        torch.save(payload, data_dir / "checkpoints" / "last.pt")
-        if best_score is None or score >= best_score:
+        kept = metric_improved(score, best_score)
+        if kept:
             best_score = score
             best_epoch = epoch
             best_val = val_ndcg
@@ -185,6 +197,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             line += f" test_ndcg@10 {test_ndcg:.4f}"
         if select_by == "test" or select_metric != "ndcg@10":
             line += f" select={select_by}:{select_metric}"
+        if kept:
+            line += " kept"
         print(line)
         if stopped:
             break

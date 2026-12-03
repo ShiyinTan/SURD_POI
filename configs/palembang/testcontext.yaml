@@ -1,0 +1,3 @@
+# palembang, setting testcontext. Test histories and test signal tables may use train+val. Signals stay off.
+# Overrides configs/palembang/base.yaml. Unlisted keys stay at the global default.
+test_context: train_val

@@ -1,0 +1,7 @@
+# istanbul. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/istanbul/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Istanbul
+city: istanbul
+utc_offset_hours: 3
+timezone_name: Europe/Istanbul
+topk: [1, 5, 10, 20]

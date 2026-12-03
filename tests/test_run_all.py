@@ -1,4 +1,4 @@
-"""The all-city runner: 4-GPU assignment, download-if-missing, and the results/<city> summary."""
+"""The all-city runner: 4-GPU assignment, download-if-missing, and the results/<city>/<setting> summary."""
 
 import json
 import sys
@@ -18,6 +18,7 @@ from scripts.run_all import (
     admit_gpu,
     assign_cities,
     launch,
+    materialize_city_config,
     parse_args,
     prepared_ready,
     release_seat,
@@ -25,6 +26,7 @@ from scripts.run_all import (
     run_city,
     write_city_config,
 )
+from scripts.train import metric_improved
 import yaml
 
 
@@ -62,16 +64,36 @@ class TestAssignment(unittest.TestCase):
         self.assertEqual(parse_args([]).setting, "")
         self.assertEqual(MAX_SURD_JOBS_PER_GPU, 2)
 
+    def test_metric_improved_keeps_ties_and_drops_regressions(self):
+        self.assertTrue(metric_improved(0.2, None))
+        self.assertTrue(metric_improved(0.2, 0.2))
+        self.assertFalse(metric_improved(0.1, 0.2))
+
     def test_setting_selects_the_city_yaml(self):
         template = ROOT / "configs" / "city.yaml"
         base = resolve_city_config("palembang", "", template)
-        self.assertEqual(base.name, "palembang.yaml")
+        self.assertEqual(base, ROOT / "configs" / "palembang" / "base.yaml")
         popularity = resolve_city_config("palembang", "popularity", template)
-        self.assertEqual(popularity.name, "palembang_popularity.yaml")
-        explicit = resolve_city_config("palembang", "", ROOT / "configs" / "palembang_graph.yaml")
-        self.assertEqual(explicit.name, "palembang_graph.yaml")
-        other = resolve_city_config("tokyo", "", ROOT / "configs" / "palembang_graph.yaml")
-        self.assertEqual(other.name, "tokyo.yaml")
+        self.assertEqual(popularity, ROOT / "configs" / "palembang" / "popularity.yaml")
+        explicit = resolve_city_config("palembang", "", ROOT / "configs" / "palembang" / "graph.yaml")
+        self.assertEqual(explicit, ROOT / "configs" / "palembang" / "graph.yaml")
+        other = resolve_city_config("tokyo", "", ROOT / "configs" / "palembang" / "graph.yaml")
+        self.assertEqual(other, ROOT / "configs" / "tokyo" / "base.yaml")
+
+    def test_setting_overlay_merges_onto_the_city_base(self):
+        tokyo = next(city for city in CITIES if city.name == "tokyo")
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "config.yaml"
+            cfg = materialize_city_config(tokyo, "habits", ROOT / "configs" / "city.yaml", dest, [1, 5, 10, 20])
+            self.assertEqual(cfg["city"], "tokyo")
+            self.assertEqual(cfg["dataset_id"], "CRUISEResearchGroup/Massive-STEPS-Tokyo")
+            self.assertEqual(cfg["encoder_dim"], 32)
+            self.assertIs(cfg["use_user_transition"], True)
+            self.assertIs(cfg["use_popularity"], False)
+            self.assertEqual(cfg["select_metric"], "ndcg@10")
+            self.assertEqual(cfg["topk"], [1, 5, 10, 20])
+            written = yaml.safe_load(dest.read_text(encoding="utf-8"))
+            self.assertEqual(written["timezone_name"], "Asia/Tokyo")
 
     def test_a_gpu_admits_at_most_two_jobs(self):
         alive = set()
@@ -131,7 +153,7 @@ class TestSyntheticSweep(unittest.TestCase):
     def test_prepare_once_then_two_gpus_write_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            city_dir = out / "shanghai"
+            city_dir = out / "shanghai" / "base"
             config = city_dir / "config.yaml"
             with open(ROOT / "configs" / "city.yaml", encoding="utf-8") as handle:
                 base = yaml.safe_load(handle)
@@ -152,10 +174,15 @@ class TestSyntheticSweep(unittest.TestCase):
             self.assertGreater(report["seconds"]["total"], 0.0)
             self.assertGreater(report["memory"]["ru_maxrss_mb"], 0.0)
             self.assertTrue(prepared_ready(city_dir / "prepared"))
+            self.assertTrue((city_dir / "prepared" / "checkpoints" / "best.pt").is_file())
+            self.assertFalse((city_dir / "prepared" / "checkpoints" / "last.pt").exists())
+            stale = city_dir / "prepared" / "checkpoints" / "last.pt"
+            stale.write_bytes(b"discard")
             second = run_city("shanghai", config, city_dir, gpu=0, synthetic=True, epochs=1, max_steps=1)
             self.assertEqual(second, 0)
             again = json.loads((city_dir / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(again["prepare"], "skipped")
+            self.assertFalse(stale.exists())
 
             code = launch(
                 ROOT / "configs" / "city.yaml",

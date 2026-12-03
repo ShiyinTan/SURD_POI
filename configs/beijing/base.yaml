@@ -1,0 +1,7 @@
+# beijing. Dataset and clock only. Signals stay off.
+# Turn a flag on in configs/beijing/<setting>.yaml, not here.
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Beijing
+city: beijing
+utc_offset_hours: 8
+timezone_name: Asia/Shanghai
+topk: [1, 5, 10, 20]

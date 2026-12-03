@@ -60,34 +60,36 @@ class TestDefaults(unittest.TestCase):
         self.assertEqual(base["select_by"], "val")
         self.assertIs(base["eval_test_every_epoch"], False)
         for name in SMALL:
-            city = load_config(ROOT / "configs" / f"{name}.yaml")
+            city = load_config(ROOT / "configs" / name / "base.yaml")
             self.assertEqual(city["city"], name)
             for flag in SIGNAL_FLAGS:
                 self.assertIs(city[flag], False, name)
             self.assertEqual(city["test_context"], "train")
             self.assertEqual(city["select_by"], "val")
-            popularity = load_config(ROOT / "configs" / f"{name}_popularity.yaml")
+            raw = yaml.safe_load((ROOT / "configs" / name / "base.yaml").read_text())
+            self.assertNotIn("use_popularity", raw)
+            popularity = load_config(ROOT / "configs" / name / "popularity.yaml")
             self.assertIs(popularity["use_popularity"], True)
             self.assertIs(popularity["use_user_popularity"], True)
             self.assertIs(popularity["use_transition"], False)
             self.assertEqual(popularity["test_context"], "train")
             self.assertEqual(popularity["select_by"], "val")
-            graph = load_config(ROOT / "configs" / f"{name}_graph.yaml")
+            graph = load_config(ROOT / "configs" / name / "graph.yaml")
             self.assertIs(graph["use_transition"], True)
             self.assertIs(graph["use_multihop"], True)
             self.assertIs(graph["use_popularity"], False)
-            context = load_config(ROOT / "configs" / f"{name}_testcontext.yaml")
+            context = load_config(ROOT / "configs" / name / "testcontext.yaml")
             self.assertEqual(context["test_context"], "train_val")
             for flag in SIGNAL_FLAGS:
                 self.assertIs(context[flag], False)
-            selected = load_config(ROOT / "configs" / f"{name}_select_test.yaml")
+            selected = load_config(ROOT / "configs" / name / "select_test.yaml")
             self.assertEqual(selected["select_by"], "test")
             self.assertIs(selected["eval_test_every_epoch"], True)
             for flag in SIGNAL_FLAGS:
                 self.assertIs(selected[flag], False)
 
     def test_probe_setting_keeps_validation_scales(self):
-        probe = load_config(ROOT / "configs" / "tokyo_probe.yaml")
+        probe = load_config(ROOT / "configs" / "tokyo" / "probe.yaml")
         self.assertEqual(probe["city"], "tokyo")
         self.assertEqual(probe["select_metric"], "recall@1")
         self.assertEqual(probe["select_by"], "val")
@@ -266,12 +268,14 @@ class TestContextAndSelection(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             prepare(config, splits, tmp)
             result = train(config, tmp, epochs=2)
+            names = sorted(path.name for path in Path(tmp).joinpath("checkpoints").glob("*.pt"))
         self.assertIn(result["best_epoch"], (0, 1))
         self.assertEqual(result["select_by"], "test")
         self.assertIsInstance(result["best_test_ndcg@10"], float)
         self.assertIsInstance(result["best_val_ndcg@10"], float)
         self.assertIn("ndcg@10", result["history"][0]["test"])
         self.assertIn("ndcg@10", result["history"][1]["test"])
+        self.assertEqual(names, ["best.pt"])
 
 
 if __name__ == "__main__":
