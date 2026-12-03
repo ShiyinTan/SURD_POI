@@ -254,6 +254,15 @@ A 2-hop walk that keeps an edge only when the next POI has the last POI's majori
 - Results: `results/tokyo/cat-walk/`
 - Flag: `use_cat_walk`, default false. No numeric knob. Hops stay 2.
 
+### user-multihop
+
+This user's own trail multi-hop: a `user_multihop_hops`-step walk on the personal one-hop graph from `user_src`/`user_poi` (not the global `use_multihop` graph). Distinct from `use_pair` (exact last-two POIs) and from `use_user_transition` (one hop only). Log1p mass. Default hops 2.
+
+- Config: `configs/tokyo/user-multihop.yaml` (`user_multihop_hops: 2`)
+- Results: `results/tokyo/user-multihop/`
+- Flag: `use_user_multihop`, default false. Knob: `user_multihop_hops`, default 2.
+- `user_multihop_hops: 3` — Config: `configs/tokyo/user-multihop-3.yaml` — Results: `results/tokyo/user-multihop-3/`
+
 ## Phase 6 — train-only augmentation
 
 Augment the training batch only. Validation and test keep the real history. Hook the train batch path, not the signal tables. Do not reverse a trajectory. `trust_row_order` stays false. Start this phase only on the setting from phases 1–5 with the best validation Acc@1, by copying that setting's flags into the yaml below and adding one augmentation knob. Do not augment `base`.

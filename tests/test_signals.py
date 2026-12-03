@@ -157,6 +157,12 @@ class TestDefaults(unittest.TestCase):
             for other in SIGNAL_FLAGS:
                 if other != flag:
                     self.assertIs(setting[other], False, f"{name}:{other}")
+        um = load_config(ROOT / "configs" / "tokyo" / "user-multihop.yaml")
+        self.assertIs(um["use_user_multihop"], True)
+        self.assertEqual(um["user_multihop_hops"], 2)
+        for flag in SIGNAL_FLAGS:
+            if flag != "use_user_multihop":
+                self.assertIs(um[flag], False)
         early = load_config(ROOT / "configs" / "tokyo" / "all-early.yaml")
         self.assertIs(early["use_transition"], True)
         self.assertIs(early["use_multihop"], True)
