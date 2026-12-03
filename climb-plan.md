@@ -26,9 +26,9 @@ A linear mix of the current features does not clear Acc@1 0.250. Freezing those 
 
 ## In order
 
-1. **`all`** — every current signal, including user transition and full-history recency (`configs/tokyo/all.yaml`). This run is already training. Its files are `results/hillclimb/tokyo/runs/all_v2/` because it started before this layout. Do not launch a second copy. Record the test scores in `results/hillclimb/tokyo/log.md`. Stop and ask for adoption if Acc@1, Acc@5, and NDCG@5 all clear the target.
+1. **`all`** — done. Every current signal, including user transition and full-history recency. Files: `results/hillclimb/tokyo/runs/all_v2/`. Best validation NDCG@10 was epoch 15 (0.3075). Test Acc@1 0.1939, Acc@5 0.3730, NDCG@5 0.2897. Worse than the earlier `all` run that omitted user transition and recency. Do not rerun the kitchen sink. STHGCN is not beaten.
 
-2. **`user_category_transition`** — new flag, off everywhere except `configs/tokyo/user_category_transition.yaml`. The user's own counts of which POI follows the last category. The global category-transition scale collapsed near 0 in `habits`, so this is a different table, not a retune. Stack it on whichever of `all` and `habits` leads Acc@1 after step 1. Write the run to `results/tokyo/user_category_transition/`.
+2. **`user_category_transition`** — one new flag, off everywhere except `configs/tokyo/user_category_transition.yaml`. Log1p of the POIs this user visited after leaving a POI of the last category (the source POI's majority category). Run it alone, not stacked on `all`: stacking every signal just dropped Acc@1 from 0.2255 to 0.1939. Write `results/tokyo/user_category_transition/`. Keep the lever only if test Acc@1 beats 0.2255 or Acc@5 beats 0.4162. Otherwise go to `collab`.
 
 3. **`collab`** — new flag, off everywhere except `configs/tokyo/collab.yaml`. Score POIs visited by users who share this user's POIs. About 58% of Tokyo test targets never appear in that user's train history, so another personal-count feature cannot hit them. Run this even if step 2 moves Acc@1, unless the target is already beaten.
 
