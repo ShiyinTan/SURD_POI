@@ -1,0 +1,4 @@
+# tokyo, setting shrink. Shrink user counts toward the global rate. Flag alone.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_user_shrink: true
+shrink_alpha: 5

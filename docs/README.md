@@ -59,7 +59,14 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `use_collab` | false | log1p of other users' visits, only users who share at least `collab_min_overlap` POIs. Own visits are excluded |
 | `use_pair` | false | log1p of this user's arrivals after the last two known POIs |
 | `use_tfidf` | false | `log1p(user count) - log1p(global count)`. May be negative; the scale can flip the sign |
+| `use_how` | false | log1p of this user's visits in the civil hour-of-week bin of `as_of` (`0..167`) |
+| `use_session` | false | log1p of this user's transitions from the last POI with previous check-in within `session_gap_hours` |
+| `use_knn` | false | hard top-`knn_m` nearest POIs to the last point (1 inside, 0 outside) |
+| `use_user_shrink` | false | log1p of `(count + alpha * global_rate) / (1 + alpha)` with `shrink_alpha` |
 | `collab_min_overlap` | 1 | shared-POI minimum for `use_collab`. Integer >= 1. Ignored when the flag is off |
+| `session_gap_hours` | 6 | max hours between previous check-in and arrival for `use_session` |
+| `knn_m` | 20 | neighborhood size for `use_knn` |
+| `shrink_alpha` | 5 | shrink strength for `use_user_shrink` |
 | `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
 | `select_by` | `val` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric` |
 | `select_metric` | `ndcg@10` | `ndcg@5`, `recall@1`, or `recall@5`. Recall@K is Acc@K |

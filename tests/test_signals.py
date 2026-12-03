@@ -136,6 +136,17 @@ class TestDefaults(unittest.TestCase):
         for flag in SIGNAL_FLAGS:
             if flag != "use_tfidf":
                 self.assertIs(tfidf[flag], False)
+        for name, flag in (
+            ("how", "use_how"),
+            ("session", "use_session"),
+            ("knn", "use_knn"),
+            ("shrink", "use_user_shrink"),
+        ):
+            setting = load_config(ROOT / "configs" / "tokyo" / f"{name}.yaml")
+            self.assertIs(setting[flag], True, name)
+            for other in SIGNAL_FLAGS:
+                if other != flag:
+                    self.assertIs(setting[other], False, f"{name}:{other}")
         early = load_config(ROOT / "configs" / "tokyo" / "all-early.yaml")
         self.assertIs(early["use_transition"], True)
         self.assertIs(early["use_multihop"], True)

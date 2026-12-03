@@ -1,0 +1,3 @@
+# tokyo, setting how. Hour-of-week user incidence. Flag alone.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_how: true

@@ -165,11 +165,11 @@ Relaunch. An earlier copy reached epoch 49 with validation NDCG@10 0.2872 and wr
 
 ## Phase 4 — data-mining features still to add
 
-Code one flag, leave it false in `configs/city.yaml` and `configs/tokyo/base.yaml`, and turn it on only in the yaml named here. Run the next entry only after the previous one in this phase has a validation number. Do not start this phase before phase 1 is scored. `use_tfidf` is implemented; the later flags in this phase are still to add.
+Code one flag, leave it false in `configs/city.yaml` and `configs/tokyo/base.yaml`, and turn it on only in the yaml named here. Phase 4 flags `use_tfidf`, `use_how`, `use_session`, `use_knn`, and `use_user_shrink` are implemented. Knob variants wait on the default run's validation number.
 
 ### tfidf
 
-Down-weight a POI this user visits as often as everyone else. Feature is `log1p(user count) - log1p(global count)` in `CandidateSignals`, from `user_poi_counts` and the popularity table. The value may be negative; the scale can flip the sign. No numeric knob. `use_tfidf` exists; default false. Run after `fpmc` has a validation number.
+Down-weight a POI this user visits as often as everyone else. Feature is `log1p(user count) - log1p(global count)` in `CandidateSignals`, from `user_poi_counts` and the popularity table. The value may be negative; the scale can flip the sign. No numeric knob.
 
 - Config: `configs/tokyo/tfidf.yaml`
 - Results: `results/tokyo/tfidf/`
@@ -181,7 +181,7 @@ Hour-of-week incidence, the piece of a spatiotemporal model worth adding as a lo
 
 - Config: `configs/tokyo/how.yaml`
 - Results: `results/tokyo/how/`
-- Flag to add: `use_how`, default false. No numeric knob.
+- Flag: `use_how`, default false. No numeric knob.
 
 ### session
 
@@ -189,7 +189,7 @@ Keep a transition only when the previous check-in is within a gap. Implement nex
 
 - Config: `configs/tokyo/session.yaml` (`session_gap_hours: 6`)
 - Results: `results/tokyo/session/`
-- Flag to add: `use_session`, default false. Knob: `session_gap_hours`, default 6, used only when the flag is true.
+- Flag: `use_session`, default false. Knob: `session_gap_hours`, default 6, used only when the flag is true.
 - `session_gap_hours: 1` — Config: `configs/tokyo/session-gap-1.yaml` — Results: `results/tokyo/session-gap-1/`
 - `session_gap_hours: 2` — Config: `configs/tokyo/session-gap-2.yaml` — Results: `results/tokyo/session-gap-2/`
 - `session_gap_hours: 4` — Config: `configs/tokyo/session-gap-4.yaml` — Results: `results/tokyo/session-gap-4/`
@@ -201,7 +201,7 @@ Hard top-m nearest POIs to the last point, value 1 inside the set and 0 outside.
 
 - Config: `configs/tokyo/knn.yaml` (`knn_m: 20`)
 - Results: `results/tokyo/knn/`
-- Flag to add: `use_knn`, default false. Knob: `knn_m`, default 20.
+- Flag: `use_knn`, default false. Knob: `knn_m`, default 20.
 - `knn_m: 5` — Config: `configs/tokyo/knn-m-5.yaml` — Results: `results/tokyo/knn-m-5/`
 - `knn_m: 10` — Config: `configs/tokyo/knn-m-10.yaml` — Results: `results/tokyo/knn-m-10/`
 - `knn_m: 50` — Config: `configs/tokyo/knn-m-50.yaml` — Results: `results/tokyo/knn-m-50/`
@@ -212,7 +212,7 @@ Shrink this user's counts toward the global rate: `(count + alpha * global_rate)
 
 - Config: `configs/tokyo/shrink.yaml` (`shrink_alpha: 5`)
 - Results: `results/tokyo/shrink/`
-- Flag to add: `use_user_shrink`, default false. Knob: `shrink_alpha`, default 5.
+- Flag: `use_user_shrink`, default false. Knob: `shrink_alpha`, default 5.
 - `shrink_alpha: 1` — Config: `configs/tokyo/shrink-alpha-1.yaml` — Results: `results/tokyo/shrink-alpha-1/`
 - `shrink_alpha: 10` — Config: `configs/tokyo/shrink-alpha-10.yaml` — Results: `results/tokyo/shrink-alpha-10/`
 - `shrink_alpha: 20` — Config: `configs/tokyo/shrink-alpha-20.yaml` — Results: `results/tokyo/shrink-alpha-20/`
@@ -339,4 +339,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. Each finished run appends a row to `results/tokyo/climb_history.csv`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-`fpmc` needs a finished score (previous run incomplete). Phase 4 `tfidf` is coded and waits on that validation number; `how` and later wait on `tfidf`.
+Phase 3 `fpmc` scored and missed STHGCN. Phase 4 defaults (`tfidf`, `how`, `session`, `knn`, `shrink`) are coded and launching.

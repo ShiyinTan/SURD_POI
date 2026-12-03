@@ -34,6 +34,10 @@ SIGNAL_FLAGS = (
     "use_collab",
     "use_pair",
     "use_tfidf",
+    "use_how",
+    "use_session",
+    "use_knn",
+    "use_user_shrink",
 )
 
 
@@ -49,6 +53,17 @@ def civil_hour(as_of, offset_hours):
     """Civil hour in 0..23. as_of is the unix time from features.to_unix."""
     shift = int(round(float(offset_hours) * 3600.0))
     return int((int(as_of) + shift) % 86400 // 3600)
+
+
+def civil_hour_of_week(as_of, offset_hours):
+    """Civil hour-of-week in 0..167. Monday 0:00 is 0. as_of is unix from features.to_unix."""
+    shift = int(round(float(offset_hours) * 3600.0))
+    local = int(as_of) + shift
+    # Unix day 0 is Thursday; Monday-based weekday is (day + 3) % 7.
+    day = local // 86400
+    weekday = (day + 3) % 7
+    hour = (local % 86400) // 3600
+    return int(weekday * 24 + hour)
 
 
 def signal_index_path(data_dir, kind):
@@ -392,6 +407,12 @@ class SignalIndex:
         feat = np.zeros(self.n_poi, np.float32)
         if not np.isfinite(lat_deg) or not np.isfinite(lon_deg) or float(bandwidth_km) <= 0.0:
             return feat
+        km = self._haversine_km(lat_deg, lon_deg)
+        ok = self.poi_coord_ok & np.isfinite(km)
+        feat[ok] = np.exp(-km[ok] / float(bandwidth_km)).astype(np.float32)
+        return feat
+
+    def _haversine_km(self, lat_deg, lon_deg):
         phi1 = np.radians(float(lat_deg))
         lam1 = np.radians(float(lon_deg))
         phi = self.poi_lat_rad
@@ -400,9 +421,82 @@ class SignalIndex:
         dlam = lam - lam1
         a = np.sin(dphi / 2.0) ** 2 + np.cos(phi1) * np.cos(phi) * np.sin(dlam / 2.0) ** 2
         a = np.clip(a, 0.0, 1.0)
-        km = 2.0 * 6371.0 * np.arcsin(np.sqrt(a))
-        ok = self.poi_coord_ok & np.isfinite(km)
-        feat[ok] = np.exp(-km[ok] / float(bandwidth_km)).astype(np.float32)
+        return 2.0 * 6371.0 * np.arcsin(np.sqrt(a))
+
+    def popularity_counts(self, as_of):
+        def build():
+            k = self._prefix(self.time, as_of)
+            return np.bincount(self.poi[:k], minlength=self.n_poi).astype(np.float32)
+
+        return self._memo(("popc", int(as_of)), build)
+
+    def user_how_counts(self, uid, as_of, how_bin, offset_hours):
+        """This user's POI visits in civil hour-of-week bin `how_bin` (0..167)."""
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            start, stop = self._user_stop(uid, as_of)
+            if start == stop:
+                return feat
+            times = self.user_time[start:stop]
+            pois = self.user_poi[start:stop]
+            bins = np.fromiter(
+                (civil_hour_of_week(int(stamp), offset_hours) for stamp in times.tolist()),
+                dtype=np.int64,
+                count=times.size,
+            )
+            take = bins == int(how_bin)
+            if np.any(take):
+                feat += np.bincount(pois[take], minlength=self.n_poi)
+            return feat
+
+        return self._memo(("uhow", int(uid), int(as_of), int(how_bin)), build)
+
+    def user_session_transition_counts(self, uid, as_of, source, gap_hours):
+        """User transitions from `source` whose previous check-in is within `gap_hours`."""
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            if int(source) < 0:
+                return feat
+            start, stop = self._user_stop(uid, as_of)
+            if stop - start < 2:
+                return feat
+            times = self.user_time[start:stop]
+            pois = self.user_poi[start:stop]
+            srcs = self.user_src[start:stop]
+            gap = float(gap_hours) * 3600.0
+            for i in range(1, stop - start):
+                if int(srcs[i]) != int(source):
+                    continue
+                prev_time = None
+                for j in range(i - 1, -1, -1):
+                    if int(pois[j]) == int(source):
+                        prev_time = int(times[j])
+                        break
+                if prev_time is None:
+                    continue
+                if int(times[i]) - prev_time <= gap:
+                    feat[int(pois[i])] += 1.0
+            return feat
+
+        return self._memo(("uses", int(uid), int(as_of), int(source), float(gap_hours)), build)
+
+    def knn_mask(self, lat_deg, lon_deg, knn_m):
+        """Hard top-m nearest POIs to (lat, lon). 1 inside the set, else 0."""
+        feat = np.zeros(self.n_poi, np.float32)
+        m = int(knn_m)
+        if m < 1 or not np.isfinite(lat_deg) or not np.isfinite(lon_deg):
+            return feat
+        km = self._haversine_km(lat_deg, lon_deg)
+        ok = np.flatnonzero(self.poi_coord_ok & np.isfinite(km))
+        if ok.size == 0:
+            return feat
+        if ok.size <= m:
+            feat[ok] = 1.0
+            return feat
+        choose = ok[np.argpartition(km[ok], m - 1)[:m]]
+        feat[choose] = 1.0
         return feat
 
 

@@ -1,0 +1,4 @@
+# tokyo, setting knn. Hard top-m nearest POIs from the last point. Flag alone.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_knn: true
+knn_m: 20
