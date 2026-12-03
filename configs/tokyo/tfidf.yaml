@@ -1,0 +1,3 @@
+# tokyo, setting tfidf. User vs global log1p count contrast. Flag alone.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_tfidf: true

@@ -157,7 +157,7 @@ This class adds no new feature. It only pairs two flags that were measured insid
 
 ### fpmc
 
-Running. User frequency plus the global one-hop from the last POI. This is the factorization-machine split (personal preference, then a Markov step) mapped onto flags that already exist. No new parameter besides those two scales. Do not start a second copy.
+Relaunch. An earlier copy reached epoch 49 with validation NDCG@10 0.2872 and wrote no `test.json` before `results/` was cleared. User frequency plus the global one-hop from the last POI. This is the factorization-machine split (personal preference, then a Markov step) mapped onto flags that already exist. No new parameter besides those two scales. Do not start a second copy while one is training.
 
 - Config: `configs/tokyo/fpmc.yaml`
 - Results: `results/tokyo/fpmc/`
@@ -165,15 +165,15 @@ Running. User frequency plus the global one-hop from the last POI. This is the f
 
 ## Phase 4 — data-mining features still to add
 
-Code one flag, leave it false in `configs/city.yaml` and `configs/tokyo/base.yaml`, and turn it on only in the yaml named here. Run the next entry only after the previous one in this phase has a validation number. Do not start this phase before phase 1 is scored. None of these flags exist yet.
+Code one flag, leave it false in `configs/city.yaml` and `configs/tokyo/base.yaml`, and turn it on only in the yaml named here. Run the next entry only after the previous one in this phase has a validation number. Do not start this phase before phase 1 is scored. `use_tfidf` is implemented; the later flags in this phase are still to add.
 
 ### tfidf
 
-Down-weight a POI this user visits as often as everyone else. Feature is `log1p(user count) - log1p(global count)` in `CandidateSignals`, from `user_poi_counts` and the popularity table. The value may be negative; the scale can flip the sign. No numeric knob.
+Down-weight a POI this user visits as often as everyone else. Feature is `log1p(user count) - log1p(global count)` in `CandidateSignals`, from `user_poi_counts` and the popularity table. The value may be negative; the scale can flip the sign. No numeric knob. `use_tfidf` exists; default false. Run after `fpmc` has a validation number.
 
 - Config: `configs/tokyo/tfidf.yaml`
 - Results: `results/tokyo/tfidf/`
-- Flag to add: `use_tfidf`, default false. Do not also turn on `use_user_popularity` in this file.
+- Flag: `use_tfidf`, default false. Do not also turn on `use_user_popularity` in this file.
 
 ### how
 
@@ -339,4 +339,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. Each finished run appends a row to `results/tokyo/climb_history.csv`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-`fpmc` is running. Phases 4 through 7 wait on that score.
+`fpmc` needs a finished score (previous run incomplete). Phase 4 `tfidf` is coded and waits on that validation number; `how` and later wait on `tfidf`.

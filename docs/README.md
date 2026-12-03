@@ -58,6 +58,7 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `use_user_recency` | false | log1p of `repeat_decay` ** steps since this user's last visit to each POI |
 | `use_collab` | false | log1p of other users' visits, only users who share at least `collab_min_overlap` POIs. Own visits are excluded |
 | `use_pair` | false | log1p of this user's arrivals after the last two known POIs |
+| `use_tfidf` | false | `log1p(user count) - log1p(global count)`. May be negative; the scale can flip the sign |
 | `collab_min_overlap` | 1 | shared-POI minimum for `use_collab`. Integer >= 1. Ignored when the flag is off |
 | `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
 | `select_by` | `val` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric` |
@@ -108,7 +109,7 @@ A count at `as_of` includes check-ins with time `<= as_of`. The target is later,
 
 `test_context: train_val` also builds each test example's history from that user's train and validation check-ins before the target, then the test trail, truncated to `max_history`. Train and validation examples stay inside their own split. Edges do not cross from train into validation. Prepare and train have to use the same config: the extended history is stored in `examples.pt`, and a later yaml cannot put it back.
 
-Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits`, `all`, `all-early`, `probe`, `user_category_transition`, `collab` (that flag alone), `pair` (that flag alone), and `fpmc` (user frequency plus the global one-hop). `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off. `use_collab` and `use_pair` read the existing v2 user tables, so they do not need a new `signals_*.npz`. The order of Tokyo runs is `climb-plan.md`.
+Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits`, `all`, `all-early`, `probe`, `user_category_transition`, `collab` (that flag alone), `pair` (that flag alone), `fpmc` (user frequency plus the global one-hop), and `tfidf` (user vs global log1p contrast). `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off. `use_collab`, `use_pair`, and `use_tfidf` read the existing v2 user tables, so they do not need a new `signals_*.npz`. The order of Tokyo runs is `climb-plan.md`.
 
 ## Protocol
 

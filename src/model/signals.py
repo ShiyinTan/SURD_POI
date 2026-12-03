@@ -225,6 +225,12 @@ class CandidateSignals(nn.Module):
                         counts[edge_dst] += 1.0
                 rows.append(np.log1p(counts))
             out["use_pair"] = _tensor(rows, device)
+        if self.use["use_tfidf"]:
+            rows = []
+            for row, stamp, user in zip(range(len(as_of)), as_of, uid):
+                counts = index.user_poi_counts(int(user), int(stamp)) + window["poi_add"][row]
+                rows.append(np.log1p(counts) - index.log_popularity(int(stamp)))
+            out["use_tfidf"] = _tensor(rows, device)
         return out
 
     def forward(self, batch, index):

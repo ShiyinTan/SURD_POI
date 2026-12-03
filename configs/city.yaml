@@ -77,6 +77,7 @@ use_user_transition: false
 use_user_recency: false
 use_collab: false
 use_pair: false
+use_tfidf: false
 # Used only when the matching flag above is true.
 repeat_decay: 0.5
 # Other users must share at least this many POIs. Used only when use_collab is true.
