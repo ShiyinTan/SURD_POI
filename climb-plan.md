@@ -217,7 +217,7 @@ Shrink this user's counts toward the global rate: `(count + alpha * global_rate)
 - `shrink_alpha: 10` — Config: `configs/tokyo/shrink-alpha-10.yaml` — Results: `results/tokyo/shrink-alpha-10/`
 - `shrink_alpha: 20` — Config: `configs/tokyo/shrink-alpha-20.yaml` — Results: `results/tokyo/shrink-alpha-20/`
 
-## Phase 5 — graph methods still to add
+## Phase 5 — graph methods
 
 `graph` (phase 0) already lost to `habits`. This phase is a different walk, not a rerun of `use_transition` or `use_multihop`. Start it only if phases 1 and 2 miss Acc@1 0.2255. One entry at a time. `multihop_hops` stays 2; do not open `configs/tokyo/graph-hops-3.yaml` unless a new walk wins a metric and the same hop range is the question. That file would write `results/tokyo/graph-hops-3/`.
 
@@ -227,7 +227,7 @@ Personalized PageRank from the last POI on the causal one-hop graph. Row-normali
 
 - Config: `configs/tokyo/ppr.yaml` (`ppr_alpha: 0.5`, `ppr_iters: 10`)
 - Results: `results/tokyo/ppr/`
-- Flag to add: `use_ppr`, default false. Knobs, used only when the flag is true: `ppr_alpha` default 0.5, `ppr_iters` default 10.
+- Flag: `use_ppr`, default false. Knobs, used only when the flag is true: `ppr_alpha` default 0.5, `ppr_iters` default 10.
 - `ppr_alpha: 0.15` — Config: `configs/tokyo/ppr-alpha-0.15.yaml` — Results: `results/tokyo/ppr-alpha-0.15/`
 - `ppr_alpha: 0.3` — Config: `configs/tokyo/ppr-alpha-0.3.yaml` — Results: `results/tokyo/ppr-alpha-0.3/`
 - `ppr_alpha: 0.85` — Config: `configs/tokyo/ppr-alpha-0.85.yaml` — Results: `results/tokyo/ppr-alpha-0.85/`
@@ -242,7 +242,7 @@ Same one-hop as `use_transition`, with each edge multiplied by `exp(-hours / tra
 
 - Config: `configs/tokyo/transition-decay.yaml` (`trans_decay_hours: 24`)
 - Results: `results/tokyo/transition-decay/`
-- Flag to add: `use_transition_decay`, default false. Knob: `trans_decay_hours`, default 24.
+- Flag: `use_transition_decay`, default false. Knob: `trans_decay_hours`, default 24.
 - `trans_decay_hours: 6` — Config: `configs/tokyo/transition-decay-6.yaml` — Results: `results/tokyo/transition-decay-6/`
 - `trans_decay_hours: 168` — Config: `configs/tokyo/transition-decay-168.yaml` — Results: `results/tokyo/transition-decay-168/`
 
@@ -252,7 +252,7 @@ A 2-hop walk that keeps an edge only when the next POI has the last POI's majori
 
 - Config: `configs/tokyo/cat-walk.yaml`
 - Results: `results/tokyo/cat-walk/`
-- Flag to add: `use_cat_walk`, default false. No numeric knob. Hops stay 2.
+- Flag: `use_cat_walk`, default false. No numeric knob. Hops stay 2.
 
 ## Phase 6 — train-only augmentation
 
@@ -339,4 +339,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. Each finished run appends a row to `results/tokyo/climb_history.csv`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-Phase 3 `fpmc` scored and missed STHGCN. Phase 4 defaults (`tfidf`, `how`, `session`, `knn`, `shrink`) are coded and launching.
+Phase 3 `fpmc` scored and missed STHGCN. Phase 4 finished (missed STHGCN). Phase 5 (`ppr`, `transition-decay`, `cat-walk` + variants) launching.

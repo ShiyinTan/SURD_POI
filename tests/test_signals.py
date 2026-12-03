@@ -147,6 +147,16 @@ class TestDefaults(unittest.TestCase):
             for other in SIGNAL_FLAGS:
                 if other != flag:
                     self.assertIs(setting[other], False, f"{name}:{other}")
+        for name, flag in (
+            ("ppr", "use_ppr"),
+            ("transition-decay", "use_transition_decay"),
+            ("cat-walk", "use_cat_walk"),
+        ):
+            setting = load_config(ROOT / "configs" / "tokyo" / f"{name}.yaml")
+            self.assertIs(setting[flag], True, name)
+            for other in SIGNAL_FLAGS:
+                if other != flag:
+                    self.assertIs(setting[other], False, f"{name}:{other}")
         early = load_config(ROOT / "configs" / "tokyo" / "all-early.yaml")
         self.assertIs(early["use_transition"], True)
         self.assertIs(early["use_multihop"], True)

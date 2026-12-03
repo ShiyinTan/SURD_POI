@@ -151,6 +151,9 @@ class CandidateSignals(nn.Module):
         self.session_gap_hours = float(cfg.get("session_gap_hours", 6))
         self.knn_m = int(cfg.get("knn_m", 20))
         self.shrink_alpha = float(cfg.get("shrink_alpha", 5))
+        self.ppr_alpha = float(cfg.get("ppr_alpha", 0.5))
+        self.ppr_iters = int(cfg.get("ppr_iters", 10))
+        self.trans_decay_hours = float(cfg.get("trans_decay_hours", 24))
         self.offset_hours = float(cfg["utc_offset_hours"])
         inits = cfg.get("scale_init") or {}
         for flag, enabled in self.use.items():
@@ -293,6 +296,26 @@ class CandidateSignals(nn.Module):
                 shrunk = (counts + alpha * rate) / (1.0 + alpha)
                 rows.append(np.log1p(shrunk))
             out["use_user_shrink"] = _tensor(rows, device)
+        if self.use["use_ppr"]:
+            rows = [
+                np.log1p(index.ppr_mass(int(stamp), int(src), self.ppr_alpha, self.ppr_iters))
+                for stamp, src in zip(as_of, window["last_poi"])
+            ]
+            out["use_ppr"] = _tensor(rows, device)
+        if self.use["use_transition_decay"]:
+            rows = [
+                np.log1p(
+                    index.transition_decay_counts(int(stamp), int(src), self.trans_decay_hours)
+                )
+                for stamp, src in zip(as_of, window["last_poi"])
+            ]
+            out["use_transition_decay"] = _tensor(rows, device)
+        if self.use["use_cat_walk"]:
+            rows = [
+                np.log1p(index.cat_walk_counts(int(stamp), int(src), 2))
+                for stamp, src in zip(as_of, window["last_poi"])
+            ]
+            out["use_cat_walk"] = _tensor(rows, device)
         return out
 
     def forward(self, batch, index):
