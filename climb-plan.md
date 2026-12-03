@@ -6,7 +6,7 @@ Target, Massive-STEPS STHGCN on Tokyo: Acc@1 0.250, Acc@5 0.432, NDCG@5 0.350. A
 
 Fair protocol for every climb run: `eval_targets: last_only`, `test_context: train`, `select_by: val`, `select_metric: ndcg@10` unless that setting's yaml says otherwise. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
 
-STHGCN is not beaten. Best test numbers so far, on n=949: Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. No single run leads all three.
+STHGCN is not beaten. Best test numbers so far, on n=949: Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. No single run leads all three. `collab` did not move those bests.
 
 ## How an entry is named
 
@@ -114,18 +114,18 @@ Not a trained model. Products of distance and counts. Test Acc@1 0.2044, Acc@5 0
 
 ## Phase 1 — other users
 
-Next class. About 58% of Tokyo test targets never appear in that user's train history, so another personal-count feature cannot hit them. This phase scores POIs visited by other users who share this user's POIs. Run it alone. Do not stack it on `habits` or `all-early` until its own validation Acc@1 is above 0.2255.
+Done, and dropped. About 58% of Tokyo test targets never appear in that user's train history, so this class was the one that could name a POI the user has never visited. It did not. Do not stack `collab` on `habits` or `all-early`.
 
 ### collab
 
-In the code. `SignalIndex.collab_counts` walks the other users in the v2 table and sums their visit counts when the overlap is large enough. `CandidateSignals` applies log1p and one scale. The current window is not added: those visits are this user's. The index caches `(user, as_of, min_overlap)`.
+Flag alone. Best validation NDCG@10 at epoch 49 (0.2783). Test n=949: Acc@1 0.2013, Acc@5 0.3646, NDCG@5 0.2878. Below `all-early` on Acc@1 and below `habits` on Acc@5 and NDCG@5. `SignalIndex.collab_counts` sums other users' visits when they share at least `collab_min_overlap` POIs. This user's own visits are not in the feature. Log1p and one scale. The v2 tables are enough.
 
 - Config: `configs/tokyo/collab.yaml`
 - Results: `results/tokyo/collab/`
 - Flags: `use_collab: true`. Everything else stays false. `collab_min_overlap` stays 1.
 - Default in `configs/city.yaml`: `use_collab: false`, `collab_min_overlap: 1`.
 
-Try a higher overlap only if this run improves validation Acc@1, Acc@5, or NDCG@5. One file per value. Do not create these until then:
+Do not rerun. The overlap files below stay uncreated: this run did not improve on the phase 0 bests.
 
 - `collab_min_overlap: 2` — Config: `configs/tokyo/collab-overlap-2.yaml` — Results: `results/tokyo/collab-overlap-2/`
 - `collab_min_overlap: 3` — Config: `configs/tokyo/collab-overlap-3.yaml` — Results: `results/tokyo/collab-overlap-3/`
@@ -133,7 +133,7 @@ Try a higher overlap only if this run improves validation Acc@1, Acc@5, or NDCG@
 
 ## Phase 2 — order-2 transitions
 
-Start this class only after phase 1 has a validation Acc@1. Run it only if `collab` does not raise Acc@1 above 0.2255. Tokyo has 2494 POIs and 9691 user visits, so many pairs are empty. Drop the lever if validation Acc@1 does not move.
+Next. `collab` test Acc@1 is 0.2013, which is not above 0.2255, so this class runs. Tokyo has 2494 POIs and 9691 user visits, so many pairs are empty. Drop the lever if validation Acc@1 does not move.
 
 ### pair
 
@@ -151,7 +151,7 @@ If `results/tokyo/pair/` shows the feature is almost all zeros and validation Ac
 
 ## Phase 3 — thin stacks of flags that already exist
 
-This class adds no new feature. It only pairs two flags that were measured inside larger stacks. Run `fpmc` after phase 1 is launched. It can share a GPU with `collab` when that GPU already has exactly one SURD job. Do not turn the kitchen sink back on.
+This class adds no new feature. It only pairs two flags that were measured inside larger stacks. Run `fpmc` when a GPU already has exactly one SURD job. Do not turn the kitchen sink back on.
 
 ### fpmc
 
@@ -337,4 +337,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-Phase order from here: `collab`, then `pair` only if collab does not raise Acc@1, with `fpmc` allowed beside `collab`. Phases 4 through 7 wait on those scores.
+Phase order from here: `pair` (phase 1 did not raise Acc@1), with `fpmc` allowed beside it when a GPU already has exactly one SURD job. Phases 4 through 7 wait on those scores.
