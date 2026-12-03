@@ -1,0 +1,3 @@
+# tokyo setting overlay
+use_knn: true
+knn_m: 10
