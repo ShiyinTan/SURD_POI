@@ -34,8 +34,11 @@ snapshot_dir: null
 lambda_surd: 0.1
 batch_size: 64
 lr: 0.001
-# Research budget. The default checkpoint is the best validation NDCG@10, not the last epoch.
-epochs: 50
+# Research budget for every city. The checkpoint is the best tracked metric, not the last epoch.
+# early_stop_patience counts epochs that do not strictly raise that metric. A tie still
+# replaces best.pt and still counts. 0 runs all epochs.
+epochs: 100
+early_stop_patience: 30
 seed: 0
 topk: [5, 10, 20]
 score_chunk: 4096

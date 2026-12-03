@@ -90,6 +90,7 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     trainable = [param for param in list(model.parameters()) + list(decoder.parameters()) if param.requires_grad]
     optimizer = torch.optim.Adam(trainable, lr=float(cfg["lr"]))
     epochs = int(cfg["epochs"] if epochs is None else epochs)
+    patience = int(cfg.get("early_stop_patience", 0))
     best_score = None
     ckpt_dir = data_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -110,6 +111,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     best_epoch = None
     best_val = None
     best_test = None
+    stall = 0
+    early_stopped = False
     for epoch in range(epochs):
         # Train and validation read the train index. Test may read train+val.
         _attach_signals(model, cfg, get_index, "train")
@@ -180,6 +183,11 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             "test_metrics": test_metrics,
         }
         kept = metric_improved(score, best_score)
+        # A tie replaces the checkpoint. Patience only resets on a strict increase.
+        if best_score is None or score > best_score:
+            stall = 0
+        else:
+            stall += 1
         if kept:
             best_score = score
             best_epoch = epoch
@@ -202,6 +210,13 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         print(line)
         if stopped:
             break
+        if patience > 0 and stall >= patience:
+            early_stopped = True
+            print(
+                f"early stop at epoch {epoch}: {select_by} {select_metric} "
+                f"did not strictly improve for {patience} epochs"
+            )
+            break
     return {
         "best": str(best_path),
         "best_ndcg@10": best_val if select_by == "val" else best_test,
@@ -211,6 +226,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         "select_metric": select_metric,
         "best_val_ndcg@10": best_val,
         "best_test_ndcg@10": best_test,
+        "early_stop_patience": patience,
+        "early_stopped": early_stopped,
         "history": history,
         "device": str(device),
     }
@@ -233,6 +250,8 @@ def main():
         "best_ndcg@10": result["best_ndcg@10"],
         "best_val_ndcg@10": result["best_val_ndcg@10"],
         "best_test_ndcg@10": result["best_test_ndcg@10"],
+        "early_stop_patience": result["early_stop_patience"],
+        "early_stopped": result["early_stopped"],
         "device": result["device"],
     }
     print(json.dumps(summary, indent=2))

@@ -31,7 +31,8 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `lambda_surd` | 0.1 | `training_step` |
 | `batch_size` | 64 | `iter_batches`. Batches are sorted by `(target_time, event_key)` |
 | `lr` | 0.001 | Adam in `scripts/train.py` |
-| `epochs` | 50 | `scripts/train.py`. Checkpoint is the best NDCG@10 on `select_by` (validation unless a setting says test) |
+| `epochs` | 100 | `scripts/train.py`. Upper bound. Checkpoint is the best tracked metric on `select_by` |
+| `early_stop_patience` | 30 | Stop after this many epochs with no strict rise in the tracked metric. A tie still updates `best.pt`. 0 runs every epoch |
 | `seed` | 0 | `set_seed`, and k-means (`seed + source index`) |
 | `topk` | 5, 10, 20 | `ranking_metrics` |
 | `score_chunk` | 4096 | `exact_blockwise_topk`, `true_ranks` |
@@ -206,7 +207,7 @@ python3 tests/test_contract.py
 
 One small city, signals off, is the first command. Palembang is the smallest of beijing, shanghai, tokyo, palembang, and melbourne. `--setting popularity` reads `configs/palembang/popularity.yaml` and writes `results/palembang/popularity/`. With no setting the same command writes `results/palembang/base/`. Other settings for those five cities: `signals`, `graph`, `testcontext`, `select_test`. A direct `scripts/train.py` run prints `best_epoch`, `select_by`, `best_val_ndcg@10`, and `best_test_ndcg@10`. The test score is filled when test was evaluated. The log line ends in `kept` on an epoch that replaced `checkpoints/best.pt`.
 
-`scripts/run_all.py` deals cities round-robin across the GPU ids you pass. A physical GPU runs at most 2 SURD jobs. The launcher takes a seat for each worker and also counts SURD processes already pinned to that card (`scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare.py`, and `scripts/run_all.py --worker`). It waits instead of starting a third job. Seats live under `/tmp/surd_poi_gpu_slots/`. If `results/<city>/<setting>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (50 unless `--epochs` is set), then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/<setting>/run.json`. The summary files cover the setting this launch just ran. Finish one city and wait for it to be adopted before climbing the next. Tokyo is first (`climb-plan.md`).
+`scripts/run_all.py` deals cities round-robin across the GPU ids you pass. A physical GPU runs at most 2 SURD jobs. The launcher takes a seat for each worker and also counts SURD processes already pinned to that card (`scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare.py`, and `scripts/run_all.py --worker`). It waits instead of starting a third job. Seats live under `/tmp/surd_poi_gpu_slots/`. If `results/<city>/<setting>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (100 unless `--epochs` is set) and can stop after `early_stop_patience` epochs without a strict metric increase (30). It then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/<setting>/run.json`. The summary files cover the setting this launch just ran. Finish one city and wait for review before climbing the next. Beijing is the active city (`climb-plan.md`).
 
 | Path | Contents |
 |---|---|

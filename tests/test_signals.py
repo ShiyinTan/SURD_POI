@@ -58,6 +58,8 @@ class TestDefaults(unittest.TestCase):
             self.assertIs(base[flag], False)
         self.assertEqual(base["test_context"], "train")
         self.assertEqual(base["select_by"], "val")
+        self.assertEqual(base["epochs"], 100)
+        self.assertEqual(base["early_stop_patience"], 30)
         self.assertIs(base["eval_test_every_epoch"], False)
         for name in SMALL:
             city = load_config(ROOT / "configs" / name / "base.yaml")
@@ -66,6 +68,11 @@ class TestDefaults(unittest.TestCase):
                 self.assertIs(city[flag], False, name)
             self.assertEqual(city["test_context"], "train")
             self.assertEqual(city["select_by"], "val")
+            self.assertEqual(city["epochs"], 100)
+            self.assertEqual(city["early_stop_patience"], 30)
+            raw_budget = yaml.safe_load((ROOT / "configs" / name / "base.yaml").read_text())
+            self.assertNotIn("epochs", raw_budget)
+            self.assertNotIn("early_stop_patience", raw_budget)
             raw = yaml.safe_load((ROOT / "configs" / name / "base.yaml").read_text())
             self.assertNotIn("use_popularity", raw)
             popularity = load_config(ROOT / "configs" / name / "popularity.yaml")
@@ -74,6 +81,8 @@ class TestDefaults(unittest.TestCase):
             self.assertIs(popularity["use_transition"], False)
             self.assertEqual(popularity["test_context"], "train")
             self.assertEqual(popularity["select_by"], "val")
+            self.assertEqual(popularity["epochs"], 100)
+            self.assertEqual(popularity["early_stop_patience"], 30)
             graph = load_config(ROOT / "configs" / name / "graph.yaml")
             self.assertIs(graph["use_transition"], True)
             self.assertIs(graph["use_multihop"], True)
@@ -138,6 +147,13 @@ class TestDefaults(unittest.TestCase):
                 load_config(path)
         raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
         raw["collab_min_overlap"] = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+        raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
+        raw["early_stop_patience"] = -1
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.yaml"
             path.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -377,6 +393,20 @@ class TestContextAndSelection(unittest.TestCase):
         self.assertIn("ndcg@10", result["history"][0]["test"])
         self.assertIn("ndcg@10", result["history"][1]["test"])
         self.assertEqual(names, ["best.pt"])
+
+    def test_patience_stops_when_the_metric_is_flat(self):
+        config = cfg()
+        config["early_stop_patience"] = 1
+        config["epochs"] = 5
+        config["batch_size"] = 16
+        splits = make_synthetic_splits(config["seed"])
+        with tempfile.TemporaryDirectory() as tmp:
+            prepare(config, splits, tmp)
+            result = train(config, tmp)
+        self.assertTrue(result["early_stopped"])
+        self.assertEqual(result["early_stop_patience"], 1)
+        self.assertLess(len(result["history"]), 5)
+        self.assertGreaterEqual(len(result["history"]), 2)
 
 
 if __name__ == "__main__":
