@@ -1,0 +1,3 @@
+# tokyo setting overlay
+use_user_shrink: true
+shrink_alpha: 1

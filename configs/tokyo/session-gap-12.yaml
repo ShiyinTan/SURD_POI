@@ -1,0 +1,3 @@
+# tokyo setting overlay
+use_session: true
+session_gap_hours: 12
