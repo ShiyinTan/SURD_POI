@@ -104,8 +104,9 @@ POI input ids: pad 0, unknown 1, known = output index + 2. Category ids have the
 | Time and location layout | `src/data/features.py` | `TIME_FIELDS`, `LOC_FIELDS`, `prefix_arrays` |
 | Vocab, trails, prefixes, cutoff | `src/data/massive_steps.py` | `fit_city_vocab`, `build_split`, `resolve_cutoff`, `reference_examples` |
 | Quantizer, joint counts, 26-d prior | `src/data/surd.py` | `fit_four_source_quantizers`, `count_joint`, `allocate_26`, `make_26d_prior_from_marginals` |
-| Top-k, rank, Recall / NDCG / MRR | `src/evaluate.py` | `exact_blockwise_topk`, `true_ranks`, `ranking_metrics`, `run_ranking` |
+| Top-k, rank, Recall / NDCG / MRR, mean and median rank | `src/evaluate.py` | `exact_blockwise_topk`, `true_ranks`, `ranking_metrics`, `run_ranking` |
 | YAML load | `src/config.py` | `load_config` |
+| All 15 cities, 4 GPUs | `scripts/run_all.py` | `CITIES`, `assign_cities`, `run_city`, `launch` |
 
 Fixed choices in those modules: post-norm ReLU encoders, one shared position table, separate encoder weights, dropout off. `W` is `N(0, 0.02)`, `b` is 0, and `W` is separate from the POI embedding. Gate weights start at 0, so the scale is `2 * sigmoid(0) = 1`. The prior KL uses natural log. Its denominator is the number of unique eligible labels in the step, including zero-weight rows. A non-zero allocation gap is stored on the prior; the teacher row is the raw 26-vector divided by its sum.
 
@@ -155,13 +156,28 @@ Fixed choices in those modules: post-norm ReLU encoders, one shared position tab
 From the repo root, with `numpy`, `pyyaml`, and `torch` (`requirements.txt`). Real Massive-STEPS also needs `datasets`. Use `python3` when `python` is not on `PATH`.
 
 ```bash
+python3 scripts/run_all.py
 python3 scripts/prepare.py --config configs/city.yaml --synthetic --out artifacts/synthetic
 python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic --epochs 1
 python3 scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/synthetic/checkpoints/best.pt --split test
 python3 tests/test_contract.py
 ```
 
-Drop `--synthetic` to download `dataset_id` / `dataset_config` from the Hugging Face hub. `artifacts/` is gitignored.
+`scripts/run_all.py` is the all-city entry. It deals the 15 Massive-STEPS cities round-robin across GPU ids `0,1,2,3` and does not check whether a card is free. If `results/data/<city>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/data/`.
+
+| Path | Contents |
+|---|---|
+| `results/data/<city>/config.yaml` | City yaml: dataset id, fixed UTC offset, topk `1,5,10,20` |
+| `results/data/<city>/prepared/` | Vocab, examples, quantizer, prior, checkpoints |
+| `results/data/<city>/run.json` | Full metrics, timing, memory, data counts |
+| `results/data/<city>/log.txt` | Worker stdout |
+| `results/data/summary.csv` | One row per city, including grouped Acc/Recall/NDCG |
+| `results/data/summary.md` | Short test-set table |
+| `results/data/summary.json` | The run.json files together |
+
+Acc@K in the summary is Recall@K. Each sample has one target. `--cities shanghai,tokyo` runs a subset. `--resume` skips a city whose `run.json` already says `ok`. `--reprepare` rebuilds the prepared files. `results/` is gitignored.
+
+Drop `--synthetic` on `scripts/prepare.py` to download `dataset_id` / `dataset_config` from the Hugging Face hub. `artifacts/` is gitignored.
 
 ## Not in this tree
 

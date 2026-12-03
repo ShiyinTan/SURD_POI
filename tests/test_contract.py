@@ -443,6 +443,8 @@ class TestRanking(unittest.TestCase):
         self.assertAlmostEqual(metrics["recall@1"], 0.5)
         self.assertAlmostEqual(metrics["mrr"], 0.5 * (1.0 + 0.5))
         self.assertAlmostEqual(metrics["ndcg@1"], 0.5)
+        self.assertAlmostEqual(metrics["mean_rank"], 1.5)
+        self.assertAlmostEqual(metrics["median_rank"], 1.5)
 
 
 def _full_order(scores, indices, k):
