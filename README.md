@@ -1,3 +1,15 @@
 # SURD_POI
 
 Next-POI scoring with a per-venue SURD prior. The method is specified in `SURD_POI_Efficient_Scoring_Design2.md`. The code map is `docs/README.md`.
+
+One small city, with signals left off. A physical GPU runs at most 2 SURD jobs.
+
+```bash
+python3 scripts/run_all.py --cities palembang --gpus 0
+```
+
+Popularity for that city only, in `configs/palembang_popularity.yaml`:
+
+```bash
+python3 scripts/run_all.py --cities palembang --setting popularity --gpus 0
+```

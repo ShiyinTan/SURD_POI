@@ -1,12 +1,15 @@
 """Download, prepare, train, and evaluate every Massive-STEPS city.
 
-Cities are dealt round-robin across GPU ids 0,1,2,3. Each GPU runs its own cities,
-one after another. The script does not look at whether a card is free.
+Cities are dealt round-robin across the GPU ids you pass. One physical GPU runs at
+most 2 SURD jobs at once, including jobs already started by another SURD launcher.
+The launcher waits for a free seat instead of starting a third job.
 
-Missing cities are downloaded from the Hugging Face hub and prepared in this process.
-Prepared files and metrics are written under results/<city>/.
+Each city reads configs/<city>.yaml. --setting popularity reads
+configs/<city>_popularity.yaml and, when --out is left at results/, writes
+results/popularity/<city>/.
 
-    python3 scripts/run_all.py
+    python3 scripts/run_all.py --cities palembang --gpus 0
+    python3 scripts/run_all.py --cities palembang --setting popularity --gpus 0
     python3 scripts/run_all.py --cities shanghai,tokyo --gpus 0,1
     python3 scripts/run_all.py --resume
 
@@ -16,11 +19,13 @@ writes both names. mean_rank and median_rank are over the full training vocabula
 
 import argparse
 import csv
+import fcntl
 import json
 import os
 import resource
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -97,11 +102,171 @@ def parse_topk(text):
 
 
 def assign_cities(cities, gpus):
-    """City i runs on gpus[i % len(gpus)]. Busy cards are still used."""
+    """City i runs on gpus[i % len(gpus)]. Duplicate ids share one bucket."""
     buckets = {gpu: [] for gpu in gpus}
     for index, city in enumerate(cities):
         buckets[gpus[index % len(gpus)]].append(city)
     return buckets
+
+
+# A physical GPU runs at most this many SURD processes. The seat file plus the
+# process scan enforce it across launchers. Do not raise it here.
+MAX_SURD_JOBS_PER_GPU = 2
+SEAT_ROOT = Path(tempfile.gettempdir()) / "surd_poi_gpu_slots"
+
+
+def _seat_dir(root, gpu):
+    path = Path(root) / f"gpu{int(gpu)}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _pid_alive(pid):
+    return Path(f"/proc/{int(pid)}").exists()
+
+
+def reap_seats(root, gpu, alive_fn=None):
+    alive_fn = _pid_alive if alive_fn is None else alive_fn
+    live = []
+    for seat in _seat_dir(root, gpu).iterdir():
+        if not seat.name.isdigit():
+            continue
+        pid = int(seat.name)
+        if alive_fn(pid):
+            live.append(pid)
+        else:
+            try:
+                seat.unlink()
+            except FileNotFoundError:
+                pass
+    return live
+
+
+def _cmdline(pid):
+    raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    return raw.replace(b"\0", b" ").decode("utf-8", "ignore")
+
+
+def _cuda_devices(pid):
+    raw = Path(f"/proc/{pid}/environ").read_bytes()
+    for item in raw.split(b"\0"):
+        if item.startswith(b"CUDA_VISIBLE_DEVICES="):
+            text = item.split(b"=", 1)[1].decode("utf-8", "ignore")
+            return [part.strip() for part in text.split(",") if part.strip() != ""]
+    return []
+
+
+def _is_surd_job(cmd):
+    if "scripts/train.py" in cmd or "scripts/evaluate.py" in cmd or "scripts/prepare.py" in cmd:
+        return True
+    return "scripts/run_all.py" in cmd and "--worker" in cmd
+
+
+def surd_pids_on_gpu(gpu):
+    """SURD workers pinned to this physical GPU. The launcher itself is not one."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return []
+    found = []
+    me = os.getpid()
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == me:
+            continue
+        try:
+            cmd = _cmdline(pid)
+            devices = _cuda_devices(pid)
+        except OSError:
+            continue
+        if _is_surd_job(cmd) and str(int(gpu)) in devices:
+            found.append(pid)
+    return found
+
+
+def occupied_pids(root, gpu, list_pids, alive_fn=None):
+    seats = set(reap_seats(root, gpu, alive_fn=alive_fn))
+    running = {int(pid) for pid in list_pids(gpu)}
+    return seats | running
+
+
+def admit_gpu(
+    gpu,
+    start_fn,
+    root=None,
+    list_pids=None,
+    max_jobs=MAX_SURD_JOBS_PER_GPU,
+    poll=0.5,
+    alive_fn=None,
+):
+    """Start one job when this GPU has fewer than max_jobs SURD seats."""
+    if int(max_jobs) < 1:
+        raise ValueError("max_jobs per GPU must be >= 1")
+    root = SEAT_ROOT if root is None else Path(root)
+    list_pids = surd_pids_on_gpu if list_pids is None else list_pids
+    Path(root).mkdir(parents=True, exist_ok=True)
+    mutex = open(Path(root) / f"gpu{int(gpu)}.lock", "a+")
+    try:
+        while True:
+            fcntl.flock(mutex, fcntl.LOCK_EX)
+            try:
+                if len(occupied_pids(root, gpu, list_pids, alive_fn=alive_fn)) < int(max_jobs):
+                    proc = start_fn()
+                    seat = _seat_dir(root, gpu) / str(int(proc.pid))
+                    seat.write_text(f"{int(proc.pid)}\n", encoding="utf-8")
+                    return proc
+            finally:
+                fcntl.flock(mutex, fcntl.LOCK_UN)
+            time.sleep(poll)
+    finally:
+        mutex.close()
+
+
+def release_seat(gpu, pid, root=None):
+    root = SEAT_ROOT if root is None else Path(root)
+    seat = _seat_dir(root, gpu) / str(int(pid))
+    try:
+        seat.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def resolve_city_config(city_name, setting, template_path):
+    """configs/<city>_<setting>.yaml, else an explicit yaml for this city, else configs/<city>.yaml."""
+    configs = ROOT / "configs"
+    if setting:
+        path = configs / f"{city_name}_{setting}.yaml"
+        if not path.is_file():
+            known = ", ".join(sorted(item.name for item in configs.glob(f"{city_name}_*.yaml"))) or "none"
+            raise SystemExit(f"missing {path}. known for {city_name}: {known}")
+        return path
+    template = Path(template_path)
+    if template.is_file() and template.name != "city.yaml":
+        loaded = yaml.safe_load(template.read_text(encoding="utf-8")) or {}
+        if str(loaded.get("city")) == str(city_name):
+            return template
+    per_city = configs / f"{city_name}.yaml"
+    if per_city.is_file():
+        return per_city
+    return None
+
+
+def materialize_city_config(city, setting, template_path, dest, topk):
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    path = resolve_city_config(city.name, setting, template_path)
+    if path is None:
+        with open(template_path, encoding="utf-8") as handle:
+            base = yaml.safe_load(handle)
+        return write_city_config(base, city, dest, topk)
+    cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if str(cfg.get("city")) != city.name:
+        raise SystemExit(f"{path} is city {cfg.get('city')}, not {city.name}")
+    cfg["topk"] = list(topk)
+    with open(dest, "w", encoding="utf-8") as handle:
+        yaml.safe_dump(cfg, handle, sort_keys=False)
+    return cfg
 
 
 def prepared_ready(path):
@@ -238,7 +403,7 @@ class GpuSampler:
             "process_gpu_memory_mib_max": peak("process_gpu_memory_mib"),
             "gpu_samples": len(self.samples),
             "gpu_note": self.note
-            or "device memory is the whole card, including other programs. The runner does not check whether the card is free.",
+            or "device memory is the whole card, including other programs. A card runs at most 2 SURD jobs.",
         }
 
 
@@ -311,11 +476,17 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     prepared = out_dir / "prepared"
+    from src.data.signals import active_signal_names
+
     cfg = load_config(config_path)
     report = {
         "city": city_name,
         "dataset_id": cfg["dataset_id"],
         "gpu": int(gpu),
+        "signals": ",".join(active_signal_names(cfg)),
+        "test_context": cfg.get("test_context", "train"),
+        "select_by": cfg.get("select_by", "val"),
+        "eval_test_every_epoch": bool(cfg.get("eval_test_every_epoch", False)),
         "status": "ok",
         "device": None,
         "started_at_tokyo": tokyo_now(),
@@ -368,6 +539,10 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
         report["train"] = {
             "best": trained.get("best"),
             "best_ndcg@10": trained.get("best_ndcg@10"),
+            "best_epoch": trained.get("best_epoch"),
+            "select_by": trained.get("select_by"),
+            "best_val_ndcg@10": trained.get("best_val_ndcg@10"),
+            "best_test_ndcg@10": trained.get("best_test_ndcg@10"),
             "epochs_ran": len(history),
             "train_loss": last.get("train_loss"),
             "history": history,
@@ -402,62 +577,101 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
     return 0 if report["status"] == "ok" else 1
 
 
-def _run_bucket(gpu, cities, out_dir, base_cfg, topk, synthetic, epochs, max_steps, reprepare, resume):
-    for city in cities:
-        city_dir = Path(out_dir) / city.name
-        run_path = city_dir / "run.json"
-        if resume and run_path.is_file():
+def _open_worker(city_name, config_path, city_dir, gpu, synthetic, epochs, max_steps, reprepare):
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--worker",
+        "--city",
+        city_name,
+        "--config",
+        str(config_path),
+        "--out",
+        str(city_dir),
+        "--gpu",
+        str(gpu),
+    ]
+    if synthetic:
+        cmd.append("--synthetic")
+    if reprepare:
+        cmd.append("--reprepare")
+    if epochs is not None:
+        cmd.extend(["--epochs", str(epochs)])
+    if max_steps is not None:
+        cmd.extend(["--max-steps", str(max_steps)])
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+    env["PYTHONUNBUFFERED"] = "1"
+    handle = open(Path(city_dir) / "log.txt", "w", encoding="utf-8")
+    proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdout=handle, stderr=subprocess.STDOUT)
+    proc._surd_log = handle
+    return proc
+
+
+def _run_bucket(gpu, cities, out_dir, template_path, setting, topk, synthetic, epochs, max_steps, reprepare, resume):
+    """Up to MAX_SURD_JOBS_PER_GPU cities on this GPU at once. Each job takes one seat."""
+    pending = list(cities)
+    lock = threading.Lock()
+
+    def take():
+        with lock:
+            if not pending:
+                return None
+            return pending.pop(0)
+
+    def worker():
+        while True:
+            city = take()
+            if city is None:
+                return
+            city_dir = Path(out_dir) / city.name
+            run_path = city_dir / "run.json"
+            if resume and run_path.is_file():
+                try:
+                    previous = json.loads(run_path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    previous = {}
+                if previous.get("status") == "ok":
+                    log(f"gpu {gpu} skip {city.name}")
+                    continue
+            city_dir.mkdir(parents=True, exist_ok=True)
+            config_path = city_dir / "config.yaml"
+            materialize_city_config(city, setting, template_path, config_path, topk)
+            log(f"gpu {gpu} start {city.name}")
+
+            def start(city_dir=city_dir, config_path=config_path, city=city):
+                return _open_worker(
+                    city.name, config_path, city_dir, gpu, synthetic, epochs, max_steps, reprepare
+                )
+
+            proc = admit_gpu(gpu, start)
             try:
-                previous = json.loads(run_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                previous = {}
-            if previous.get("status") == "ok":
-                log(f"gpu {gpu} skip {city.name}")
-                continue
-        city_dir.mkdir(parents=True, exist_ok=True)
-        config_path = city_dir / "config.yaml"
-        write_city_config(base_cfg, city, config_path, topk)
-        cmd = [
-            sys.executable,
-            str(Path(__file__).resolve()),
-            "--worker",
-            "--city",
-            city.name,
-            "--config",
-            str(config_path),
-            "--out",
-            str(city_dir),
-            "--gpu",
-            str(gpu),
-        ]
-        if synthetic:
-            cmd.append("--synthetic")
-        if reprepare:
-            cmd.append("--reprepare")
-        if epochs is not None:
-            cmd.extend(["--epochs", str(epochs)])
-        if max_steps is not None:
-            cmd.extend(["--max-steps", str(max_steps)])
-        env = os.environ.copy()
-        env["CUDA_VISIBLE_DEVICES"] = str(gpu)
-        env["PYTHONUNBUFFERED"] = "1"
-        log(f"gpu {gpu} start {city.name}")
-        log_path = city_dir / "log.txt"
-        with open(log_path, "w", encoding="utf-8") as handle:
-            proc = subprocess.run(cmd, cwd=str(ROOT), env=env, stdout=handle, stderr=subprocess.STDOUT, check=False)
-        if proc.returncode != 0 and not run_path.is_file():
-            _write_json(
-                run_path,
-                {
-                    "city": city.name,
-                    "dataset_id": city.dataset_id,
-                    "gpu": int(gpu),
-                    "status": "error",
-                    "error": f"worker exit {proc.returncode} and no run.json; see log.txt",
-                    "finished_at_tokyo": tokyo_now(),
-                },
-            )
-        log(f"gpu {gpu} finish {city.name} exit {proc.returncode}")
+                code = proc.wait()
+            finally:
+                release_seat(gpu, proc.pid)
+                proc._surd_log.close()
+            if code != 0 and not run_path.is_file():
+                _write_json(
+                    run_path,
+                    {
+                        "city": city.name,
+                        "dataset_id": city.dataset_id,
+                        "gpu": int(gpu),
+                        "status": "error",
+                        "error": f"worker exit {code} and no run.json; see log.txt",
+                        "finished_at_tokyo": tokyo_now(),
+                    },
+                )
+            log(f"gpu {gpu} finish {city.name} exit {code}")
+
+    width = min(MAX_SURD_JOBS_PER_GPU, len(cities))
+    if width < 1:
+        return
+    threads = [threading.Thread(target=worker, daemon=False) for _ in range(width)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 def flat_row(report):
@@ -471,6 +685,12 @@ def flat_row(report):
         "started_at_tokyo": report.get("started_at_tokyo"),
         "finished_at_tokyo": report.get("finished_at_tokyo"),
         "best_ndcg@10": (report.get("train") or {}).get("best_ndcg@10"),
+        "best_epoch": (report.get("train") or {}).get("best_epoch"),
+        "select_by": report.get("select_by"),
+        "test_context": report.get("test_context"),
+        "signals": report.get("signals"),
+        "best_val_ndcg@10": (report.get("train") or {}).get("best_val_ndcg@10"),
+        "best_test_ndcg@10": (report.get("train") or {}).get("best_test_ndcg@10"),
         "train_loss": (report.get("train") or {}).get("train_loss"),
         "n_parameters": (report.get("parameters") or {}).get("total"),
         "n_poi": (report.get("data") or {}).get("n_poi"),
@@ -546,6 +766,11 @@ def write_summary(out_dir):
         "n_poi",
         "n_parameters",
         "best_ndcg@10",
+        "best_epoch",
+        "select_by",
+        "test_context",
+        "signals",
+        "best_test_ndcg@10",
         "train_loss",
     ]
     for split in ("validation", "test"):
@@ -591,6 +816,7 @@ def write_summary(out_dir):
         f"# SURD city runs ({tokyo_now()} Asia/Tokyo)",
         "",
         "Acc@K equals Recall@K because each sample has one target. Device memory is the whole GPU.",
+        "A physical GPU runs at most 2 SURD jobs. The launcher waits for a free seat.",
         "",
         "| city | status | gpu | seconds | RSS MiB | GPU MiB | Acc@1 | Acc@5 | Acc@10 | Acc@20 | MRR | NDCG@10 |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
@@ -628,14 +854,13 @@ def write_summary(out_dir):
     return reports
 
 
-def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max_steps=None, reprepare=False, resume=False, topk=None):
+def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max_steps=None, reprepare=False, resume=False, topk=None, setting=""):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     topk = list(topk or [1, 5, 10, 20])
-    with open(base_config, encoding="utf-8") as handle:
-        base_cfg = yaml.safe_load(handle)
     buckets = assign_cities(cities, gpus)
-    log("GPU assignment (round-robin, idle state ignored):")
+    log(f"GPU cap: {MAX_SURD_JOBS_PER_GPU} SURD jobs per physical GPU.")
+    log("GPU assignment (round-robin):")
     for gpu, bucket in buckets.items():
         names = ", ".join(city.name for city in bucket) or "(none)"
         log(f"  gpu {gpu}: {names}")
@@ -645,7 +870,7 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
             continue
         thread = threading.Thread(
             target=_run_bucket,
-            args=(gpu, bucket, out_dir, base_cfg, topk, synthetic, epochs, max_steps, reprepare, resume),
+            args=(gpu, bucket, out_dir, base_config, setting, topk, synthetic, epochs, max_steps, reprepare, resume),
             daemon=False,
         )
         thread.start()
@@ -662,9 +887,10 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Run every Massive-STEPS city on 4 GPUs")
+    parser = argparse.ArgumentParser(description="Run Massive-STEPS cities, at most 2 SURD jobs per GPU")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config", default="configs/city.yaml")
+    parser.add_argument("--setting", default="", help="configs/<city>_<setting>.yaml; empty uses configs/<city>.yaml")
     parser.add_argument("--out", default="results")
     parser.add_argument("--gpus", default="0,1,2,3")
     parser.add_argument("--cities", default="", help="comma-separated subset, default all 15 cities")
@@ -695,17 +921,21 @@ def main(argv=None):
             reprepare=args.reprepare,
         )
         sys.exit(code)
+    out = args.out
+    if args.setting and args.out == "results":
+        out = str(Path("results") / args.setting)
     code = launch(
         args.config,
         select_cities(args.cities),
         parse_gpus(args.gpus),
-        args.out,
+        out,
         synthetic=args.synthetic,
         epochs=args.epochs,
         max_steps=args.max_steps,
         reprepare=args.reprepare,
         resume=args.resume,
         topk=parse_topk(args.topk),
+        setting=args.setting,
     )
     sys.exit(code)
 

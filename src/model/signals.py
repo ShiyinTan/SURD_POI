@@ -1,0 +1,196 @@
+"""Optional candidate logits. Each flag is one learned scale.
+
+The feature is the raw log1p count, recency weight, or distance kernel, multiplied
+by a scale that starts at 1. Flags that are off register no parameter and add
+nothing. Counts come from the attached SignalIndex. The current window is added
+only for visits that are not already in that index (see hist_origin).
+"""
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+from src.data.features import ORIGIN_CURRENT, ORIGIN_TRAIN
+from src.data.signals import SIGNAL_FLAGS, civil_hour
+
+
+def scale_name(flag):
+    return "scale_" + flag[len("use_") :]
+
+
+def _add_origin(origin, kind):
+    # The train index already stores train visits. train_val also stores validation.
+    if kind == "train_val":
+        return int(origin) == ORIGIN_CURRENT
+    return int(origin) != ORIGIN_TRAIN
+
+
+def _window(batch, index, decay):
+    poi = batch.poi.detach().cpu().numpy()
+    category = batch.category.detach().cpu().numpy()
+    valid = batch.valid.detach().cpu().numpy()
+    origin = batch.origin.detach().cpu().numpy()
+    loc = batch.loc.detach().cpu().numpy()
+    batch_size = poi.shape[0]
+    kind = getattr(index, "kind", "train")
+    poi_add = np.zeros((batch_size, index.n_poi), np.float32)
+    cat_add = np.zeros((batch_size, index.n_categories), np.float32)
+    repeat = np.zeros((batch_size, index.n_poi), np.float32)
+    last_poi = np.full(batch_size, -1, np.int64)
+    last_cat = np.full(batch_size, -1, np.int64)
+    added_pois = [[] for _ in range(batch_size)]
+    added_edges = [[] for _ in range(batch_size)]
+    lat = np.full(batch_size, np.nan, np.float64)
+    lon = np.full(batch_size, np.nan, np.float64)
+    for row in range(batch_size):
+        steps = np.flatnonzero(valid[row])
+        if steps.size == 0:
+            continue
+        last = int(steps[-1])
+        prev_poi = -1
+        for step in steps:
+            step = int(step)
+            venue = int(poi[row, step])
+            target = venue - 2 if venue >= 2 else -1
+            if not (0 <= target < index.n_poi):
+                target = -1
+            if _add_origin(origin[row, step], kind):
+                if target >= 0:
+                    poi_add[row, target] += 1.0
+                    added_pois[row].append(target)
+                    if prev_poi >= 0:
+                        added_edges[row].append((prev_poi, target))
+                cat = int(category[row, step])
+                if cat >= 2:
+                    cat_index = cat - 2
+                    if 0 <= cat_index < index.n_categories:
+                        cat_add[row, cat_index] += 1.0
+            if target >= 0:
+                repeat[row, target] += float(decay) ** (last - step)
+                last_poi[row] = target
+                prev_poi = target
+            else:
+                prev_poi = -1
+            cat = int(category[row, step])
+            if cat >= 2:
+                cat_index = cat - 2
+                if 0 <= cat_index < index.n_categories:
+                    last_cat[row] = cat_index
+            if loc[row, step, 6] >= 0.5:
+                x, y, z = loc[row, step, :3]
+                z = float(np.clip(z, -1.0, 1.0))
+                lat[row] = np.degrees(np.arcsin(z))
+                lon[row] = np.degrees(np.arctan2(y, x))
+    repeat = np.log1p(repeat)
+    return {
+        "poi_add": poi_add,
+        "cat_add": cat_add,
+        "repeat": repeat,
+        "last_poi": last_poi,
+        "last_cat": last_cat,
+        "added_pois": added_pois,
+        "added_edges": added_edges,
+        "lat": lat,
+        "lon": lon,
+    }
+
+
+def _tensor(rows, device):
+    array = np.stack([np.asarray(row, dtype=np.float32) for row in rows])
+    return torch.from_numpy(array).to(device)
+
+
+class CandidateSignals(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.use = {flag: bool(cfg.get(flag, False)) for flag in SIGNAL_FLAGS}
+        if not any(self.use.values()):
+            raise ValueError("CandidateSignals needs a flag set")
+        self.repeat_decay = float(cfg.get("repeat_decay", 0.5))
+        self.distance_km = float(cfg.get("distance_km", 5.0))
+        self.multihop_hops = int(cfg.get("multihop_hops", 2))
+        self.offset_hours = float(cfg["utc_offset_hours"])
+        inits = cfg.get("scale_init") or {}
+        for flag, enabled in self.use.items():
+            if enabled:
+                init = float(inits.get(flag, 1.0))
+                self.register_parameter(scale_name(flag), nn.Parameter(torch.tensor(float(init))))
+
+    def parts(self, batch, index):
+        """Flag name -> raw [batch, n_poi] feature, before the learned scale."""
+        device = batch.poi.device
+        as_of = batch.as_of.detach().cpu().numpy().astype(np.int64)
+        uid = batch.uid.detach().cpu().numpy().astype(np.int64)
+        window = _window(batch, index, self.repeat_decay)
+        out = {}
+        if self.use["use_popularity"]:
+            out["use_popularity"] = _tensor([index.log_popularity(int(stamp)) for stamp in as_of], device)
+        if self.use["use_user_popularity"]:
+            rows = []
+            for row, stamp, user in zip(range(len(as_of)), as_of, uid):
+                counts = index.user_poi_counts(int(user), int(stamp)) + window["poi_add"][row]
+                rows.append(np.log1p(counts))
+            out["use_user_popularity"] = _tensor(rows, device)
+        if self.use["use_user_transition"]:
+            rows = []
+            for row, stamp, user, src in zip(range(len(as_of)), as_of, uid, window["last_poi"]):
+                counts = index.user_transition_counts(int(user), int(stamp), int(src)).copy()
+                for edge_src, edge_dst in window["added_edges"][row]:
+                    if edge_src == int(src):
+                        counts[edge_dst] += 1.0
+                rows.append(np.log1p(counts))
+            out["use_user_transition"] = _tensor(rows, device)
+        if self.use["use_user_recency"]:
+            rows = []
+            for row, stamp, user in zip(range(len(as_of)), as_of, uid):
+                recency = index.user_recency(int(user), int(stamp), self.repeat_decay).copy()
+                for poi_id in window["added_pois"][row]:
+                    recency *= self.repeat_decay
+                    recency[poi_id] = 1.0
+                rows.append(np.log1p(recency))
+            out["use_user_recency"] = _tensor(rows, device)
+        if self.use["use_user_category"]:
+            rows = [
+                index.log_user_category(int(user), int(stamp), window["cat_add"][row])
+                for row, stamp, user in zip(range(len(as_of)), as_of, uid)
+            ]
+            out["use_user_category"] = _tensor(rows, device)
+        if self.use["use_repeat"]:
+            out["use_repeat"] = _tensor(window["repeat"], device)
+        if self.use["use_distance"]:
+            rows = [
+                index.distance_kernel(lat, lon, self.distance_km)
+                for lat, lon in zip(window["lat"], window["lon"])
+            ]
+            out["use_distance"] = _tensor(rows, device)
+        if self.use["use_hour_popularity"]:
+            rows = [
+                index.log_hour(int(stamp), civil_hour(int(stamp), self.offset_hours)) for stamp in as_of
+            ]
+            out["use_hour_popularity"] = _tensor(rows, device)
+        if self.use["use_category_transition"]:
+            rows = [
+                index.log_category_transition(int(stamp), int(cat))
+                for stamp, cat in zip(as_of, window["last_cat"])
+            ]
+            out["use_category_transition"] = _tensor(rows, device)
+        if self.use["use_transition"]:
+            rows = [
+                np.log1p(index.transition_counts(int(stamp), int(src)))
+                for stamp, src in zip(as_of, window["last_poi"])
+            ]
+            out["use_transition"] = _tensor(rows, device)
+        if self.use["use_multihop"]:
+            rows = [
+                np.log1p(index.multihop_counts(int(stamp), int(src), self.multihop_hops))
+                for stamp, src in zip(as_of, window["last_poi"])
+            ]
+            out["use_multihop"] = _tensor(rows, device)
+        return out
+
+    def forward(self, batch, index):
+        total = None
+        for flag, value in self.parts(batch, index).items():
+            term = getattr(self, scale_name(flag)) * value
+            total = term if total is None else total + term
+        return total

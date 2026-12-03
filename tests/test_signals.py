@@ -1,0 +1,278 @@
+"""Candidate signals stay off unless a city setting yaml turns them on."""
+
+import math
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import torch
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.prepare import prepare
+from scripts.train import train
+from src.config import load_config
+from src.data.features import collate_prefixes, to_unix
+from src.data.massive_steps import build_all_examples, fit_city_vocab
+from src.data.signals import (
+    SIGNAL_FLAGS,
+    build_signal_index,
+    civil_hour,
+    load_signal_index,
+    save_signal_index,
+    signal_index_path,
+)
+from src.data.synthetic import make_synthetic_splits
+from src.model.recommender import build_recommender
+
+SMALL = ("beijing", "shanghai", "tokyo", "palembang", "melbourne")
+
+
+def cfg():
+    return load_config(ROOT / "configs" / "city.yaml")
+
+
+def row(user, venue, hour, category="food", lat=31.2, lon=121.4, trail="t", source=0):
+    return {
+        "trail_id": str(trail),
+        "user_id": int(user),
+        "venue_id": int(venue),
+        "category_id": category,
+        "time": datetime(2012, 4, 1, 8, 0, 0) + timedelta(hours=hour),
+        "lat": lat,
+        "lon": lon,
+        "source_index": int(source),
+    }
+
+
+class TestDefaults(unittest.TestCase):
+    def test_base_configs_leave_new_flags_off(self):
+        base = cfg()
+        for flag in SIGNAL_FLAGS:
+            self.assertIs(base[flag], False)
+        self.assertEqual(base["test_context"], "train")
+        self.assertEqual(base["select_by"], "val")
+        self.assertIs(base["eval_test_every_epoch"], False)
+        for name in SMALL:
+            city = load_config(ROOT / "configs" / f"{name}.yaml")
+            self.assertEqual(city["city"], name)
+            for flag in SIGNAL_FLAGS:
+                self.assertIs(city[flag], False, name)
+            self.assertEqual(city["test_context"], "train")
+            self.assertEqual(city["select_by"], "val")
+            popularity = load_config(ROOT / "configs" / f"{name}_popularity.yaml")
+            self.assertIs(popularity["use_popularity"], True)
+            self.assertIs(popularity["use_user_popularity"], True)
+            self.assertIs(popularity["use_transition"], False)
+            self.assertEqual(popularity["test_context"], "train")
+            self.assertEqual(popularity["select_by"], "val")
+            graph = load_config(ROOT / "configs" / f"{name}_graph.yaml")
+            self.assertIs(graph["use_transition"], True)
+            self.assertIs(graph["use_multihop"], True)
+            self.assertIs(graph["use_popularity"], False)
+            context = load_config(ROOT / "configs" / f"{name}_testcontext.yaml")
+            self.assertEqual(context["test_context"], "train_val")
+            for flag in SIGNAL_FLAGS:
+                self.assertIs(context[flag], False)
+            selected = load_config(ROOT / "configs" / f"{name}_select_test.yaml")
+            self.assertEqual(selected["select_by"], "test")
+            self.assertIs(selected["eval_test_every_epoch"], True)
+            for flag in SIGNAL_FLAGS:
+                self.assertIs(selected[flag], False)
+
+    def test_probe_setting_keeps_validation_scales(self):
+        probe = load_config(ROOT / "configs" / "tokyo_probe.yaml")
+        self.assertEqual(probe["city"], "tokyo")
+        self.assertEqual(probe["select_metric"], "recall@1")
+        self.assertEqual(probe["select_by"], "val")
+        self.assertIs(probe["freeze_signal_scales"], True)
+        self.assertEqual(probe["scale_init"]["use_user_transition"], 4)
+        self.assertIs(probe["use_user_transition"], True)
+        self.assertIs(probe["use_popularity"], False)
+        self.assertIs(probe["use_multihop"], False)
+
+    def test_bad_switch_is_rejected(self):
+        raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
+        raw["test_context"] = "future"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+
+
+class TestCausalCounts(unittest.TestCase):
+    def test_counts_stop_at_as_of_and_roundtrip(self):
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 10, category="shop", lat=31.2, lon=122.4, source=1),
+            row(2, 11, 11, category="shop", lat=31.2, lon=122.4, source=2),
+            row(1, 12, 20, category="park", lat=10.0, lon=10.0, source=3),
+        ]
+        config = cfg()
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        t0 = to_unix(rows[0]["time"], config["utc_offset_hours"])
+        t1 = to_unix(rows[1]["time"], config["utc_offset_hours"])
+        t2 = to_unix(rows[3]["time"], config["utc_offset_hours"])
+        poi10 = vocab.output_id(10)
+        poi11 = vocab.output_id(11)
+        poi12 = vocab.output_id(12)
+        self.assertEqual(civil_hour(t0, 8), 8)
+        self.assertEqual(float(index.log_popularity(t0 - 1)[poi10]), 0.0)
+        self.assertAlmostEqual(float(index.log_popularity(t0)[poi10]), math.log1p(1), places=5)
+        self.assertEqual(float(index.log_popularity(t0)[poi11]), 0.0)
+        self.assertAlmostEqual(float(index.log_popularity(t1)[poi11]), math.log1p(1), places=5)
+        uid1 = vocab.uid(1)
+        uid2 = vocab.uid(2)
+        self.assertAlmostEqual(float(index.user_poi_counts(uid1, t2)[poi10]), 1.0)
+        self.assertEqual(float(index.user_poi_counts(uid1, t2)[poi11]), 1.0)
+        self.assertEqual(float(index.user_poi_counts(uid2, t2)[poi10]), 0.0)
+        self.assertEqual(float(index.user_poi_counts(0, t2)[poi10]), 0.0)
+        self.assertGreater(float(index.log_hour(t0, 8)[poi10]), 0.0)
+        self.assertEqual(float(index.log_hour(t0, 9)[poi10]), 0.0)
+        ny = to_unix(rows[0]["time"], -5)
+        self.assertEqual(civil_hour(ny, -5), 8)
+        food = vocab.categories.index("food")
+        self.assertEqual(float(index.log_category_transition(t0, food)[poi11]), 0.0)
+        self.assertAlmostEqual(float(index.log_category_transition(t1, food)[poi11]), math.log1p(1), places=5)
+        self.assertEqual(float(index.transition_counts(t0, poi10)[poi11]), 0.0)
+        self.assertEqual(float(index.transition_counts(t1, poi10)[poi11]), 1.0)
+        self.assertEqual(float(index.user_transition_counts(uid1, t0, poi10)[poi11]), 0.0)
+        self.assertEqual(float(index.user_transition_counts(uid1, t1, poi10)[poi11]), 1.0)
+        self.assertEqual(float(index.user_transition_counts(uid2, t1, poi10)[poi11]), 0.0)
+        self.assertAlmostEqual(float(index.user_recency(uid1, t0, 0.5)[poi10]), 1.0, places=5)
+        self.assertAlmostEqual(float(index.user_recency(uid1, t2, 0.5)[poi12]), 1.0, places=5)
+        self.assertAlmostEqual(float(index.user_recency(uid1, t2, 0.5)[poi10]), 0.25, places=5)
+        self.assertEqual(float(index.multihop_counts(t1, poi10, 2)[poi12]), 0.0)
+        self.assertEqual(float(index.multihop_counts(t2, poi10, 2)[poi12]), 1.0)
+        near = index.distance_kernel(31.2, 121.4, 5.0)
+        self.assertAlmostEqual(float(near[poi10]), 1.0, places=5)
+        self.assertGreater(float(near[poi10]), float(near[poi11]))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = signal_index_path(tmp, "train")
+            save_signal_index(path, index)
+            loaded = load_signal_index(path, kind="train")
+            self.assertTrue(np.allclose(loaded.log_popularity(t1), index.log_popularity(t1)))
+            self.assertEqual(loaded.kind, "train")
+
+
+class TestModelSignals(unittest.TestCase):
+    def test_off_flags_do_not_change_the_logit(self):
+        config = cfg()
+        rows = [row(1, 10, 0, source=0), row(1, 11, 2, source=1), row(1, 10, 4, source=2)]
+        vocab = fit_city_vocab(rows, config)
+        examples, _stats = build_all_examples({"train": rows}, vocab, config)
+        batch = collate_prefixes(examples["train"][:1], "shanghai")
+        model = build_recommender(config, vocab)
+        query = model.encode_query(batch)
+        logits = model(batch)
+        self.assertIsNone(model.extra_logits(batch))
+        self.assertTrue(torch.allclose(logits, query @ model.W.T + model.b, atol=1e-5))
+
+    def test_train_window_is_not_added_twice_and_test_window_is_added(self):
+        config = cfg()
+        train_rows = [row(1, 10, 0, source=0), row(1, 11, 2, source=1), row(1, 10, 4, source=2)]
+        vocab = fit_city_vocab(train_rows, config)
+        index = build_signal_index([train_rows], vocab, config["utc_offset_hours"], kind="train")
+        examples, _stats = build_all_examples({"train": train_rows, "test": []}, vocab, config)
+        turned = dict(config)
+        turned["use_user_popularity"] = True
+        model = build_recommender(turned, vocab)
+        model.attach_signals(index)
+        batch = collate_prefixes(examples["train"][:1], "shanghai")
+        part = model.candidate_signals.parts(batch, index)["use_user_popularity"]
+        counts = index.user_poi_counts(int(batch.uid[0]), int(batch.as_of[0]))
+        expected = torch.from_numpy(np.log1p(counts)[None, :])
+        self.assertTrue(torch.allclose(part, expected, atol=1e-5))
+
+        seen = int(examples["train"][0]["raw_poi"][0])
+        test_example = dict(examples["train"][0])
+        test_example["split"] = "test"
+        test_example["hist_origin"] = np.full(len(test_example["poi"]), 2, dtype=np.int64)
+        test_batch = collate_prefixes([test_example], "shanghai")
+        added = model.candidate_signals.parts(test_batch, index)["use_user_popularity"]
+        venue = vocab.output_id(seen)
+        self.assertGreater(float(added[0, venue]), float(expected[0, venue]))
+
+    def test_popularity_is_part_of_the_logit_and_learns(self):
+        config = cfg()
+        config["use_popularity"] = True
+        rows = [row(1, 10, i, source=i) for i in range(4)] + [row(1, 11, 5, source=5)]
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"])
+        examples, _stats = build_all_examples({"train": rows}, vocab, config)
+        model = build_recommender(config, vocab)
+        model.attach_signals(index)
+        self.assertAlmostEqual(float(model.candidate_signals.scale_popularity.detach()), 1.0)
+        batch = collate_prefixes(examples["train"][:2], "shanghai")
+        with torch.no_grad():
+            model.W.zero_()
+            model.b.zero_()
+        logits = model(batch)
+        extra = model.extra_logits(batch)
+        self.assertTrue(torch.allclose(logits, extra, atol=1e-5))
+        query = model.encode_query(batch)
+        block = (query @ model.W.T + model.b)[0, int(batch.y[0])]
+        scores, bias, _names = model.explain_one(query[0], int(batch.y[0]))
+        full = scores.sum() + bias + extra[0, int(batch.y[0])]
+        self.assertTrue(torch.allclose(full, logits[0, int(batch.y[0])], atol=1e-4))
+        self.assertEqual(float(block.detach()), 0.0)
+        popular = vocab.output_id(10)
+        rare = vocab.output_id(11)
+        self.assertGreater(float(extra[0, popular].detach()), float(extra[0, rare].detach()))
+        loss = torch.nn.functional.cross_entropy(model(batch), batch.y)
+        loss.backward()
+        grad = model.candidate_signals.scale_popularity.grad
+        self.assertIsNotNone(grad)
+        self.assertTrue(torch.isfinite(grad))
+        self.assertGreater(float(grad.detach().abs()), 0.0)
+
+
+class TestContextAndSelection(unittest.TestCase):
+    def test_test_context_prepends_train_history_only_when_asked(self):
+        config = cfg()
+        train_rows = [
+            row(1, 10, 0, trail="tr", source=0),
+            row(1, 11, 1, trail="tr", source=1),
+            row(1, 12, 2, trail="tr", source=2),
+            row(1, 13, 3, trail="tr", source=3),
+        ]
+        test_rows = [row(1, 12, 10, trail="te", source=4), row(1, 13, 11, trail="te", source=5)]
+        vocab = fit_city_vocab(train_rows, config)
+        plain, _stats = build_all_examples({"train": train_rows, "test": test_rows}, vocab, config)
+        self.assertEqual(plain["test"][0]["raw_poi"], [12])
+        widened = dict(config)
+        widened["test_context"] = "train_val"
+        extended, _stats = build_all_examples({"train": train_rows, "validation": [], "test": test_rows}, vocab, widened)
+        history = extended["test"][0]["raw_poi"]
+        self.assertEqual(history, [10, 11, 12, 13, 12])
+        self.assertEqual(int(extended["test"][0]["hist_origin"][-1]), 2)
+        self.assertEqual(int(extended["test"][0]["hist_origin"][0]), 0)
+        self.assertEqual(len(plain["train"]), len(extended["train"]))
+
+    def test_select_by_test_reports_epoch_and_score(self):
+        config = cfg()
+        config["select_by"] = "test"
+        config["eval_test_every_epoch"] = True
+        config["batch_size"] = 16
+        splits = make_synthetic_splits(config["seed"])
+        with tempfile.TemporaryDirectory() as tmp:
+            prepare(config, splits, tmp)
+            result = train(config, tmp, epochs=2)
+        self.assertIn(result["best_epoch"], (0, 1))
+        self.assertEqual(result["select_by"], "test")
+        self.assertIsInstance(result["best_test_ndcg@10"], float)
+        self.assertIsInstance(result["best_val_ndcg@10"], float)
+        self.assertIn("ndcg@10", result["history"][0]["test"])
+        self.assertIn("ndcg@10", result["history"][1]["test"])
+
+
+if __name__ == "__main__":
+    unittest.main()

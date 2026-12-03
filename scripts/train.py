@@ -1,4 +1,6 @@
-"""Train the full-vocabulary scorer and keep the best validation NDCG@10.
+"""Train the full-vocabulary scorer and keep the best NDCG@10.
+
+The checkpoint split is validation unless the config sets select_by: test.
 
     python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic
     python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic --epochs 1 --max-steps 2
@@ -18,6 +20,7 @@ if str(ROOT) not in sys.path:
 from src.config import load_config, set_seed
 from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS, iter_batches
 from src.data.massive_steps import load_examples, load_vocab
+from src.data.signals import SIGNAL_VERSION, load_signal_index, signal_index_path, signals_enabled
 from src.data.surd import load_prior, torch_prior
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS
@@ -28,6 +31,30 @@ from src.model.users import dumps_manifest, load_snapshot_dir
 
 def _device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _signal_getter(data_dir):
+    cache = {}
+
+    def get(kind):
+        if kind not in cache:
+            path = signal_index_path(data_dir, kind)
+            if not path.is_file():
+                raise FileNotFoundError(f"missing {path.name}; run prepare.py again for this city")
+            cache[kind] = load_signal_index(path, kind=kind)
+        return cache[kind]
+
+    return get
+
+
+def _attach_signals(model, cfg, get_index, split):
+    if not signals_enabled(cfg):
+        return None
+    kind = "train"
+    if split == "test" and cfg.get("test_context", "train") == "train_val":
+        kind = "train_val"
+    model.attach_signals(get_index(kind))
+    return kind
 
 
 def train(cfg, data_dir, epochs=None, max_steps=None):
@@ -50,9 +77,11 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         snapshot_text = dumps_manifest(store)
     model = build_recommender(cfg, vocab, store).to(device)
     decoder = PriorDecoder(model.widths[0], len(MULTIS)).to(device)
-    optimizer = torch.optim.Adam(
-        list(model.parameters()) + list(decoder.parameters()), lr=float(cfg["lr"])
-    )
+    if model.candidate_signals is not None and bool(cfg.get("freeze_signal_scales", False)):
+        for param in model.candidate_signals.parameters():
+            param.requires_grad_(False)
+    trainable = [param for param in list(model.parameters()) + list(decoder.parameters()) if param.requires_grad]
+    optimizer = torch.optim.Adam(trainable, lr=float(cfg["lr"]))
     epochs = int(cfg["epochs"] if epochs is None else epochs)
     best_score = None
     best_path = data_dir / "checkpoints" / "best.pt"
@@ -62,7 +91,16 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     stopped = False
     poi_counts = manifest["poi_train_count"]
     head_min = manifest["head_min_count"]
+    select_by = cfg.get("select_by", "val")
+    select_metric = cfg.get("select_metric", "ndcg@10")
+    score_test = select_by == "test" or bool(cfg.get("eval_test_every_epoch", False))
+    get_index = _signal_getter(data_dir)
+    best_epoch = None
+    best_val = None
+    best_test = None
     for epoch in range(epochs):
+        # Train and validation read the train index. Test may read train+val.
+        _attach_signals(model, cfg, get_index, "train")
         model.train()
         total = 0.0
         seen = 0
@@ -82,19 +120,34 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             if max_steps is not None and steps >= max_steps:
                 stopped = True
                 break
+        _attach_signals(model, cfg, get_index, "validation")
         validation, grouped, timing, user_coverage = run_ranking(
             model, examples.get("validation", []), poi_counts, head_min, cfg, device
         )
+        test_metrics = None
+        if score_test:
+            _attach_signals(model, cfg, get_index, "test")
+            test_metrics, _test_grouped, _test_timing, _test_users = run_ranking(
+                model, examples.get("test", []), poi_counts, head_min, cfg, device
+            )
+        val_ndcg = validation.get("ndcg@10", 0.0)
+        val_select = validation.get(select_metric, 0.0)
+        test_ndcg = None if test_metrics is None else test_metrics.get("ndcg@10", 0.0)
+        test_select = None if test_metrics is None else test_metrics.get(select_metric, 0.0)
+        score = test_select if select_by == "test" else val_select
         record = {
             "epoch": epoch,
             "train_loss": total / seen if seen else 0.0,
             "validation": validation,
+            "test": test_metrics,
             "grouped": grouped,
             "timing": timing,
             "user_vector_coverage": user_coverage,
+            "select_by": select_by,
+            "select_metric": select_metric,
+            "selection_score": score,
         }
         history.append(record)
-        score = validation.get("ndcg@10", 0.0)
         payload = {
             "model": model.state_dict(),
             "decoder": decoder.state_dict(),
@@ -108,21 +161,45 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             "user_mode": cfg["user_mode"],
             "snapshot_manifest": snapshot_text,
             "prior_cutoff": prior.cutoff,
+            "signal_version": SIGNAL_VERSION if signals_enabled(cfg) else None,
             "epoch": epoch,
+            "select_by": select_by,
             "val_metrics": validation,
+            "test_metrics": test_metrics,
         }
         torch.save(payload, data_dir / "checkpoints" / "last.pt")
         if best_score is None or score >= best_score:
             best_score = score
+            best_epoch = epoch
+            best_val = val_ndcg
+            best_test = test_ndcg
             torch.save(payload, best_path)
-        print(
+        line = (
             f"epoch {epoch} loss {record['train_loss']:.4f} "
-            f"val_ndcg@10 {score:.4f} val_mrr {validation.get('mrr', 0):.4f} "
+            f"val_ndcg@10 {val_ndcg:.4f} val_mrr {validation.get('mrr', 0):.4f} "
             f"samples/s {timing['samples_per_s']:.1f}"
         )
+        if select_metric != "ndcg@10":
+            line += f" val_{select_metric} {val_select:.4f}"
+        if test_ndcg is not None:
+            line += f" test_ndcg@10 {test_ndcg:.4f}"
+        if select_by == "test" or select_metric != "ndcg@10":
+            line += f" select={select_by}:{select_metric}"
+        print(line)
         if stopped:
             break
-    return {"best": str(best_path), "best_ndcg@10": best_score, "history": history, "device": str(device)}
+    return {
+        "best": str(best_path),
+        "best_ndcg@10": best_val if select_by == "val" else best_test,
+        "best_selection": best_score,
+        "best_epoch": best_epoch,
+        "select_by": select_by,
+        "select_metric": select_metric,
+        "best_val_ndcg@10": best_val,
+        "best_test_ndcg@10": best_test,
+        "history": history,
+        "device": str(device),
+    }
 
 
 def main():
@@ -133,7 +210,18 @@ def main():
     parser.add_argument("--max-steps", type=int, default=None)
     args = parser.parse_args()
     result = train(load_config(args.config), args.data, epochs=args.epochs, max_steps=args.max_steps)
-    print(json.dumps({"best": result["best"], "best_ndcg@10": result["best_ndcg@10"], "device": result["device"]}, indent=2))
+    summary = {
+        "best": result["best"],
+        "best_epoch": result["best_epoch"],
+        "select_by": result["select_by"],
+        "select_metric": result["select_metric"],
+        "best_selection": result["best_selection"],
+        "best_ndcg@10": result["best_ndcg@10"],
+        "best_val_ndcg@10": result["best_val_ndcg@10"],
+        "best_test_ndcg@10": result["best_test_ndcg@10"],
+        "device": result["device"],
+    }
+    print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":

@@ -287,7 +287,32 @@ def reconcile_manifest(examples, declared, vocab, mismatch_keys=None):
     }
 
 
-def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None):
+def _copy_event(event, split_order):
+    copied = dict(event)
+    copied["_split_order"] = int(split_order)
+    return copied
+
+
+def merge_context_history(trail_events, target_index, context_rows):
+    """Train and validation check-ins before the target, then this trail's own prefix.
+
+    The returned list ends with a copy of the target so tie checks can use the same
+    window rule as a normal trail. Context events at the target time are left out.
+    """
+    target = trail_events[target_index]
+    target_time = target["time"]
+    merged = []
+    for event in context_rows:
+        if event["time"] < target_time:
+            merged.append(_copy_event(event, event.get("_split_order", 0)))
+    for event in trail_events[:target_index]:
+        merged.append(_copy_event(event, 2))
+    merged.sort(key=lambda event: (event["time"], int(event.get("_split_order", 2)), int(event["source_index"])))
+    deduped, _dropped = drop_exact_duplicates(merged)
+    return deduped + [_copy_event(target, 2)]
+
+
+def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, context_by_user=None):
     manifest_venues = manifest_venues or {}
     stats = {
         "n_rows": len(rows),
@@ -325,7 +350,18 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None):
             if int(target["venue_id"]) not in vocab.poi_to_out:
                 stats["n_oov_targets"] += 1
                 continue
-            history = events[window_start:target_index]
+            origins = None
+            if context_by_user is None:
+                history = events[window_start:target_index]
+            else:
+                sequence = merge_context_history(events, target_index, context_by_user.get(user_id, []))
+                local_target = len(sequence) - 1
+                window_start = max(0, local_target - int(cfg["max_history"]))
+                if not cfg["trust_row_order"] and depends_on_tie(local_target, window_start, tie_spans(sequence)):
+                    stats["n_tie_excluded"] += 1
+                    continue
+                history = sequence[window_start:local_target]
+                origins = [int(event.get("_split_order", 2)) for event in history]
             example = make_example(
                 history=history,
                 vocab=vocab,
@@ -338,6 +374,7 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None):
                 split=split,
                 trail_id=trail_id,
                 target_index=target_index,
+                origins=origins,
             )
             examples.append(example)
     stats["n_closed"] = len(examples)
@@ -352,11 +389,26 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None):
 def build_all_examples(splits, vocab, cfg, manifest_index=None, manifest_venues=None):
     manifest_index = manifest_index or {}
     manifest_venues = manifest_venues or {}
+    context_by_user = None
+    if cfg.get("test_context", "train") == "train_val":
+        # Test histories may read train and validation. Train and validation examples stay inside their split.
+        context_by_user = defaultdict(list)
+        for order, split_name in ((0, "train"), (1, "validation")):
+            for row in splits.get(split_name, []):
+                item = dict(row)
+                item["_split_order"] = order
+                context_by_user[_json_user(row["user_id"])].append(item)
     examples = {}
     stats = {}
     for split, rows in splits.items():
         examples[split], stats[split] = build_split(
-            rows, split, vocab, cfg, manifest_index, manifest_venues
+            rows,
+            split,
+            vocab,
+            cfg,
+            manifest_index,
+            manifest_venues,
+            context_by_user=context_by_user if split == "test" else None,
         )
     return examples, stats
 

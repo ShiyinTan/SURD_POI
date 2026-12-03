@@ -3,6 +3,8 @@
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -10,7 +12,19 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.run_all import CITIES, assign_cities, launch, parse_args, prepared_ready, run_city, write_city_config
+from scripts.run_all import (
+    CITIES,
+    MAX_SURD_JOBS_PER_GPU,
+    admit_gpu,
+    assign_cities,
+    launch,
+    parse_args,
+    prepared_ready,
+    release_seat,
+    resolve_city_config,
+    run_city,
+    write_city_config,
+)
 import yaml
 
 
@@ -45,6 +59,72 @@ class TestAssignment(unittest.TestCase):
 
     def test_default_output_root_is_results(self):
         self.assertEqual(parse_args([]).out, "results")
+        self.assertEqual(parse_args([]).setting, "")
+        self.assertEqual(MAX_SURD_JOBS_PER_GPU, 2)
+
+    def test_setting_selects_the_city_yaml(self):
+        template = ROOT / "configs" / "city.yaml"
+        base = resolve_city_config("palembang", "", template)
+        self.assertEqual(base.name, "palembang.yaml")
+        popularity = resolve_city_config("palembang", "popularity", template)
+        self.assertEqual(popularity.name, "palembang_popularity.yaml")
+        explicit = resolve_city_config("palembang", "", ROOT / "configs" / "palembang_graph.yaml")
+        self.assertEqual(explicit.name, "palembang_graph.yaml")
+        other = resolve_city_config("tokyo", "", ROOT / "configs" / "palembang_graph.yaml")
+        self.assertEqual(other.name, "tokyo.yaml")
+
+    def test_a_gpu_admits_at_most_two_jobs(self):
+        alive = set()
+        guard = threading.Lock()
+        peak = {"n": 0, "started": 0}
+
+        def list_pids(_gpu):
+            with guard:
+                return list(alive)
+
+        def alive_fn(pid):
+            with guard:
+                return pid in alive
+
+        def start():
+            with guard:
+                peak["started"] += 1
+                pid = 10_000_000 + peak["started"]
+                alive.add(pid)
+                peak["n"] = max(peak["n"], len(alive))
+
+            class Proc:
+                pass
+
+            proc = Proc()
+            proc.pid = pid
+            return proc
+
+        def job():
+            proc = admit_gpu(
+                0,
+                start,
+                root=tmp,
+                list_pids=list_pids,
+                max_jobs=MAX_SURD_JOBS_PER_GPU,
+                poll=0.01,
+                alive_fn=alive_fn,
+            )
+            time.sleep(0.15)
+            with guard:
+                alive.remove(proc.pid)
+            release_seat(0, proc.pid, root=tmp)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            threads = [threading.Thread(target=job) for _ in range(3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            self.assertLessEqual(peak["n"], 2)
+            self.assertEqual(peak["started"], 3)
+            self.assertEqual(alive, set())
 
 
 class TestSyntheticSweep(unittest.TestCase):
