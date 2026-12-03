@@ -86,6 +86,17 @@ class TestDefaults(unittest.TestCase):
             for flag in SIGNAL_FLAGS:
                 self.assertIs(selected[flag], False)
 
+    def test_probe_setting_keeps_validation_scales(self):
+        probe = load_config(ROOT / "configs" / "tokyo_probe.yaml")
+        self.assertEqual(probe["city"], "tokyo")
+        self.assertEqual(probe["select_metric"], "recall@1")
+        self.assertEqual(probe["select_by"], "val")
+        self.assertIs(probe["freeze_signal_scales"], True)
+        self.assertEqual(probe["scale_init"]["use_user_transition"], 4)
+        self.assertIs(probe["use_user_transition"], True)
+        self.assertIs(probe["use_popularity"], False)
+        self.assertIs(probe["use_multihop"], False)
+
     def test_bad_switch_is_rejected(self):
         raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
         raw["test_context"] = "future"

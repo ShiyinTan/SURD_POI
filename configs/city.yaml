@@ -77,7 +77,11 @@ multihop_hops: 2
 # Test examples only. train = the test trail. train_val = that trail plus the user's
 # train and validation check-ins before the target. Test signal tables follow this switch.
 test_context: train
-# val keeps the best validation NDCG@10. test scores test every epoch and keeps that checkpoint.
+# val keeps the best validation checkpoint. test scores test every epoch and keeps that checkpoint.
 select_by: val
+# Metric on that split. ndcg@10 is the default. recall@1 is Acc@1.
+select_metric: ndcg@10
+# true keeps signal scales at scale_init (or 1) and trains only the SURD weights.
+freeze_signal_scales: false
 # Log the test split every epoch. select_by: test scores test every epoch either way.
 eval_test_every_epoch: false

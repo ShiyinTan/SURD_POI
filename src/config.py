@@ -72,6 +72,12 @@ def load_config(path):
         raise ValueError("test_context must be train or train_val")
     if cfg.get("select_by", "val") not in ("val", "test"):
         raise ValueError("select_by must be val or test")
+    if cfg.get("select_metric", "ndcg@10") not in ("ndcg@10", "ndcg@5", "recall@1", "recall@5"):
+        raise ValueError("select_metric must be ndcg@10, ndcg@5, recall@1, or recall@5")
+    if "freeze_signal_scales" in cfg and not isinstance(cfg["freeze_signal_scales"], bool):
+        raise ValueError("freeze_signal_scales must be true or false")
+    if cfg.get("scale_init") not in (None, {}) and not isinstance(cfg.get("scale_init"), dict):
+        raise ValueError("scale_init must be a mapping of flag to number")
     if "eval_test_every_epoch" in cfg and not isinstance(cfg["eval_test_every_epoch"], bool):
         raise ValueError("eval_test_every_epoch must be true or false")
     if "repeat_decay" in cfg and not 0.0 < float(cfg["repeat_decay"]) <= 1.0:

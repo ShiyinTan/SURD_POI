@@ -110,9 +110,11 @@ class CandidateSignals(nn.Module):
         self.distance_km = float(cfg.get("distance_km", 5.0))
         self.multihop_hops = int(cfg.get("multihop_hops", 2))
         self.offset_hours = float(cfg["utc_offset_hours"])
+        inits = cfg.get("scale_init") or {}
         for flag, enabled in self.use.items():
             if enabled:
-                self.register_parameter(scale_name(flag), nn.Parameter(torch.ones(())))
+                init = float(inits.get(flag, 1.0))
+                self.register_parameter(scale_name(flag), nn.Parameter(torch.tensor(float(init))))
 
     def parts(self, batch, index):
         """Flag name -> raw [batch, n_poi] feature, before the learned scale."""

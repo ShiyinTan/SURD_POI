@@ -55,7 +55,10 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>.y
 | `use_user_transition` | false | log1p of this user's own departures from the last POI |
 | `use_user_recency` | false | log1p of `repeat_decay` ** steps since this user's last visit to each POI |
 | `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
-| `select_by` | `val` | `test` scores the test split every epoch and keeps the best test NDCG@10 |
+| `select_by` | `val` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric` |
+| `select_metric` | `ndcg@10` | `ndcg@5`, `recall@1`, or `recall@5`. Recall@K is Acc@K |
+| `freeze_signal_scales` | false | keep scales at `scale_init` (default 1) and train the SURD weights only |
+| `scale_init` | 1 for every flag | optional map from a signal flag to its starting scale |
 | `eval_test_every_epoch` | false | log test NDCG@10 every epoch. `select_by: test` does this even when the flag is false |
 
 `history_widths: null` is the table below. A list of 16 positive ints overrides the widths only. Names stay in `BLOCK_NAMES`.
