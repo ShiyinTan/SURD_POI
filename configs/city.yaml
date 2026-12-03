@@ -78,12 +78,19 @@ use_user_recency: false
 use_collab: false
 use_pair: false
 use_tfidf: false
+use_how: false
+use_session: false
+use_knn: false
+use_user_shrink: false
 # Used only when the matching flag above is true.
 repeat_decay: 0.5
 # Other users must share at least this many POIs. Used only when use_collab is true.
 collab_min_overlap: 1
 distance_km: 5.0
 multihop_hops: 2
+session_gap_hours: 6
+knn_m: 20
+shrink_alpha: 5
 # Test examples only. train = the test trail. train_val = that trail plus the user's
 # train and validation check-ins before the target. Test signal tables follow this switch.
 test_context: train

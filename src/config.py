@@ -126,6 +126,14 @@ def load_config(path):
         overlap = cfg["collab_min_overlap"]
         if isinstance(overlap, bool) or int(overlap) < 1:
             raise ValueError("collab_min_overlap must be an integer >= 1")
+    if "session_gap_hours" in cfg and float(cfg["session_gap_hours"]) <= 0.0:
+        raise ValueError("session_gap_hours must be positive")
+    if "knn_m" in cfg:
+        knn_m = cfg["knn_m"]
+        if isinstance(knn_m, bool) or int(knn_m) < 1:
+            raise ValueError("knn_m must be an integer >= 1")
+    if "shrink_alpha" in cfg and float(cfg["shrink_alpha"]) < 0.0:
+        raise ValueError("shrink_alpha must be >= 0")
     return cfg
 
 

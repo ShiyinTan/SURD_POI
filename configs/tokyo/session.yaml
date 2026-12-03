@@ -1,0 +1,4 @@
+# tokyo, setting session. Session-gap user transitions (6h). Flag alone.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_session: true
+session_gap_hours: 6

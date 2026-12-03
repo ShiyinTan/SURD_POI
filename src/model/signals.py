@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 
 from src.data.features import ORIGIN_CURRENT, ORIGIN_TRAIN
-from src.data.signals import SIGNAL_FLAGS, civil_hour
+from src.data.signals import SIGNAL_FLAGS, civil_hour, civil_hour_of_week
 
 
 def scale_name(flag):
@@ -25,16 +25,25 @@ def _add_origin(origin, kind):
     return int(origin) != ORIGIN_TRAIN
 
 
+def _how_from_time_features(hour_sin, hour_cos, dow_sin, dow_cos):
+    hour = int(round((np.arctan2(hour_sin, hour_cos) % (2.0 * np.pi)) * 24.0 / (2.0 * np.pi))) % 24
+    weekday = int(round((np.arctan2(dow_sin, dow_cos) % (2.0 * np.pi)) * 7.0 / (2.0 * np.pi))) % 7
+    return int(weekday * 24 + hour)
+
+
 def _window(batch, index, decay):
     poi = batch.poi.detach().cpu().numpy()
     category = batch.category.detach().cpu().numpy()
     valid = batch.valid.detach().cpu().numpy()
     origin = batch.origin.detach().cpu().numpy()
     loc = batch.loc.detach().cpu().numpy()
+    time = batch.time.detach().cpu().numpy()
     batch_size = poi.shape[0]
     kind = getattr(index, "kind", "train")
     poi_add = np.zeros((batch_size, index.n_poi), np.float32)
     cat_add = np.zeros((batch_size, index.n_categories), np.float32)
+    how_add = np.zeros((batch_size, index.n_poi), np.float32)
+    how_bin = np.full(batch_size, -1, np.int64)
     repeat = np.zeros((batch_size, index.n_poi), np.float32)
     last_poi = np.full(batch_size, -1, np.int64)
     last_poi2 = np.full(batch_size, -1, np.int64)
@@ -48,6 +57,12 @@ def _window(batch, index, decay):
         if steps.size == 0:
             continue
         last = int(steps[-1])
+        how_bin[row] = _how_from_time_features(
+            float(time[row, last, 0]),
+            float(time[row, last, 1]),
+            float(time[row, last, 2]),
+            float(time[row, last, 3]),
+        )
         prev_poi = -1
         prev_cat = -1
         prev2 = -1
@@ -57,12 +72,21 @@ def _window(batch, index, decay):
             target = venue - 2 if venue >= 2 else -1
             if not (0 <= target < index.n_poi):
                 target = -1
+            gap_hours = float(np.exp(float(time[row, step, 4]))) if float(time[row, step, 5]) >= 0.5 else None
+            step_how = _how_from_time_features(
+                float(time[row, step, 0]),
+                float(time[row, step, 1]),
+                float(time[row, step, 2]),
+                float(time[row, step, 3]),
+            )
             if _add_origin(origin[row, step], kind):
                 if target >= 0:
                     poi_add[row, target] += 1.0
                     added_pois[row].append(target)
+                    if step_how == int(how_bin[row]):
+                        how_add[row, target] += 1.0
                     if prev_poi >= 0:
-                        added_edges[row].append((prev_poi, target, prev_cat, prev2))
+                        added_edges[row].append((prev_poi, target, prev_cat, prev2, gap_hours))
                 cat = int(category[row, step])
                 if cat >= 2:
                     cat_index = cat - 2
@@ -96,6 +120,8 @@ def _window(batch, index, decay):
     return {
         "poi_add": poi_add,
         "cat_add": cat_add,
+        "how_add": how_add,
+        "how_bin": how_bin,
         "repeat": repeat,
         "last_poi": last_poi,
         "last_poi2": last_poi2,
@@ -122,6 +148,9 @@ class CandidateSignals(nn.Module):
         self.distance_km = float(cfg.get("distance_km", 5.0))
         self.multihop_hops = int(cfg.get("multihop_hops", 2))
         self.collab_min_overlap = int(cfg.get("collab_min_overlap", 1))
+        self.session_gap_hours = float(cfg.get("session_gap_hours", 6))
+        self.knn_m = int(cfg.get("knn_m", 20))
+        self.shrink_alpha = float(cfg.get("shrink_alpha", 5))
         self.offset_hours = float(cfg["utc_offset_hours"])
         inits = cfg.get("scale_init") or {}
         for flag, enabled in self.use.items():
@@ -148,7 +177,7 @@ class CandidateSignals(nn.Module):
             rows = []
             for row, stamp, user, src in zip(range(len(as_of)), as_of, uid, window["last_poi"]):
                 counts = index.user_transition_counts(int(user), int(stamp), int(src)).copy()
-                for edge_src, edge_dst, _edge_cat, _edge_prev2 in window["added_edges"][row]:
+                for edge_src, edge_dst, _edge_cat, _edge_prev2, _gap in window["added_edges"][row]:
                     if edge_src == int(src):
                         counts[edge_dst] += 1.0
                 rows.append(np.log1p(counts))
@@ -191,7 +220,7 @@ class CandidateSignals(nn.Module):
             rows = []
             for row, stamp, user, cat in zip(range(len(as_of)), as_of, uid, window["last_cat"]):
                 counts = index.user_category_transition_counts(int(user), int(stamp), int(cat)).copy()
-                for _edge_src, edge_dst, edge_cat, _edge_prev2 in window["added_edges"][row]:
+                for _edge_src, edge_dst, edge_cat, _edge_prev2, _gap in window["added_edges"][row]:
                     if edge_cat == int(cat):
                         counts[edge_dst] += 1.0
                 rows.append(np.log1p(counts))
@@ -220,7 +249,7 @@ class CandidateSignals(nn.Module):
                 range(len(as_of)), as_of, uid, window["last_poi2"], window["last_poi"]
             ):
                 counts = index.user_pair_counts(int(user), int(stamp), int(src2), int(src1)).copy()
-                for edge_src, edge_dst, _edge_cat, edge_prev2 in window["added_edges"][row]:
+                for edge_src, edge_dst, _edge_cat, edge_prev2, _gap in window["added_edges"][row]:
                     if edge_src == int(src1) and edge_prev2 == int(src2):
                         counts[edge_dst] += 1.0
                 rows.append(np.log1p(counts))
@@ -231,6 +260,39 @@ class CandidateSignals(nn.Module):
                 counts = index.user_poi_counts(int(user), int(stamp)) + window["poi_add"][row]
                 rows.append(np.log1p(counts) - index.log_popularity(int(stamp)))
             out["use_tfidf"] = _tensor(rows, device)
+        if self.use["use_how"]:
+            rows = []
+            for row, stamp, user in zip(range(len(as_of)), as_of, uid):
+                how = civil_hour_of_week(int(stamp), self.offset_hours)
+                counts = index.user_how_counts(int(user), int(stamp), how, self.offset_hours) + window["how_add"][row]
+                rows.append(np.log1p(counts))
+            out["use_how"] = _tensor(rows, device)
+        if self.use["use_session"]:
+            rows = []
+            gap = self.session_gap_hours
+            for row, stamp, user, src in zip(range(len(as_of)), as_of, uid, window["last_poi"]):
+                counts = index.user_session_transition_counts(int(user), int(stamp), int(src), gap).copy()
+                for edge_src, edge_dst, _edge_cat, _edge_prev2, edge_gap in window["added_edges"][row]:
+                    if edge_src == int(src) and edge_gap is not None and float(edge_gap) <= gap:
+                        counts[edge_dst] += 1.0
+                rows.append(np.log1p(counts))
+            out["use_session"] = _tensor(rows, device)
+        if self.use["use_knn"]:
+            rows = [
+                index.knn_mask(lat, lon, self.knn_m) for lat, lon in zip(window["lat"], window["lon"])
+            ]
+            out["use_knn"] = _tensor(rows, device)
+        if self.use["use_user_shrink"]:
+            rows = []
+            alpha = self.shrink_alpha
+            for row, stamp, user in zip(range(len(as_of)), as_of, uid):
+                counts = index.user_poi_counts(int(user), int(stamp)) + window["poi_add"][row]
+                global_counts = index.popularity_counts(int(stamp))
+                total = float(global_counts.sum())
+                rate = global_counts / total if total > 0.0 else np.zeros_like(global_counts)
+                shrunk = (counts + alpha * rate) / (1.0 + alpha)
+                rows.append(np.log1p(shrunk))
+            out["use_user_shrink"] = _tensor(rows, device)
         return out
 
     def forward(self, batch, index):
