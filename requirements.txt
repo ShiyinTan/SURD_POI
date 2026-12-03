@@ -1,0 +1,5 @@
+numpy>=1.24
+pyyaml>=6
+torch>=2.1
+# Real Massive-STEPS downloads only. Synthetic runs do not import it.
+datasets>=2.14

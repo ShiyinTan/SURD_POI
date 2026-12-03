@@ -1,0 +1,93 @@
+"""Query q [B, D], full-vocabulary logits, and one-POI contributions.
+
+q = [16 gated trajectory blocks ; masked user block].
+logit_y = q · W[y] + b[y]. The 17 dots plus the bias add up to that logit.
+"""
+
+import torch
+import torch.nn as nn
+
+from src.model.blocks import (
+    SOURCES,
+    InteractionBlocks,
+    SourceEncoder,
+    block_signature,
+    history_widths,
+    l2_normalize,
+)
+from src.model.users import LookupUserProvider, NullUserProvider, SnapshotUserProvider
+
+
+class Recommender(nn.Module):
+    def __init__(self, n_poi_in, n_category_in, n_poi_out, cfg, user_provider):
+        super().__init__()
+        widths = history_widths(cfg.get("history_widths"))
+        user_dim = int(cfg["user_dim"])
+        output_dim = int(cfg["output_dim"])
+        if sum(widths) + user_dim != output_dim:
+            raise ValueError(
+                f"sum(history_widths)+user_dim = {sum(widths) + user_dim}, output_dim = {output_dim}"
+            )
+        self.widths = widths
+        self.user_dim = user_dim
+        self.history_dim = sum(widths)
+        self.signature = block_signature(widths, user_dim)
+        self.encoder = SourceEncoder(
+            n_poi_in,
+            n_category_in,
+            int(cfg["encoder_dim"]),
+            int(cfg["encoder_layers"]),
+            int(cfg["attention_heads"]),
+            int(cfg["ffn_dim"]),
+            int(cfg["max_history"]),
+        )
+        self.blocks = InteractionBlocks(int(cfg["encoder_dim"]), int(cfg["interaction_dim"]), widths)
+        self.user_provider = user_provider
+        self.user_gate = nn.Linear(int(cfg["encoder_dim"]) * len(SOURCES) + user_dim, 1)
+        nn.init.zeros_(self.user_gate.weight)
+        nn.init.zeros_(self.user_gate.bias)
+        self.W = nn.Parameter(torch.empty(n_poi_out, output_dim))
+        self.b = nn.Parameter(torch.zeros(n_poi_out))
+        nn.init.normal_(self.W, std=0.02)
+
+    def encode_query(self, batch):
+        hidden = self.encoder(batch)
+        trajectory, history = self.blocks(hidden)
+        embedding, available = self.user_provider(batch)
+        gate = 2.0 * torch.sigmoid(self.user_gate(torch.cat([history, embedding], dim=-1)))
+        user = available * gate * l2_normalize(embedding)
+        return torch.cat([trajectory, user], dim=-1)
+
+    def forward(self, batch):
+        query = self.encode_query(batch)
+        return query @ self.W.T + self.b
+
+    def explain_one(self, query, poi_index):
+        if query.ndim != 1:
+            raise ValueError("explain_one expects one query vector")
+        parts_q = torch.split(query, self.widths + (self.user_dim,), dim=-1)
+        parts_w = torch.split(self.W[poi_index], self.widths + (self.user_dim,), dim=-1)
+        names = [spec["name"] for spec in self.signature["blocks"]]
+        scores = torch.stack([torch.dot(q, w) for q, w in zip(parts_q, parts_w)])
+        return scores, self.b[poi_index], names
+
+
+def build_recommender(cfg, vocab, snapshot_store=None):
+    mode = cfg["user_mode"]
+    if mode == "lookup":
+        provider = LookupUserProvider(vocab.n_users, int(cfg["user_dim"]))
+    elif mode == "none":
+        provider = NullUserProvider(int(cfg["user_dim"]))
+    elif mode == "gnn":
+        if snapshot_store is None:
+            raise ValueError("user_mode gnn needs a snapshot store")
+        provider = SnapshotUserProvider(snapshot_store, int(cfg["user_dim"]))
+    else:
+        raise ValueError(mode)
+    return Recommender(
+        vocab.n_poi_in,
+        vocab.n_category_in,
+        vocab.n_poi,
+        cfg,
+        provider,
+    )

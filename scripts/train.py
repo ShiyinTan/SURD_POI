@@ -1,0 +1,140 @@
+"""Train the full-vocabulary scorer and keep the best validation NDCG@10.
+
+    python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic
+    python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic --epochs 1 --max-steps 2
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.config import load_config, set_seed
+from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS, iter_batches
+from src.data.massive_steps import load_examples, load_vocab
+from src.data.surd import load_prior, torch_prior
+from src.evaluate import run_ranking
+from src.model.blocks import MULTIS
+from src.model.objectives import PriorDecoder, training_step
+from src.model.recommender import build_recommender
+from src.model.users import dumps_manifest, load_snapshot_dir
+
+
+def _device():
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def train(cfg, data_dir, epochs=None, max_steps=None):
+    data_dir = Path(data_dir)
+    set_seed(int(cfg["seed"]))
+    device = _device()
+    vocab = load_vocab(data_dir / "vocab.json")
+    if vocab.city != cfg["city"]:
+        raise ValueError(f"vocab city {vocab.city} != config city {cfg['city']}")
+    examples = load_examples(data_dir / "examples.pt", vocab.fingerprint())
+    prior = torch_prior(load_prior(data_dir / "prior.npz")).to(device)
+    with open(data_dir / "manifest.json", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    store = None
+    snapshot_text = "none"
+    if cfg["user_mode"] == "gnn":
+        if not cfg.get("snapshot_dir"):
+            raise ValueError("user_mode gnn needs snapshot_dir")
+        store = load_snapshot_dir(cfg["snapshot_dir"])
+        snapshot_text = dumps_manifest(store)
+    model = build_recommender(cfg, vocab, store).to(device)
+    decoder = PriorDecoder(model.widths[0], len(MULTIS)).to(device)
+    optimizer = torch.optim.Adam(
+        list(model.parameters()) + list(decoder.parameters()), lr=float(cfg["lr"])
+    )
+    epochs = int(cfg["epochs"] if epochs is None else epochs)
+    best_score = None
+    best_path = data_dir / "checkpoints" / "best.pt"
+    best_path.parent.mkdir(parents=True, exist_ok=True)
+    history = []
+    steps = 0
+    stopped = False
+    poi_counts = manifest["poi_train_count"]
+    head_min = manifest["head_min_count"]
+    for epoch in range(epochs):
+        model.train()
+        total = 0.0
+        seen = 0
+        for batch in iter_batches(examples["train"], int(cfg["batch_size"]), cfg["city"]):
+            batch.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            loss, recommendation, auxiliary = training_step(
+                model, decoder, batch, prior, cfg["lambda_surd"]
+            )
+            if not torch.isfinite(loss):
+                raise RuntimeError(f"non-finite loss at epoch {epoch} step {steps}")
+            loss.backward()
+            optimizer.step()
+            total += float(loss.detach()) * batch.poi.shape[0]
+            seen += batch.poi.shape[0]
+            steps += 1
+            if max_steps is not None and steps >= max_steps:
+                stopped = True
+                break
+        validation, grouped, timing, user_coverage = run_ranking(
+            model, examples.get("validation", []), poi_counts, head_min, cfg, device
+        )
+        record = {
+            "epoch": epoch,
+            "train_loss": total / seen if seen else 0.0,
+            "validation": validation,
+            "grouped": grouped,
+            "timing": timing,
+            "user_vector_coverage": user_coverage,
+        }
+        history.append(record)
+        score = validation.get("ndcg@10", 0.0)
+        payload = {
+            "model": model.state_dict(),
+            "decoder": decoder.state_dict(),
+            "config": cfg,
+            "seed": int(cfg["seed"]),
+            "vocab_fingerprint": vocab.fingerprint(),
+            "block_signature": model.signature,
+            "feature_version": FEATURE_VERSION,
+            "time_fields": list(TIME_FIELDS),
+            "loc_fields": list(LOC_FIELDS),
+            "user_mode": cfg["user_mode"],
+            "snapshot_manifest": snapshot_text,
+            "prior_cutoff": prior.cutoff,
+            "epoch": epoch,
+            "val_metrics": validation,
+        }
+        torch.save(payload, data_dir / "checkpoints" / "last.pt")
+        if best_score is None or score >= best_score:
+            best_score = score
+            torch.save(payload, best_path)
+        print(
+            f"epoch {epoch} loss {record['train_loss']:.4f} "
+            f"val_ndcg@10 {score:.4f} val_mrr {validation.get('mrr', 0):.4f} "
+            f"samples/s {timing['samples_per_s']:.1f}"
+        )
+        if stopped:
+            break
+    return {"best": str(best_path), "best_ndcg@10": best_score, "history": history, "device": str(device)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Train the SURD scorer")
+    parser.add_argument("--config", default="configs/city.yaml")
+    parser.add_argument("--data", required=True)
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--max-steps", type=int, default=None)
+    args = parser.parse_args()
+    result = train(load_config(args.config), args.data, epochs=args.epochs, max_steps=args.max_steps)
+    print(json.dumps({"best": result["best"], "best_ndcg@10": result["best_ndcg@10"], "device": result["device"]}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

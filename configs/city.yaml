@@ -1,0 +1,55 @@
+# One city, one run. Scalar hyperparameters live here.
+# Block order and the default 16 history widths live in src/model/blocks.py.
+# Feature layout (time 6, location 8) lives in src/data/features.py.
+
+dataset_id: CRUISEResearchGroup/Massive-STEPS-Shanghai
+dataset_config: tabular
+revision: null
+city: shanghai
+category_field: venue_category_id
+utc_offset_hours: 8
+timezone_name: Asia/Shanghai
+
+train_targets: all_prefixes
+eval_targets: last_only
+eval_manifest: null
+# false drops a sample whose history window overlaps a same-timestamp group.
+# true keeps source_index as the event order inside that group.
+trust_row_order: false
+max_history: 50
+
+encoder_dim: 32
+encoder_layers: 2
+attention_heads: 4
+ffn_dim: 128
+interaction_dim: 8
+# null uses DEFAULT_HISTORY_WIDTHS in src/model/blocks.py: 12 + 4*8 + 6*8 + 5*4.
+history_widths: null
+user_dim: 16
+user_mode: lookup
+output_dim: 128
+snapshot_dir: null
+
+lambda_surd: 0.1
+batch_size: 64
+lr: 0.001
+epochs: 5
+seed: 0
+topk: [5, 10, 20]
+score_chunk: 4096
+
+# null picks the train target time at prior_cutoff_quantile (src/data/massive_steps.py resolve_cutoff).
+# The quantizer and prior use train rows with target_time < cutoff.
+# The auxiliary loss uses rows with as_of >= cutoff. as_of is the last history check-in.
+prior_cutoff: null
+prior_cutoff_quantile: 0.8
+kappa_n: 10.0
+kappa_I: 0.5
+n_clusters: 8
+id_hash_dim: 8
+summary_decay: 0.5
+kmeans_iters: 25
+hash_seed: 0
+
+# A train POI is "head" when its target count is at or above this quantile.
+head_quantile: 0.8

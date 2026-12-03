@@ -1,0 +1,104 @@
+"""Score a fixed split with exact full-vocabulary ranks.
+
+    python3 scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/synthetic/checkpoints/best.pt
+    python3 scripts/evaluate.py --data artifacts/synthetic --ckpt ... --split test
+"""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS
+from src.data.massive_steps import load_examples, load_vocab
+from src.evaluate import run_ranking
+from src.model.blocks import MULTIS, history_widths, block_signature
+from src.model.objectives import PriorDecoder
+from src.model.recommender import build_recommender
+from src.model.users import dumps_manifest, load_snapshot_dir
+
+
+def load_for_eval(data_dir, ckpt_path):
+    data_dir = Path(data_dir)
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    cfg = ckpt["config"]
+    vocab = load_vocab(data_dir / "vocab.json")
+    if ckpt["vocab_fingerprint"] != vocab.fingerprint():
+        raise ValueError("checkpoint vocab fingerprint != vocab.json")
+    if ckpt["feature_version"] != FEATURE_VERSION:
+        raise ValueError("checkpoint feature version != this code")
+    if list(ckpt.get("time_fields", [])) != list(TIME_FIELDS) or list(ckpt.get("loc_fields", [])) != list(LOC_FIELDS):
+        raise ValueError("checkpoint time/location columns do not match this code")
+    expected = block_signature(history_widths(cfg.get("history_widths")), int(cfg["user_dim"]))
+    if ckpt["block_signature"] != expected:
+        raise ValueError("checkpoint block layout does not match its config")
+    if ckpt["user_mode"] != cfg["user_mode"]:
+        raise ValueError("checkpoint user_mode does not match its config")
+    examples = load_examples(data_dir / "examples.pt", vocab.fingerprint())
+    with open(data_dir / "manifest.json", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    store = None
+    graph_seconds = None
+    if cfg["user_mode"] == "gnn":
+        started = time.perf_counter()
+        store = load_snapshot_dir(cfg["snapshot_dir"])
+        graph_seconds = time.perf_counter() - started
+        if dumps_manifest(store) != ckpt.get("snapshot_manifest"):
+            raise ValueError("checkpoint snapshot manifest does not match snapshot_dir")
+    model = build_recommender(cfg, vocab, store)
+    model.load_state_dict(ckpt["model"])
+    # Ranking does not use the redundancy head. Loading it checks the checkpoint is complete.
+    decoder = PriorDecoder(model.widths[0], len(MULTIS))
+    decoder.load_state_dict(ckpt["decoder"])
+    return cfg, vocab, examples, manifest, model, graph_seconds
+
+
+def evaluate(data_dir, ckpt_path, split):
+    cfg, _vocab, examples, manifest, model, graph_seconds = load_for_eval(data_dir, ckpt_path)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model.to(device)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    metrics, grouped, timing, user_coverage = run_ranking(
+        model,
+        examples.get(split, []),
+        manifest["poi_train_count"],
+        manifest["head_min_count"],
+        cfg,
+        device,
+    )
+    if device.type == "cuda":
+        timing["peak_memory_bytes"] = int(torch.cuda.max_memory_allocated())
+    else:
+        timing["peak_memory_bytes"] = None
+    timing["graph_prep_seconds"] = graph_seconds
+    report = {
+        "split": split,
+        "metrics": metrics,
+        "grouped": grouped,
+        "user_vector_coverage": user_coverage,
+        "coverage": manifest["coverage"].get(split),
+        "timing": timing,
+        "known_user_note": "known_user is the provider mask (a usable user vector). user_vector_coverage is that mask's mean.",
+    }
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Evaluate the SURD scorer on one split")
+    parser.add_argument("--data", required=True)
+    parser.add_argument("--ckpt", required=True)
+    parser.add_argument("--split", default="test")
+    args = parser.parse_args()
+    print(json.dumps(evaluate(args.data, args.ckpt, args.split), indent=2))
+
+
+if __name__ == "__main__":
+    main()
