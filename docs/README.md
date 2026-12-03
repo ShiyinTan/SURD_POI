@@ -31,7 +31,7 @@ Edit hyperparameters in `configs/city.yaml`. Edit block order only in `src/model
 | `lambda_surd` | 0.1 | `training_step` |
 | `batch_size` | 64 | `iter_batches`. Batches are sorted by `(target_time, event_key)` |
 | `lr` | 0.001 | Adam in `scripts/train.py` |
-| `epochs` | 5 | `scripts/train.py` |
+| `epochs` | 50 | `scripts/train.py`. Checkpoint is the best validation NDCG@10 |
 | `seed` | 0 | `set_seed`, and k-means (`seed + source index`) |
 | `topk` | 5, 10, 20 | `ranking_metrics` |
 | `score_chunk` | 4096 | `exact_blockwise_topk`, `true_ranks` |
@@ -163,7 +163,7 @@ python3 scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/syntheti
 python3 tests/test_contract.py
 ```
 
-`scripts/run_all.py` is the all-city entry. It deals the 15 Massive-STEPS cities round-robin across GPU ids `0,1,2,3` and does not check whether a card is free. If `results/<city>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/`. Shanghai, for example, is `results/shanghai/`.
+`scripts/run_all.py` is the all-city entry. It deals the 15 Massive-STEPS cities round-robin across GPU ids `0,1,2,3` and does not check whether a card is free. If `results/<city>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (50 unless `--epochs` is set), then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/run.json`. Shanghai, for example, is `results/shanghai/`.
 
 | Path | Contents |
 |---|---|
