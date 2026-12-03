@@ -186,6 +186,7 @@ class TestFeatures(unittest.TestCase):
         short["category"] = example["category"][:1]
         short["time"] = example["time"][:1]
         short["loc"] = example["loc"][:1]
+        short["hist_origin"] = example["hist_origin"][:1]
         short["event_key"] = "short"
         batch = collate_prefixes([short, example], "shanghai")
         self.assertEqual(tuple(batch.poi.shape), (2, 2))

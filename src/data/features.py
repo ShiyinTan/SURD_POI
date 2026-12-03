@@ -135,10 +135,37 @@ def prefix_arrays(events):
     return poi_ids, cat_ids, time, loc
 
 
-def make_example(history, vocab, uid_raw, y, event_key, as_of, target_time, offset_hours, split, trail_id, target_index):
+# Where a history check-in was read from. Candidate signals use this so a visit that is
+# already in the signal table is not added again from the window.
+ORIGIN_TRAIN = 0
+ORIGIN_VALIDATION = 1
+ORIGIN_CURRENT = 2
+ORIGIN_FOR_SPLIT = {"train": ORIGIN_TRAIN, "validation": ORIGIN_VALIDATION, "test": ORIGIN_CURRENT}
+
+
+def make_example(
+    history,
+    vocab,
+    uid_raw,
+    y,
+    event_key,
+    as_of,
+    target_time,
+    offset_hours,
+    split,
+    trail_id,
+    target_index,
+    origins=None,
+):
     raw_poi, raw_category, time, loc = prefix_arrays(history)
     poi = np.array([vocab.poi_input_id(v) for v in raw_poi], dtype=np.int64)
     category = np.array([vocab.category_input_id(c) for c in raw_category], dtype=np.int64)
+    if origins is None:
+        origins = np.full(len(history), ORIGIN_FOR_SPLIT.get(split, ORIGIN_CURRENT), dtype=np.int64)
+    else:
+        origins = np.asarray(origins, dtype=np.int64)
+        if len(origins) != len(history):
+            raise ValueError("hist_origin length must match the history")
     return {
         "poi": poi,
         "category": category,
@@ -156,11 +183,12 @@ def make_example(history, vocab, uid_raw, y, event_key, as_of, target_time, offs
         "trail_id": str(trail_id),
         "user_id": uid_raw,
         "target_index": int(target_index),
+        "hist_origin": origins,
     }
 
 
 class Batch:
-    def __init__(self, poi, category, time, loc, valid, uid, raw_user_key, as_of, y, city):
+    def __init__(self, poi, category, time, loc, valid, uid, raw_user_key, as_of, y, city, split=None, origin=None):
         self.poi = poi
         self.category = category
         self.time = time
@@ -171,6 +199,11 @@ class Batch:
         self.as_of = as_of
         self.y = y
         self.city = city
+        rows = int(poi.shape[0])
+        self.split = ["train"] * rows if split is None else [str(part) for part in split]
+        if origin is None:
+            origin = torch.zeros(poi.shape[0], poi.shape[1], dtype=torch.long)
+        self.origin = origin
 
     def to(self, device):
         self.poi = self.poi.to(device)
@@ -180,6 +213,7 @@ class Batch:
         self.valid = self.valid.to(device)
         self.uid = self.uid.to(device)
         self.as_of = self.as_of.to(device)
+        self.origin = self.origin.to(device)
         if self.y is not None:
             self.y = self.y.to(device)
         return self
@@ -195,10 +229,12 @@ def collate_prefixes(examples, city):
     time = torch.zeros(batch_size, width, TIME_DIM, dtype=torch.float32)
     loc = torch.zeros(batch_size, width, LOC_DIM, dtype=torch.float32)
     valid = torch.zeros(batch_size, width, dtype=torch.bool)
+    origin = torch.zeros(batch_size, width, dtype=torch.long)
     uid = torch.zeros(batch_size, dtype=torch.long)
     as_of = torch.zeros(batch_size, dtype=torch.long)
     y = torch.zeros(batch_size, dtype=torch.long)
     keys = []
+    splits = []
     for i, ex in enumerate(examples):
         n = len(ex["poi"])
         if n < 1:
@@ -208,11 +244,19 @@ def collate_prefixes(examples, city):
         time[i, :n] = torch.from_numpy(np.asarray(ex["time"], dtype=np.float32))
         loc[i, :n] = torch.from_numpy(np.asarray(ex["loc"], dtype=np.float32))
         valid[i, :n] = True
+        if "hist_origin" in ex:
+            src = np.asarray(ex["hist_origin"], dtype=np.int64).reshape(-1)
+            if src.shape[0] != n:
+                raise ValueError("hist_origin length must match the history")
+            origin[i, :n] = torch.from_numpy(src)
+        else:
+            origin[i, :n] = ORIGIN_FOR_SPLIT.get(ex.get("split", "train"), ORIGIN_CURRENT)
         uid[i] = int(ex["uid"])
         as_of[i] = int(ex["as_of"])
         y[i] = int(ex["y"])
         keys.append(ex["raw_user_key"])
-    return Batch(poi, category, time, loc, valid, uid, keys, as_of, y, city)
+        splits.append(str(ex.get("split", "train")))
+    return Batch(poi, category, time, loc, valid, uid, keys, as_of, y, city, splits, origin)
 
 
 def iter_batches(examples, batch_size, city):

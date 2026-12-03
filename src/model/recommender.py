@@ -1,7 +1,8 @@
 """Query q [B, D], full-vocabulary logits, and one-POI contributions.
 
 q = [16 gated trajectory blocks ; masked user block].
-logit_y = q · W[y] + b[y]. The 17 dots plus the bias add up to that logit.
+logit_y = q · W[y] + b[y], plus optional candidate-signal terms when a flag is on.
+explain_one is the 17 dots and the bias. It does not include those extra terms.
 """
 
 import torch
@@ -15,6 +16,8 @@ from src.model.blocks import (
     history_widths,
     l2_normalize,
 )
+from src.data.signals import signals_enabled
+from src.model.signals import CandidateSignals
 from src.model.users import LookupUserProvider, NullUserProvider, SnapshotUserProvider
 
 
@@ -49,6 +52,9 @@ class Recommender(nn.Module):
         self.W = nn.Parameter(torch.empty(n_poi_out, output_dim))
         self.b = nn.Parameter(torch.zeros(n_poi_out))
         nn.init.normal_(self.W, std=0.02)
+        # None keeps the logit equal to q · W + b. Scales exist only for flags that are on.
+        self.candidate_signals = CandidateSignals(cfg) if signals_enabled(cfg) else None
+        self._signal_index = None
 
     def encode_query(self, batch):
         hidden = self.encoder(batch)
@@ -58,9 +64,25 @@ class Recommender(nn.Module):
         user = available * gate * l2_normalize(embedding)
         return torch.cat([trajectory, user], dim=-1)
 
+    def attach_signals(self, index):
+        if self.candidate_signals is None:
+            raise RuntimeError("this config has no candidate signals")
+        self._signal_index = index
+
+    def extra_logits(self, batch):
+        if self.candidate_signals is None:
+            return None
+        if self._signal_index is None:
+            raise RuntimeError("candidate signals are on; attach a signal index before scoring")
+        return self.candidate_signals(batch, self._signal_index)
+
     def forward(self, batch):
         query = self.encode_query(batch)
-        return query @ self.W.T + self.b
+        logits = query @ self.W.T + self.b
+        extra = self.extra_logits(batch)
+        if extra is not None:
+            logits = logits + extra
+        return logits
 
     def explain_one(self, query, poi_index):
         if query.ndim != 1:

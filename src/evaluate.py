@@ -23,7 +23,7 @@ def _order_scores(scores, indices, k):
     return scores.gather(1, by_score), indices.gather(1, by_score)
 
 
-def exact_blockwise_topk(query, weight, bias, k, chunk=4096):
+def exact_blockwise_topk(query, weight, bias, k, chunk=4096, extra=None):
     rows = weight.shape[0]
     if k < 1 or k > rows:
         raise ValueError(f"k must be in 1..{rows}, got {k}")
@@ -32,6 +32,8 @@ def exact_blockwise_topk(query, weight, bias, k, chunk=4096):
     for start in range(0, rows, chunk):
         end = min(start + chunk, rows)
         scores = query @ weight[start:end].T + bias[start:end]
+        if extra is not None:
+            scores = scores + extra[:, start:end]
         local = torch.arange(end - start, device=query.device).view(1, -1).expand(query.shape[0], -1)
         take = min(k, end - start)
         picked_scores, picked_local = _order_scores(scores, local, take)
@@ -45,13 +47,17 @@ def exact_blockwise_topk(query, weight, bias, k, chunk=4096):
     return best_scores, best_index
 
 
-def true_ranks(query, weight, bias, labels, chunk=4096):
+def true_ranks(query, weight, bias, labels, chunk=4096, extra=None):
     true = (query * weight.index_select(0, labels)).sum(-1) + bias.index_select(0, labels)
+    if extra is not None:
+        true = true + extra.gather(1, labels.view(-1, 1)).squeeze(1)
     ranks = torch.ones(labels.shape[0], dtype=torch.long, device=query.device)
     span = torch.arange(weight.shape[0], device=query.device)
     for start in range(0, weight.shape[0], chunk):
         end = min(start + chunk, weight.shape[0])
         scores = query @ weight[start:end].T + bias[start:end]
+        if extra is not None:
+            scores = scores + extra[:, start:end]
         index = span[start:end].view(1, -1)
         not_self = index != labels[:, None]
         ahead = (scores > true[:, None]) & not_self
@@ -98,7 +104,7 @@ def metrics_by_mask(ranks, masks, ks):
 @torch.no_grad()
 def predict_topk(model, batch, vocab, k, chunk):
     query = model.encode_query(batch)
-    scores, index = exact_blockwise_topk(query, model.W, model.b, k, chunk)
+    scores, index = exact_blockwise_topk(query, model.W, model.b, k, chunk, extra=model.extra_logits(batch))
     return vocab.decode_output(index), scores
 
 
@@ -125,7 +131,9 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device):
         batch.to(device)
         tick = time.perf_counter()
         query = model.encode_query(batch)
-        rank = true_ranks(query, model.W, model.b, batch.y, int(cfg["score_chunk"]))
+        rank = true_ranks(
+            query, model.W, model.b, batch.y, int(cfg["score_chunk"]), extra=model.extra_logits(batch)
+        )
         latencies.append(time.perf_counter() - tick)
         ranks.append(rank.detach().cpu())
         labels = batch.y.detach().cpu().tolist()

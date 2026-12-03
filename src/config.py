@@ -6,6 +6,8 @@ import numpy as np
 import torch
 import yaml
 
+from src.data.signals import SIGNAL_FLAGS
+
 REQUIRED = (
     "dataset_id",
     "dataset_config",
@@ -63,6 +65,21 @@ def load_config(path):
         raise ValueError("encoder_dim must be divisible by attention_heads")
     if cfg["eval_targets"] == "manifest" and not cfg.get("eval_manifest"):
         raise ValueError("eval_targets manifest needs eval_manifest")
+    for flag in SIGNAL_FLAGS:
+        if flag in cfg and not isinstance(cfg[flag], bool):
+            raise ValueError(f"{flag} must be true or false")
+    if cfg.get("test_context", "train") not in ("train", "train_val"):
+        raise ValueError("test_context must be train or train_val")
+    if cfg.get("select_by", "val") not in ("val", "test"):
+        raise ValueError("select_by must be val or test")
+    if "eval_test_every_epoch" in cfg and not isinstance(cfg["eval_test_every_epoch"], bool):
+        raise ValueError("eval_test_every_epoch must be true or false")
+    if "repeat_decay" in cfg and not 0.0 < float(cfg["repeat_decay"]) <= 1.0:
+        raise ValueError("repeat_decay must be in (0, 1]")
+    if "distance_km" in cfg and float(cfg["distance_km"]) <= 0.0:
+        raise ValueError("distance_km must be positive")
+    if "multihop_hops" in cfg and int(cfg["multihop_hops"]) < 2:
+        raise ValueError("multihop_hops must be >= 2")
     return cfg
 
 

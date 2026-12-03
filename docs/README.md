@@ -2,7 +2,7 @@
 
 Spec: `SURD_POI_Efficient_Scoring_Design2.md`. One city, one training vocabulary. The model scores every train POI. A query is 128-d by default: 16 trajectory blocks (112) plus a user block (16). The logit of POI `y` is `q · W[y] + b[y]`. `explain_one` returns those 17 dots and the bias.
 
-Edit hyperparameters in `configs/city.yaml`. Edit block order only in `src/model/blocks.py`.
+Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>.yaml` with those signals off. A setting lives in `configs/<city>_<setting>.yaml` and is the only place a new flag is turned on. Edit block order only in `src/model/blocks.py`.
 
 ## Hyperparameters
 
@@ -31,7 +31,7 @@ Edit hyperparameters in `configs/city.yaml`. Edit block order only in `src/model
 | `lambda_surd` | 0.1 | `training_step` |
 | `batch_size` | 64 | `iter_batches`. Batches are sorted by `(target_time, event_key)` |
 | `lr` | 0.001 | Adam in `scripts/train.py` |
-| `epochs` | 50 | `scripts/train.py`. Checkpoint is the best validation NDCG@10 |
+| `epochs` | 50 | `scripts/train.py`. Checkpoint is the best NDCG@10 on `select_by` (validation unless a setting says test) |
 | `seed` | 0 | `set_seed`, and k-means (`seed + source index`) |
 | `topk` | 5, 10, 20 | `ranking_metrics` |
 | `score_chunk` | 4096 | `exact_blockwise_topk`, `true_ranks` |
@@ -43,6 +43,18 @@ Edit hyperparameters in `configs/city.yaml`. Edit block order only in `src/model
 | `summary_decay` | 0.5 | `summarize_sequence` (last, decayed mean, mean, log1p length) |
 | `kmeans_iters` | 25 | `kmeans`. Nearest center; smaller index wins ties |
 | `head_quantile` | 0.8 | `head_threshold` on positive train-target counts |
+| `use_popularity` | false | global log1p check-in count at `as_of`. See Candidate signals |
+| `use_user_popularity` | false | this user's log1p counts. The current window is added when it is not already in the table |
+| `use_user_category` | false | the user's category counts, copied onto POIs of that category |
+| `use_repeat` | false | recency-weighted counts inside the current window. `repeat_decay` (0.5) |
+| `use_distance` | false | `exp(-km / distance_km)` from the last valid point to each POI. `distance_km` is 5 |
+| `use_hour_popularity` | false | log1p count of POIs visited at the civil hour of `as_of` |
+| `use_category_transition` | false | log1p of POIs that followed the last category |
+| `use_transition` | false | log1p of 1-hop departures from the last POI |
+| `use_multihop` | false | log1p of a `multihop_hops`-step walk from the last POI. `multihop_hops` is 2 |
+| `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
+| `select_by` | `val` | `test` scores the test split every epoch and keeps the best test NDCG@10 |
+| `eval_test_every_epoch` | false | log test NDCG@10 every epoch. `select_by: test` does this even when the flag is false |
 
 `history_widths: null` is the table below. A list of 16 positive ints overrides the widths only. Names stay in `BLOCK_NAMES`.
 
@@ -76,6 +88,18 @@ Hour is continuous. `weekday()` makes Monday 0. Haversine uses radius 6371 km. A
 
 POI input ids: pad 0, unknown 1, known = output index + 2. Category ids have their own pad and unknown. User id 0 is unknown. Output row `i` is `vocab.pois[i]`, train venues sorted by venue id.
 
+`hist_origin` on an example is not a model input. It records whether a history check-in came from train (0), validation (1), or the current trail (2), so a candidate signal does not add a visit that is already in its table.
+
+## Candidate signals
+
+`src/data/signals.py` builds the tables. `src/model/signals.py` adds one learned scale per flag. The scale starts at 1. The logit is `q · W[y] + b[y]` plus those terms. `explain_one` is still the 17 block dots and the bias; it does not include the extra terms.
+
+A count at `as_of` includes check-ins with time `<= as_of`. The target is later, so it is not in the count. User id 0 stays empty. Prepare always writes `signals_train.npz` and `signals_train_val.npz`. Training and validation read the train table. The test split reads `signals_train_val.npz` only when `test_context` is `train_val`.
+
+`test_context: train_val` also builds each test example's history from that user's train and validation check-ins before the target, then the test trail, truncated to `max_history`. Train and validation examples stay inside their own split. Edges do not cross from train into validation. Prepare and train have to use the same config: the extended history is stored in `examples.pt`, and a later yaml cannot put it back.
+
+Turn a flag on in `configs/<city>_<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. `configs/city.yaml` and `configs/<city>.yaml` keep every new flag off.
+
 ## Protocol
 
 - History is the last `max_history` check-ins before the target. `as_of` is the last history time. `target_time` is for the cutoff and for audit.
@@ -105,8 +129,10 @@ POI input ids: pad 0, unknown 1, known = output index + 2. Category ids have the
 | Vocab, trails, prefixes, cutoff | `src/data/massive_steps.py` | `fit_city_vocab`, `build_split`, `resolve_cutoff`, `reference_examples` |
 | Quantizer, joint counts, 26-d prior | `src/data/surd.py` | `fit_four_source_quantizers`, `count_joint`, `allocate_26`, `make_26d_prior_from_marginals` |
 | Top-k, rank, Recall / NDCG / MRR, mean and median rank | `src/evaluate.py` | `exact_blockwise_topk`, `true_ranks`, `ranking_metrics`, `run_ranking` |
+| Candidate-signal tables | `src/data/signals.py` | `build_signal_index`, `SignalIndex` |
+| Candidate-signal scales | `src/model/signals.py` | `CandidateSignals` |
 | YAML load | `src/config.py` | `load_config` |
-| All 15 cities, 4 GPUs | `scripts/run_all.py` | `CITIES`, `assign_cities`, `run_city`, `launch` |
+| All 15 cities, at most 2 jobs per GPU | `scripts/run_all.py` | `CITIES`, `assign_cities`, `admit_gpu`, `run_city`, `launch` |
 
 Fixed choices in those modules: post-norm ReLU encoders, one shared position table, separate encoder weights, dropout off. `W` is `N(0, 0.02)`, `b` is 0, and `W` is separate from the POI embedding. Gate weights start at 0, so the scale is `2 * sigmoid(0) = 1`. The prior KL uses natural log. Its denominator is the number of unique eligible labels in the step, including zero-weight rows. A non-zero allocation gap is stored on the prior; the teacher row is the raw 26-vector divided by its sum.
 
@@ -120,10 +146,12 @@ Fixed choices in those modules: post-norm ReLU encoders, one shared position tab
 | `examples.pt` | Per-split prefixes, feature version, time and location field names |
 | `quantizer.npz` | Per-source mean, std, centers. `meta.reference_cutoff` is the cutoff |
 | `prior.npz` | `raw`, `normalized`, `teacher`, `weight`, `valid`, `gap`, cutoff, column names |
-| `manifest.json` | Counts, OOV, tie drops, venue mismatches, cutoff, head threshold, conflicts |
+| `signals_train.npz` | Check-in counts, coordinates, category transitions, and the POI graph from train |
+| `signals_train_val.npz` | The same tables from train plus validation. Used for test only when `test_context` is `train_val` |
+| `manifest.json` | Counts, OOV, tie drops, venue mismatches, cutoff, head threshold, conflicts, `test_context` |
 | `config.yaml` | The yaml used for that prepare |
 
-`scripts/train.py` writes `checkpoints/best.pt` (best validation NDCG@10) and `checkpoints/last.pt`. Each stores the config, seed, vocab fingerprint, block signature, feature version, time and location field names, user mode, snapshot manifest, and prior cutoff. Evaluate refuses a mismatch. In `gnn` mode it also refuses a snapshot directory whose manifest differs from the checkpoint.
+`scripts/train.py` writes `checkpoints/best.pt` and `checkpoints/last.pt`. `best.pt` is the best NDCG@10 on the split named by `select_by` (validation by default). A later epoch wins a tie. The saved dict also stores `best_epoch`, `select_by`, and the validation and test metrics of that epoch. The test metric is present when `select_by` is `test` or `eval_test_every_epoch` is true. Each checkpoint stores the config, seed, vocab fingerprint, block signature, feature version, time and location field names, user mode, snapshot manifest, prior cutoff, and `signal_version` (`v1` when a candidate signal is on). Evaluate refuses a mismatch. In `gnn` mode it also refuses a snapshot directory whose manifest differs from the checkpoint.
 
 ## Tests
 
@@ -156,14 +184,20 @@ Fixed choices in those modules: post-norm ReLU encoders, one shared position tab
 From the repo root, with `numpy`, `pyyaml`, and `torch` (`requirements.txt`). Real Massive-STEPS also needs `datasets`. Use `python3` when `python` is not on `PATH`.
 
 ```bash
-python3 scripts/run_all.py
+python3 scripts/run_all.py --cities palembang --gpus 0
+python3 scripts/run_all.py --cities palembang --setting popularity --gpus 0
+python3 scripts/prepare.py --config configs/palembang_popularity.yaml --out artifacts/palembang_popularity
+python3 scripts/train.py --config configs/palembang_popularity.yaml --data artifacts/palembang_popularity
+python3 scripts/evaluate.py --data artifacts/palembang_popularity --ckpt artifacts/palembang_popularity/checkpoints/best.pt --split test
 python3 scripts/prepare.py --config configs/city.yaml --synthetic --out artifacts/synthetic
 python3 scripts/train.py --config configs/city.yaml --data artifacts/synthetic --epochs 1
 python3 scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/synthetic/checkpoints/best.pt --split test
 python3 tests/test_contract.py
 ```
 
-`scripts/run_all.py` is the all-city entry. It deals the 15 Massive-STEPS cities round-robin across GPU ids `0,1,2,3` and does not check whether a card is free. If `results/<city>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (50 unless `--epochs` is set), then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/run.json`. Shanghai, for example, is `results/shanghai/`.
+One small city, signals off, is the first command. Palembang is the smallest of beijing, shanghai, tokyo, palembang, and melbourne. `--setting popularity` reads `configs/palembang_popularity.yaml` and writes `results/popularity/palembang/` when `--out` is left at `results/`. Other settings for those five cities: `signals`, `graph`, `testcontext`, `select_test`. A direct `scripts/train.py` run prints `best_epoch`, `select_by`, `best_val_ndcg@10`, and `best_test_ndcg@10`. The test score is filled when test was evaluated.
+
+`scripts/run_all.py` deals cities round-robin across the GPU ids you pass. A physical GPU runs at most 2 SURD jobs. The launcher takes a seat for each worker and also counts SURD processes already pinned to that card (`scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare.py`, and `scripts/run_all.py --worker`). It waits instead of starting a third job. Seats live under `/tmp/surd_poi_gpu_slots/`. If `results/<city>/prepared/` has no vocab, examples, quantizer, prior, and manifest, that city is downloaded (`datasets.load_dataset`) and prepared. Each city trains for `epochs` from its yaml (50 unless `--epochs` is set), then scores validation and test from `prepared/checkpoints/best.pt`. Metrics, wall time, CPU time, process RSS, and GPU memory land in `results/<city>/run.json`. With no setting, Shanghai is `results/shanghai/`. A setting writes `results/<setting>/<city>/` instead. The table below is the no-setting layout.
 
 | Path | Contents |
 |---|---|

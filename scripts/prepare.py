@@ -30,6 +30,7 @@ from src.data.massive_steps import (
     trail_key_conflicts,
     train_poi_counts,
 )
+from src.data.signals import build_signal_index, save_signal_index, signal_index_path
 from src.data.surd import count_joint, fit_four_source_quantizers, make_26d_prior_from_marginals, save_prior, save_quantizer
 from src.data.synthetic import make_synthetic_splits
 from src.evaluate import coverage_counts
@@ -58,6 +59,11 @@ def prepare(cfg, splits, out_dir):
     prior = make_26d_prior_from_marginals(
         joint, vocab.n_poi, float(cfg["kappa_n"]), float(cfg["kappa_I"]), cutoff
     )
+    train_index = build_signal_index([splits["train"]], vocab, cfg["utc_offset_hours"], kind="train")
+    save_signal_index(signal_index_path(out_dir, "train"), train_index)
+    val_rows = splits.get("validation") or []
+    val_index = build_signal_index([splits["train"], val_rows], vocab, cfg["utc_offset_hours"], kind="train_val")
+    save_signal_index(signal_index_path(out_dir, "train_val"), val_index)
     counts = train_poi_counts(examples["train"], vocab.n_poi)
     threshold = head_threshold(counts, cfg["head_quantile"])
     conflicts = trail_key_conflicts(splits)
@@ -86,6 +92,7 @@ def prepare(cfg, splits, out_dir):
         "prior_max_abs_gap": prior["max_abs_gap"],
         "n_prior_rows": int(prior["valid"].sum()),
         "vocab_fingerprint": vocab.fingerprint(),
+        "test_context": cfg.get("test_context", "train"),
     }
     save_vocab(out_dir / "vocab.json", vocab)
     save_examples(out_dir / "examples.pt", examples, vocab.fingerprint())

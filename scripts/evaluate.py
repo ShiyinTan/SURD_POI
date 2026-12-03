@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS
+from src.data.signals import SIGNAL_VERSION, load_signal_index, signal_index_path, signals_enabled
 from src.data.massive_steps import load_examples, load_vocab
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS, history_widths, block_signature
@@ -41,6 +42,8 @@ def load_for_eval(data_dir, ckpt_path):
         raise ValueError("checkpoint block layout does not match its config")
     if ckpt["user_mode"] != cfg["user_mode"]:
         raise ValueError("checkpoint user_mode does not match its config")
+    if signals_enabled(cfg) and ckpt.get("signal_version") != SIGNAL_VERSION:
+        raise ValueError("checkpoint signal version does not match this code; retrain")
     examples = load_examples(data_dir / "examples.pt", vocab.fingerprint())
     with open(data_dir / "manifest.json", encoding="utf-8") as handle:
         manifest = json.load(handle)
@@ -60,10 +63,24 @@ def load_for_eval(data_dir, ckpt_path):
     return cfg, vocab, examples, manifest, model, graph_seconds
 
 
+def _attach_for_split(model, data_dir, cfg, split):
+    if not signals_enabled(cfg):
+        return None
+    kind = "train"
+    if split == "test" and cfg.get("test_context", "train") == "train_val":
+        kind = "train_val"
+    path = signal_index_path(data_dir, kind)
+    if not path.is_file():
+        raise FileNotFoundError(f"missing {path.name}; run prepare.py again for this city")
+    model.attach_signals(load_signal_index(path, kind=kind))
+    return path.name
+
+
 def evaluate(data_dir, ckpt_path, split):
     cfg, _vocab, examples, manifest, model, graph_seconds = load_for_eval(data_dir, ckpt_path)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
+    signal_index = _attach_for_split(model, data_dir, cfg, split)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     metrics, grouped, timing, user_coverage = run_ranking(
@@ -87,6 +104,9 @@ def evaluate(data_dir, ckpt_path, split):
         "coverage": manifest["coverage"].get(split),
         "timing": timing,
         "known_user_note": "known_user is the provider mask (a usable user vector). user_vector_coverage is that mask's mean.",
+        "signal_index": signal_index,
+        "test_context": cfg.get("test_context", "train"),
+        "select_by": cfg.get("select_by", "val"),
     }
     return report
 
