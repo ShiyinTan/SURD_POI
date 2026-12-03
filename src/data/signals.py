@@ -31,6 +31,8 @@ SIGNAL_FLAGS = (
     "use_multihop",
     "use_user_transition",
     "use_user_recency",
+    "use_collab",
+    "use_pair",
 )
 
 
@@ -122,6 +124,7 @@ class SignalIndex:
         self.poi_coord_ok = np.isfinite(self.poi_lat) & np.isfinite(self.poi_lon)
         self._cache = {}
         self._adj = {}
+        self._collab_cache = {}
 
     def _memo(self, key, build):
         hit = self._cache.get(key)
@@ -261,6 +264,74 @@ class SignalIndex:
             return feat
 
         return self._memo(("uctr", int(uid), int(as_of), int(category)), build)
+
+    def collab_counts(self, uid, as_of, min_overlap=1):
+        """Raw visit counts from other users who share at least `min_overlap` POIs.
+
+        This user's own visits are not included. A shared POI counts only if that
+        other user visited it at or before `as_of`. The result is cached per
+        (user, as_of, min_overlap) and must not be mutated.
+        """
+        key = (int(uid), int(as_of), int(min_overlap))
+        hit = self._collab_cache.get(key)
+        if hit is not None:
+            return hit
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(min_overlap) < 1 or int(uid) <= 0 or int(uid) >= self.n_users:
+            self._collab_cache[key] = feat
+            return feat
+        start, stop = self._user_stop(uid, as_of)
+        mine = self.user_poi[start:stop]
+        if mine.size == 0:
+            self._collab_cache[key] = feat
+            return feat
+        mine_set = np.zeros(self.n_poi, np.bool_)
+        mine_set[np.unique(mine)] = True
+        need = int(min_overlap)
+        for other in range(1, self.n_users):
+            if other == int(uid):
+                continue
+            ostart, ostop = self._user_stop(other, as_of)
+            if ostart == ostop:
+                continue
+            opois = self.user_poi[ostart:ostop]
+            shared = mine_set[opois]
+            if need <= 1:
+                if not np.any(shared):
+                    continue
+            elif np.unique(opois[shared]).size < need:
+                continue
+            feat += np.bincount(opois, minlength=self.n_poi)
+        self._collab_cache[key] = feat
+        return feat
+
+    def user_pair_counts(self, uid, as_of, src2, src1):
+        """How often this user arrived at each POI after the ordered pair (src2, src1).
+
+        src1 is the previous known POI and src2 is the one before that. The
+        predecessor of src1 is the source stored on this user's most recent
+        earlier arrival at src1. An unknown source drops the edge. Raw counts.
+        """
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            if int(src2) < 0 or int(src1) < 0:
+                return feat
+            start, stop = self._user_stop(uid, as_of)
+            if start == stop:
+                return feat
+            last_src = {}
+            want_src = int(src1)
+            want_prev = int(src2)
+            for poi, src in zip(self.user_poi[start:stop].tolist(), self.user_src[start:stop].tolist()):
+                src = int(src)
+                grand = last_src.get(src, -1) if src >= 0 else -1
+                if src == want_src and grand == want_prev:
+                    feat[int(poi)] += 1.0
+                last_src[int(poi)] = src
+            return feat
+
+        return self._memo(("pair", int(uid), int(as_of), int(src2), int(src1)), build)
 
     def transition_counts(self, as_of, source):
         def build():

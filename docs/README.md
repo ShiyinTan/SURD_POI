@@ -55,6 +55,9 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `use_multihop` | false | log1p of a `multihop_hops`-step walk from the last POI. `multihop_hops` is 2 |
 | `use_user_transition` | false | log1p of this user's own departures from the last POI |
 | `use_user_recency` | false | log1p of `repeat_decay` ** steps since this user's last visit to each POI |
+| `use_collab` | false | log1p of other users' visits, only users who share at least `collab_min_overlap` POIs. Own visits are excluded |
+| `use_pair` | false | log1p of this user's arrivals after the last two known POIs |
+| `collab_min_overlap` | 1 | shared-POI minimum for `use_collab`. Integer >= 1. Ignored when the flag is off |
 | `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
 | `select_by` | `val` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric` |
 | `select_metric` | `ndcg@10` | `ndcg@5`, `recall@1`, or `recall@5`. Recall@K is Acc@K |
@@ -104,7 +107,7 @@ A count at `as_of` includes check-ins with time `<= as_of`. The target is later,
 
 `test_context: train_val` also builds each test example's history from that user's train and validation check-ins before the target, then the test trail, truncated to `max_history`. Train and validation examples stay inside their own split. Edges do not cross from train into validation. Prepare and train have to use the same config: the extended history is stored in `examples.pt`, and a later yaml cannot put it back.
 
-Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits` (user frequency, full-history recency, the user's own transitions, distance, and the global one-hop), `all`, `probe`, and `user_category_transition` (that flag alone). `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off. Signal tables are version `v2` (each user visit stores the POI it left). Rebuild `signals_*.npz` after this change. The order of Tokyo runs is `climb-plan.md`.
+Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits`, `all`, `all-early`, `probe`, `user_category_transition`, `collab` (that flag alone), `pair` (that flag alone), and `fpmc` (user frequency plus the global one-hop). `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off. `use_collab` and `use_pair` read the existing v2 user tables, so they do not need a new `signals_*.npz`. The order of Tokyo runs is `climb-plan.md`.
 
 ## Protocol
 

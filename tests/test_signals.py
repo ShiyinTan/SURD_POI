@@ -99,9 +99,45 @@ class TestDefaults(unittest.TestCase):
         self.assertIs(probe["use_popularity"], False)
         self.assertIs(probe["use_multihop"], False)
 
+    def test_next_tokyo_settings_enable_one_lever(self):
+        collab = load_config(ROOT / "configs" / "tokyo" / "collab.yaml")
+        self.assertEqual(collab["city"], "tokyo")
+        self.assertIs(collab["use_collab"], True)
+        self.assertEqual(collab["collab_min_overlap"], 1)
+        self.assertEqual(collab["select_by"], "val")
+        for flag in SIGNAL_FLAGS:
+            if flag != "use_collab":
+                self.assertIs(collab[flag], False)
+        pair = load_config(ROOT / "configs" / "tokyo" / "pair.yaml")
+        self.assertIs(pair["use_pair"], True)
+        self.assertIs(pair["use_collab"], False)
+        for flag in SIGNAL_FLAGS:
+            if flag != "use_pair":
+                self.assertIs(pair[flag], False)
+        fpmc = load_config(ROOT / "configs" / "tokyo" / "fpmc.yaml")
+        self.assertIs(fpmc["use_user_popularity"], True)
+        self.assertIs(fpmc["use_transition"], True)
+        self.assertIs(fpmc["use_collab"], False)
+        self.assertIs(fpmc["use_pair"], False)
+        self.assertIs(fpmc["use_user_transition"], False)
+        early = load_config(ROOT / "configs" / "tokyo" / "all-early.yaml")
+        self.assertIs(early["use_transition"], True)
+        self.assertIs(early["use_multihop"], True)
+        self.assertIs(early["use_user_transition"], False)
+        self.assertIs(early["use_user_recency"], False)
+        self.assertIs(early["use_collab"], False)
+        self.assertIs(early["use_pair"], False)
+
     def test_bad_switch_is_rejected(self):
         raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
         raw["test_context"] = "future"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+        raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
+        raw["collab_min_overlap"] = 0
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.yaml"
             path.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -155,6 +191,24 @@ class TestCausalCounts(unittest.TestCase):
         shop = vocab.categories.index("shop")
         self.assertEqual(float(index.user_category_transition_counts(uid1, t1, shop)[poi12]), 0.0)
         self.assertEqual(float(index.user_category_transition_counts(uid1, t2, shop)[poi12]), 1.0)
+        t_user2 = to_unix(rows[2]["time"], config["utc_offset_hours"])
+        self.assertEqual(float(index.collab_counts(uid1, t0, 1).sum()), 0.0)
+        self.assertEqual(float(index.collab_counts(0, t2, 1).sum()), 0.0)
+        user1_mid = index.collab_counts(uid1, t_user2, 1)
+        user2_mid = index.collab_counts(uid2, t_user2, 1)
+        self.assertEqual(float(user1_mid[poi10]), 0.0)
+        self.assertEqual(float(user1_mid[poi11]), 1.0)
+        self.assertEqual(float(user1_mid[poi12]), 0.0)
+        self.assertEqual(float(user2_mid[poi10]), 1.0)
+        self.assertEqual(float(user2_mid[poi11]), 1.0)
+        self.assertEqual(float(user2_mid[poi12]), 0.0)
+        self.assertEqual(float(index.collab_counts(uid2, t2, 1)[poi12]), 1.0)
+        self.assertEqual(float(index.collab_counts(uid2, t2, 2).sum()), 0.0)
+        self.assertEqual(float(index.user_pair_counts(uid1, t1, poi10, poi11)[poi12]), 0.0)
+        self.assertEqual(float(index.user_pair_counts(uid1, t2, poi10, poi11)[poi12]), 1.0)
+        self.assertEqual(float(index.user_pair_counts(uid1, t2, poi11, poi10)[poi12]), 0.0)
+        self.assertEqual(float(index.user_pair_counts(uid2, t2, poi10, poi11)[poi12]), 0.0)
+        self.assertEqual(float(index.user_pair_counts(uid1, t2, -1, poi10).sum()), 0.0)
         self.assertAlmostEqual(float(index.user_recency(uid1, t0, 0.5)[poi10]), 1.0, places=5)
         self.assertAlmostEqual(float(index.user_recency(uid1, t2, 0.5)[poi12]), 1.0, places=5)
         self.assertAlmostEqual(float(index.user_recency(uid1, t2, 0.5)[poi10]), 0.25, places=5)
@@ -241,6 +295,47 @@ class TestModelSignals(unittest.TestCase):
         self.assertIsNotNone(grad)
         self.assertTrue(torch.isfinite(grad))
         self.assertGreater(float(grad.detach().abs()), 0.0)
+
+    def test_collab_and_pair_match_the_index(self):
+        config = cfg()
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 2, source=1),
+            row(1, 12, 4, source=2),
+            row(1, 10, 6, source=3),
+            row(1, 11, 8, source=4),
+            row(1, 13, 10, source=5),
+            row(2, 11, 3, source=6),
+        ]
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        examples, _stats = build_all_examples({"train": rows}, vocab, config)
+        chosen = None
+        for example in examples["train"]:
+            history = list(example["raw_poi"])
+            if history[-2:] == [10, 11] and (chosen is None or len(history) > len(chosen["raw_poi"])):
+                chosen = example
+        self.assertIsNotNone(chosen)
+        turned = dict(config)
+        turned["use_collab"] = True
+        turned["use_pair"] = True
+        model = build_recommender(turned, vocab)
+        model.attach_signals(index)
+        batch = collate_prefixes([chosen], config["city"])
+        parts = model.candidate_signals.parts(batch, index)
+        uid = int(batch.uid[0])
+        stamp = int(batch.as_of[0])
+        poi10 = vocab.output_id(10)
+        poi11 = vocab.output_id(11)
+        poi12 = vocab.output_id(12)
+        pair = index.user_pair_counts(uid, stamp, poi10, poi11)
+        collab = index.collab_counts(uid, stamp, 1)
+        self.assertEqual(float(pair[poi12]), 1.0)
+        self.assertEqual(float(collab[poi10]), 0.0)
+        self.assertEqual(float(collab[poi11]), 1.0)
+        self.assertEqual(float(index.collab_counts(uid, stamp, 2).sum()), 0.0)
+        self.assertTrue(torch.allclose(parts["use_pair"][0], torch.from_numpy(np.log1p(pair)), atol=1e-5))
+        self.assertTrue(torch.allclose(parts["use_collab"][0], torch.from_numpy(np.log1p(collab)), atol=1e-5))
 
 
 class TestContextAndSelection(unittest.TestCase):

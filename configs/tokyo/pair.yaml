@@ -1,0 +1,3 @@
+# tokyo, setting pair. This user's order-2 transitions from the last two known POIs.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_pair: true

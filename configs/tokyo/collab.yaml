@@ -1,0 +1,3 @@
+# tokyo, setting collab. POIs visited by other users who share this user's POIs.
+# This user's own counts stay out. Overrides configs/tokyo/base.yaml.
+use_collab: true

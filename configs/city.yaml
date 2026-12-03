@@ -72,8 +72,12 @@ use_transition: false
 use_multihop: false
 use_user_transition: false
 use_user_recency: false
+use_collab: false
+use_pair: false
 # Used only when the matching flag above is true.
 repeat_decay: 0.5
+# Other users must share at least this many POIs. Used only when use_collab is true.
+collab_min_overlap: 1
 distance_km: 5.0
 multihop_hops: 2
 # Test examples only. train = the test trail. train_val = that trail plus the user's
