@@ -62,12 +62,18 @@ def true_ranks(query, weight, bias, labels, chunk=4096):
 
 def ranking_metrics(ranks, ks):
     ranks = ranks.float()
-    out = {"n": int(ranks.numel()), "mrr": (1.0 / ranks).mean().item() if ranks.numel() else 0.0}
+    empty = ranks.numel() == 0
+    out = {
+        "n": int(ranks.numel()),
+        "mrr": 0.0 if empty else (1.0 / ranks).mean().item(),
+        "mean_rank": 0.0 if empty else ranks.mean().item(),
+        "median_rank": 0.0 if empty else float(np.median(ranks.detach().cpu().numpy())),
+    }
     for k in ks:
         hit = ranks <= k
-        out[f"recall@{k}"] = hit.float().mean().item() if ranks.numel() else 0.0
+        out[f"recall@{k}"] = 0.0 if empty else hit.float().mean().item()
         gain = torch.where(hit, 1.0 / torch.log2(ranks + 1.0), torch.zeros_like(ranks))
-        out[f"ndcg@{k}"] = gain.mean().item() if ranks.numel() else 0.0
+        out[f"ndcg@{k}"] = 0.0 if empty else gain.mean().item()
     return out
 
 
