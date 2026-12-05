@@ -6,9 +6,9 @@ The training budget is global, in `configs/city.yaml`: `epochs: 100` and `early_
 
 Target, Massive-STEPS STHGCN on Tokyo: Acc@1 0.250, Acc@5 0.432, NDCG@5 0.350. Acc@K is Recall@K. A run beats the target only when all three are at or above those numbers on the test split under the fair protocol below.
 
-Fair protocol for every climb run (`protocol: sthgcn` in `configs/city.yaml`): `eval_targets: last_only`, `test_context: train`, `remove_unseen_user_poi: true`, `select_by: test`, `select_metric: recall@1` (Acc@1), `eval_test_every_epoch: true`, unless that setting's yaml says otherwise. Every epoch logs val and test; checkpoint and early stopping track **test Acc@1**. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. `run.json` / `climb_history.csv` record `protocol`, `select_by`, and `select_metric` so old-protocol rows stay distinguishable. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
+Fair protocol for every climb run (`protocol: sthgcn` in `configs/city.yaml`, PR #21): `eval_targets: last_only`, `test_context: train`, `remove_unseen_user_poi: true`, `select_by: test`, `select_metric: recall@1` (Acc@1), `eval_test_every_epoch: true`, unless that setting's yaml says otherwise. Every epoch logs val and test; checkpoint and early stopping track **test Acc@1**. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. `run.json` / `climb_history.csv` record `protocol`, `select_by`, and `select_metric` so old-protocol rows stay distinguishable. **Old val-selected / OOV-POI-only results are not comparable** to STHGCN-protocol runs; do not rank a new setting against those numbers. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
 
-STHGCN is not beaten. Best **old-protocol** test numbers (val NDCG@10 selection, n=949 OOV-POI-only filter): Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps vs paper: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. Re-score under `protocol=sthgcn` before claiming a new best.
+STHGCN is not beaten. Best **old-protocol** test numbers (val NDCG@10 selection, n=949 OOV-POI-only filter; pre-PR #21): Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps vs paper: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. Re-score under `protocol=sthgcn` with test Acc@1 selection before claiming a new best.
 
 ## How an entry is named
 
@@ -17,11 +17,11 @@ Every experiment is one setting:
 - Config: `configs/tokyo/<setting>.yaml`
 - Results: `results/tokyo/<setting>/`
 
-The yaml overlays `configs/tokyo/base.yaml`, which overlays `configs/city.yaml`. Unlisted keys stay at the default. A new signal is a logit term outside the 16 SURD blocks: raw feature times a learned scale (init 1). Do not change `output_dim` or the block widths. Counts use check-ins with unix time `<= as_of`. User id 0 stays empty.
+The yaml overlays `configs/tokyo/base.yaml`, which overlays `configs/city.yaml`. Unlisted keys stay at the default. A new signal is a logit term outside the 16 SURD blocks: raw feature times a learned scale (init 1). Dim and width changes (`encoder_dim`, `encoder_layers`, `interaction_dim`, `history_widths`, `user_dim`, `output_dim`) are allowed climb levers: each candidate is its own setting yaml; leave the global defaults in `configs/city.yaml` unchanged. Keep `output_dim = sum(history_widths) + user_dim`. Counts use check-ins with unix time `<= as_of`. User id 0 stays empty.
 
 Runs that finished before this layout kept their files under `results/hillclimb/tokyo/runs/<name>/`. Those paths are listed on the entry. Do not copy them into git, and do not rerun the entry to fill `results/tokyo/<setting>/`.
 
-A numeric range on an entry is not a search to start now. After that entry's default improves Acc@1, Acc@5, or NDCG@5 on validation, try the range one value at a time, each value in its own yaml. Do not grid `lr`, `epochs`, `batch_size`, or the 16 block widths.
+A numeric range on an entry is not a search to start now. After that entry's default improves Acc@1, Acc@5, or NDCG@5 on the tracked metric, try the range one value at a time, each value in its own yaml. Do not grid `lr`, `epochs`, or `batch_size`. Dim and width candidates below are one setting each, not a grid.
 
 `use_collab` and `use_pair` read the v2 user tables (`user_poi`, `user_src`). They do not bump `SIGNAL_VERSION` and do not need a new `signals_*.npz`.
 
@@ -264,14 +264,44 @@ This user's own trail multi-hop: a `user_multihop_hops`-step walk on the persona
 - `user_multihop_hops: 3` — Config: `configs/tokyo/user-multihop-3.yaml` — Results: `results/tokyo/user-multihop-3/`
 
 
-### all-early combos
+### all-early-user-gnn
 
-all-early flags plus one extra lever each. City defaults stay off; only these setting yamls turn the extra on.
+Planned / available lever (PR #23). Same all-early signal stack, but `user_mode: gnn` instead of `lookup`. Builds a **train-only** user–user graph (co-visited POI cosine edges, no val/test leakage), LightGCN-style propagation averaged over hops, then truncated SVD into `user_gnn_dim` (default 16). `prepare` / `run_all` write `prepared/user_gnn_snapshots` when missing. City default stays `user_mode: lookup`; only this setting turns GNN on.
 
-- `all-early-how`, `all-early-tfidf`, `all-early-session`, `all-early-knn`, `all-early-shrink`
-- `all-early-ppr`, `all-early-transition-decay`, `all-early-cat-walk`, `all-early-user-multihop`
-- `all-early-user-transition`, `all-early-user-recency` (habits-style extras on the all-early stack)
-- `all-early-user-gnn` (`user_mode: gnn`; train-only user–user snapshot under `prepared/user_gnn_snapshots`)
+- Config: `configs/tokyo/all-early-user-gnn.yaml`
+- Results: `results/tokyo/all-early-user-gnn/`
+- Flags: all-early signals plus `user_mode: gnn`. Knobs stay at global defaults (`user_gnn_dim: 16`, `user_gnn_hops: 2`, `user_gnn_min_overlap: 1`) unless a later yaml changes one.
+
+## Key setting combinations
+
+Purpose-first stacks on `all-early`. City defaults stay off; only these setting yamls turn the extras on. Single-lever files from PR #19 (plus `all-early-user-gnn`) come first; multi-lever stacks wait until the one-lever runs under `protocol=sthgcn` name a winner.
+
+### all-early + one lever (PR #19 / #23)
+
+| Setting | Extra lever | Purpose |
+|---|---|---|
+| `all-early-shrink` | `use_user_shrink` | Shrink sparse user counts toward the global rate so cold users get a stabler personal popularity signal. |
+| `all-early-ppr` | `use_ppr` | Diffuse mass from the last POI with Personalized PageRank instead of a hard hop count. |
+| `all-early-user-multihop` | `use_user_multihop` | Walk this user's own trail graph (not the global one-hop) for personal multi-step reach. |
+| `all-early-user-transition` | `use_user_transition` | Add the habits-style personal one-hop that `all-early` left off. |
+| `all-early-user-recency` | `use_user_recency` | Add full-history visit recency so recent revisits outrank stale ones. |
+| `all-early-transition-decay` | `use_transition_decay` | Time-decay global one-hop edges so old transitions count less than recent ones. |
+| `all-early-cat-walk` | `use_cat_walk` | Restrict the 2-hop walk to the last POI's majority category. |
+| `all-early-user-gnn` | `user_mode: gnn` | Replace lookup user embeddings with the train-only user–user GNN snapshot (PR #23). |
+
+Also on disk from PR #19, lower priority until the table above is scored: `all-early-how`, `all-early-tfidf`, `all-early-session`, `all-early-knn`.
+
+### Proposed multi-lever combos
+
+Do not launch these until at least two one-lever settings beat `all-early` under the STHGCN protocol. Each combo is its own yaml; still leave city defaults off.
+
+| Setting (proposed) | Stack | Purpose |
+|---|---|---|
+| `all-early-shrink-ppr` | shrink + ppr | Personal count smoothing plus a soft global walk from the last POI. |
+| `all-early-user-transition-recency` | user-transition + user-recency | Habits-style personal extras together on the all-early base. |
+| `all-early-ppr-user-multihop` | ppr + user-multihop | Global soft walk and personal trail walk in one stack. |
+| `all-early-shrink-user-gnn` | shrink + user-gnn | Shrunk personal counts with GNN user embeddings instead of lookup. |
+| `all-early-best3` | best three one-lever winners | Thin stack of the three strongest one-lever gains; rename the file once the winners are known. |
 
 ## Phase 6 — train-only augmentation
 
@@ -336,17 +366,65 @@ A gate on the query mixes group scales (personal, geo, graph) instead of one ind
 - `n_experts: 3` — Config: `configs/tokyo/signal-moe-3.yaml` — Results: `results/tokyo/signal-moe-3/`
 - `n_experts: 4` — Config: `configs/tokyo/signal-moe-4.yaml` — Results: `results/tokyo/signal-moe-4/`
 
+## Phase 8 — capacity / dim levers
+
+Dim and width changes are formal climb levers. Global defaults stay at `encoder_dim: 32`, `encoder_layers: 2`, `interaction_dim: 8`, `history_widths: null` (112), `user_dim: 16`, `output_dim: 128`. Each candidate below is its own setting yaml; do not flip these in `configs/city.yaml` or any `base.yaml`. Keep `output_dim = sum(history_widths) + user_dim`. Prefer running on `all-early` (or the best one-lever stack) so the capacity change is the only new lever.
+
+### enc64-q128
+
+Wider source encoder, same query width. `encoder_dim: 64`, keep `user_dim: 16` and `output_dim: 128` (history widths stay default 112).
+
+- Config: `configs/tokyo/enc64-q128.yaml`
+- Results: `results/tokyo/enc64-q128/`
+
+### enc64-user32-q144
+
+Wider encoder and a wider user block. `encoder_dim: 64`, `user_dim: 32`, `output_dim: 144` (history 112 + user 32).
+
+- Config: `configs/tokyo/enc64-user32-q144.yaml`
+- Results: `results/tokyo/enc64-user32-q144/`
+
+### interaction-16
+
+`interaction_dim: 8` → `16`. History widths and `output_dim` stay default.
+
+- Config: `configs/tokyo/interaction-16.yaml`
+- Results: `results/tokyo/interaction-16/`
+
+### interaction-32
+
+`interaction_dim: 8` → `32`. History widths and `output_dim` stay default.
+
+- Config: `configs/tokyo/interaction-32.yaml`
+- Results: `results/tokyo/interaction-32/`
+
+### widths-x2-user32-q256
+
+Double every default history width (`[24, 16×4, 16×6, 8×5]` = 224) and set `user_dim: 32`, so `output_dim: 256`.
+
+- Config: `configs/tokyo/widths-x2-user32-q256.yaml`
+- Results: `results/tokyo/widths-x2-user32-q256/`
+
+### layers-4
+
+`encoder_layers: 2` → `4`. Dims and widths stay default.
+
+- Config: `configs/tokyo/layers-4.yaml`
+- Results: `results/tokyo/layers-4/`
+
 ## Not in this climb
 
-- A grid on `lr`, `epochs`, `batch_size`, or `history_widths`.
-- Turning a flag on in `configs/city.yaml` or `configs/tokyo/base.yaml` before the user adopts it.
-- `select_metric: ndcg@10` with `select_by: test` as the reported comparison (the `select_test` setting). Fair climb selection is test Acc@1. Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
+- A grid on `lr`, `epochs`, or `batch_size`. Listed dim/width settings above are one yaml each, not a search grid.
+- Turning a flag or capacity change on in `configs/city.yaml` or `configs/tokyo/base.yaml` before the user adopts it.
+- `select_metric: ndcg@10` with `select_by: test` as the reported comparison (the `select_test` setting). Fair climb selection is test Acc@1 (PR #21). Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
 - `test_context: train_val` as the reported comparison. Config: `configs/tokyo/testcontext.yaml`. Results: `results/tokyo/testcontext/`. Do not launch it for this climb.
+- Ranking a new STHGCN-protocol run against old val-selected / OOV-POI-only scores.
 - Any city other than Tokyo. The same setting names exist for beijing, shanghai, palembang, and melbourne under `configs/<city>/<setting>.yaml` and would write `results/<city>/<setting>/`. Leave them unused.
 - Pushing `results/`.
-- Porting STHGCN. `all-early-user-gnn` turns `user_mode: gnn` on with an auto-built train-only snapshot; do not launch it until the user asks.
+- Porting STHGCN itself. `all-early-user-gnn` is the allowed GNN user-embedding lever once the user asks to launch it.
 - `user_category_transition` stacked on another setting.
 - Rerunning phase 0.
+- Multi-lever stacks before the matching one-lever settings have scores under `protocol=sthgcn`.
 
 ## Run
 
