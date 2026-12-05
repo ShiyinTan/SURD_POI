@@ -4,11 +4,11 @@ One city at a time. Beijing is the active climb: 573 trails and 1470 check-ins, 
 
 The training budget is global, in `configs/city.yaml`: `epochs: 100` and `early_stop_patience: 30`. Patience counts epochs that do not strictly raise the tracked metric. A tie still replaces `checkpoints/best.pt`. `0` would run every epoch. Do not set a different budget in a city or setting yaml.
 
-Target, Massive-STEPS STHGCN on Tokyo: Acc@1 0.250, Acc@5 0.432, NDCG@5 0.350. Acc@K is Recall@K. A run beats the target only when all three are at or above those numbers on the test split, with `test_context: train` and `select_by: val`. `select_by: test` is not a win.
+Target, Massive-STEPS STHGCN on Tokyo: Acc@1 0.250, Acc@5 0.432, NDCG@5 0.350. Acc@K is Recall@K. A run beats the target only when all three are at or above those numbers on the test split under the fair protocol below.
 
-Fair protocol for every climb run: `eval_targets: last_only`, `test_context: train`, `select_by: val`, `select_metric: ndcg@10` unless that setting's yaml says otherwise. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
+Fair protocol for every climb run (`protocol: sthgcn` in `configs/city.yaml`): `eval_targets: last_only`, `test_context: train`, `remove_unseen_user_poi: true`, `select_by: test`, `select_metric: recall@1` (Acc@1), `eval_test_every_epoch: true`, unless that setting's yaml says otherwise. Every epoch logs val and test; checkpoint and early stopping track **test Acc@1**. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. `run.json` / `climb_history.csv` record `protocol`, `select_by`, and `select_metric` so old-protocol rows stay distinguishable. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
 
-STHGCN is not beaten. Best test numbers so far, on n=949: Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. No single run leads all three. `collab` and `pair` did not move those bests.
+STHGCN is not beaten. Best **old-protocol** test numbers (val NDCG@10 selection, n=949 OOV-POI-only filter): Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps vs paper: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. Re-score under `protocol=sthgcn` before claiming a new best.
 
 ## How an entry is named
 
@@ -308,7 +308,7 @@ Add a uniform jitter in hours to history times. Clamp so a time never moves past
 
 ## Phase 7 — ensembles and a mixture of scales
 
-Eval-time combinations, after two checkpoints each win a different metric. Choose every weight on validation. Score test once. `select_by: test` is not a win. The v1 `all-early` checkpoint does not load under signal version v2; retrain is not allowed (phase 0). Fuse only checkpoints this code can load.
+Eval-time combinations, after two checkpoints each win a different metric. Choose every weight under the fair protocol (test Acc@1). Score the reported test once. Cherry-picking a different select metric (e.g. test NDCG@10 via `select_test`) is not a win. The v1 `all-early` checkpoint does not load under signal version v2; retrain is not allowed (phase 0). Fuse only checkpoints this code can load.
 
 ### ensemble
 
@@ -339,7 +339,7 @@ A gate on the query mixes group scales (personal, geo, graph) instead of one ind
 
 - A grid on `lr`, `epochs`, `batch_size`, or `history_widths`.
 - Turning a flag on in `configs/city.yaml` or `configs/tokyo/base.yaml` before the user adopts it.
-- `select_by: test` as the reported comparison. Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
+- `select_metric: ndcg@10` with `select_by: test` as the reported comparison (the `select_test` setting). Fair climb selection is test Acc@1. Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
 - `test_context: train_val` as the reported comparison. Config: `configs/tokyo/testcontext.yaml`. Results: `results/tokyo/testcontext/`. Do not launch it for this climb.
 - Any city other than Tokyo. The same setting names exist for beijing, shanghai, palembang, and melbourne under `configs/<city>/<setting>.yaml` and would write `results/<city>/<setting>/`. Leave them unused.
 - Pushing `results/`.

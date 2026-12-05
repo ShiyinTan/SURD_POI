@@ -6,7 +6,9 @@ Output rows are train venues sorted by venue id. The same (user, trail) in two s
 and not merged. Exact duplicate rows are dropped. Adjacent visits to the same POI at different
 times stay. With trust_row_order false, a sample whose window overlaps a same-timestamp group is
 dropped and counted. A manifest venue that disagrees with the event is dropped and counted; it is
-not an OOV target and it is not in the coverage denominator.
+not an OOV target and it is not in the coverage denominator. With remove_unseen_user_poi true
+(default), validation and test samples whose user is absent from train are dropped and counted
+(n_unseen_user_targets), matching Massive-STEPS STHGCN preprocessing.
 """
 
 import hashlib
@@ -314,6 +316,9 @@ def merge_context_history(trail_events, target_index, context_rows):
 
 def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, context_by_user=None):
     manifest_venues = manifest_venues or {}
+    # Match Massive-STEPS STHGCN remove_unseen_user_poi: drop eval samples whose user
+    # or target POI is absent from train. Train defines the vocab, so this only bites val/test.
+    remove_unseen = bool(cfg.get("remove_unseen_user_poi", True))
     stats = {
         "n_rows": len(rows),
         "n_duplicate_rows": 0,
@@ -322,8 +327,10 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, c
         "n_tie_excluded": 0,
         "n_manifest_venue_mismatch": 0,
         "manifest_venue_mismatch_keys": [],
+        "n_unseen_user_targets": 0,
         "n_oov_targets": 0,
         "n_closed": 0,
+        "remove_unseen_user_poi": remove_unseen,
     }
     examples = []
     offset = cfg["utc_offset_hours"]
@@ -346,6 +353,9 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, c
             if expected is not None and int(target["venue_id"]) != int(expected):
                 stats["n_manifest_venue_mismatch"] += 1
                 stats["manifest_venue_mismatch_keys"].append(list(venue_key))
+                continue
+            if remove_unseen and split != "train" and user_id not in vocab.user_to_uid:
+                stats["n_unseen_user_targets"] += 1
                 continue
             if int(target["venue_id"]) not in vocab.poi_to_out:
                 stats["n_oov_targets"] += 1
@@ -379,7 +389,7 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, c
             examples.append(example)
     stats["n_closed"] = len(examples)
     # Coverage denominator: requested targets that are ordered and agree with the manifest.
-    # OOV targets stay in this count. Tie drops and venue mismatches do not.
+    # Unseen-user and OOV targets stay in this count. Tie drops and venue mismatches do not.
     stats["n_valid_targets"] = (
         stats["n_target_positions"] - stats["n_tie_excluded"] - stats["n_manifest_venue_mismatch"]
     )

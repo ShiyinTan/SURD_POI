@@ -1,4 +1,5 @@
 # palembang, setting select_test. Checkpoint is the best test NDCG@10. Signals stay off.
 # Overrides configs/palembang/base.yaml. Unlisted keys stay at the global default.
 select_by: test
+select_metric: ndcg@10
 eval_test_every_epoch: true

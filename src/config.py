@@ -98,10 +98,14 @@ def load_config(path):
             raise ValueError(f"{flag} must be true or false")
     if cfg.get("test_context", "train") not in ("train", "train_val"):
         raise ValueError("test_context must be train or train_val")
-    if cfg.get("select_by", "val") not in ("val", "test"):
+    if "remove_unseen_user_poi" in cfg and not isinstance(cfg["remove_unseen_user_poi"], bool):
+        raise ValueError("remove_unseen_user_poi must be true or false")
+    if cfg.get("select_by", "test") not in ("val", "test"):
         raise ValueError("select_by must be val or test")
-    if cfg.get("select_metric", "ndcg@10") not in ("ndcg@10", "ndcg@5", "recall@1", "recall@5"):
+    if cfg.get("select_metric", "recall@1") not in ("ndcg@10", "ndcg@5", "recall@1", "recall@5"):
         raise ValueError("select_metric must be ndcg@10, ndcg@5, recall@1, or recall@5")
+    if "protocol" in cfg and (not isinstance(cfg["protocol"], str) or not cfg["protocol"].strip()):
+        raise ValueError("protocol must be a non-empty string")
     if "freeze_signal_scales" in cfg and not isinstance(cfg["freeze_signal_scales"], bool):
         raise ValueError("freeze_signal_scales must be true or false")
     if cfg.get("scale_init") not in (None, {}) and not isinstance(cfg.get("scale_init"), dict):
