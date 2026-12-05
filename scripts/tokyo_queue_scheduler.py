@@ -269,9 +269,100 @@ def ensure_queue(state: dict) -> None:
     state["queue"] = pending
 
 
-def launch(setting: str, gpu: int) -> int:
+def launcher_out_path(setting: str) -> Path:
+    return RESULTS / f"{setting}.launcher.out"
+
+
+def launcher_pid_path(setting: str) -> Path:
+    return RESULTS / f"{setting}.launcher.pid"
+
+
+def _read_run_status(setting: str) -> tuple[str | None, dict]:
+    path = run_json(setting)
+    if not path.is_file():
+        return None, {}
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return "invalid_json", {}
+    status = report.get("status")
+    return (str(status) if status is not None else None), report
+
+
+def _launcher_out_tail(path: Path, max_chars: int = 1200) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    text = text.strip()
+    if len(text) <= max_chars:
+        return text
+    return text[-max_chars:]
+
+
+def finalize_launcher_out(setting: str, gpu: int | None, exit_code: int | None = None) -> bool:
+    """If job failed, note it in tokyo-launch.log; always delete launcher.out (+ pid)."""
+    out = launcher_out_path(setting)
+    pid_path = launcher_pid_path(setting)
+    status, report = _read_run_status(setting)
+    failed = status != "ok"
+    if exit_code is not None and exit_code != 0:
+        failed = True
+    if failed:
+        err = report.get("error") if isinstance(report.get("error"), str) else None
+        tail = _launcher_out_tail(out) if out.is_file() else ""
+        bits = [f"launcher finished with failure setting={setting}"]
+        if exit_code is not None:
+            bits.append(f"exit={exit_code}")
+        bits.append(f"run_status={status!r}")
+        if err:
+            bits.append(f"error={err[:400]}")
+        if tail:
+            bits.append(f"launcher.out_tail={tail.replace(chr(10), ' | ')}")
+        append_city_launch_log(CITY, setting, gpu if gpu is not None else -1, "; ".join(bits))
+    removed = False
+    if out.is_file():
+        try:
+            out.unlink()
+            removed = True
+        except OSError as exc:
+            log(f"failed to delete {out.name}: {exc!r}")
+    if pid_path.is_file():
+        try:
+            pid_path.unlink()
+        except OSError:
+            pass
+    return removed
+
+
+def cleanup_finished_launcher_outs() -> list[str]:
+    """Delete launcher.out for settings whose process is gone and run.json exists."""
+    running = running_settings()
+    deleted: list[str] = []
+    for path in sorted(RESULTS.glob("*.launcher.out")):
+        setting = path.name[: -len(".launcher.out")]
+        if setting in running:
+            continue
+        pid_path = launcher_pid_path(setting)
+        if pid_path.is_file():
+            raw = pid_path.read_text(encoding="utf-8").strip()
+            if raw.isdigit() and _cmdline(int(raw)):
+                # Stale pid file name but process still alive — leave alone.
+                continue
+        status, _report = _read_run_status(setting)
+        if status is None:
+            continue
+        gpu = running.get(setting)
+        if finalize_launcher_out(setting, gpu if isinstance(gpu, int) else -1):
+            deleted.append(setting)
+    return deleted
+
+
+def run_one(setting: str, gpu: int) -> int:
+    """Foreground wrapper: run run_all, then delete launcher.out (log failures first)."""
     RESULTS.mkdir(parents=True, exist_ok=True)
-    out = RESULTS / f"{setting}.launcher.out"
+    LOGS.mkdir(parents=True, exist_ok=True)
+    out = launcher_out_path(setting)
     cmd = [
         PYTHON,
         str(ROOT / "scripts" / "run_all.py"),
@@ -283,24 +374,44 @@ def launch(setting: str, gpu: int) -> int:
         str(gpu),
         "--reprepare",
     ]
+    with open(out, "a", encoding="utf-8") as handle:
+        handle.write(f"\n===== {tokyo_now()} gpu={gpu} =====\n")
+        handle.flush()
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(ROOT),
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        )
+        launcher_pid_path(setting).write_text(str(proc.pid) + "\n", encoding="utf-8")
+        code = proc.wait()
+    finalize_launcher_out(setting, gpu, exit_code=code)
+    return code
+
+
+def launch(setting: str, gpu: int) -> int:
+    """Spawn run_one wrapper in its own session; it deletes launcher.out on exit."""
+    RESULTS.mkdir(parents=True, exist_ok=True)
     log(f"LAUNCH tokyo/{setting} gpu={gpu}")
-    handle = open(out, "a", encoding="utf-8")
-    handle.write(f"\n===== {tokyo_now()} gpu={gpu} =====\n")
-    handle.flush()
     proc = subprocess.Popen(
-        cmd,
+        [PYTHON, str(Path(__file__).resolve()), "--run-one", setting, str(gpu)],
         cwd=str(ROOT),
-        stdout=handle,
-        stderr=subprocess.STDOUT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         start_new_session=True,
         env={**os.environ, "PYTHONUNBUFFERED": "1"},
     )
-    (RESULTS / f"{setting}.launcher.pid").write_text(str(proc.pid) + "\n", encoding="utf-8")
+    # Wrapper pid; run_one overwrites with the inner run_all pid once started.
+    launcher_pid_path(setting).write_text(str(proc.pid) + "\n", encoding="utf-8")
     return proc.pid
 
 
 def fill_once(state: dict) -> None:
     ensure_queue(state)
+    deleted = cleanup_finished_launcher_outs()
+    if deleted:
+        log(f"deleted finished launcher.out: {', '.join(deleted)}")
     running = running_settings()
     counts = gpu_job_counts()
     log(f"seats {counts} running={sorted(running)}")
@@ -334,7 +445,17 @@ def fill_once(state: dict) -> None:
             time.sleep(2)  # let seat file appear
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "--run-one":
+        if len(args) != 3:
+            print("usage: tokyo_queue_scheduler.py --run-one SETTING GPU", file=sys.stderr)
+            return 2
+        setting = args[1]
+        gpu = int(args[2])
+        os.chdir(ROOT)
+        return run_one(setting, gpu)
+
     os.chdir(ROOT)
     RESULTS.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
