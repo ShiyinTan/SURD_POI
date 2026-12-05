@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Keep every GPU at MAX_SURD_JOBS_PER_GPU Tokyo SURD jobs from a persistent queue.
+
+Runs from the SURD_POI_sthgcn worktree. Does not touch other checkouts.
+Skips a setting only when results/tokyo/<setting>/run.json is status=ok and protocol=sthgcn.
+Logs to logs/tokyo-launch.log. Stop with: touch results/tokyo/QUEUE_STOP
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.run_all import MAX_SURD_JOBS_PER_GPU, append_city_launch_log  # noqa: E402
+
+TOKYO = ZoneInfo("Asia/Tokyo")
+RESULTS = ROOT / "results" / "tokyo"
+LOGS = ROOT / "logs"
+STOP = RESULTS / "QUEUE_STOP"
+STATE = RESULTS / "queue_scheduler_state.json"
+PYTHON = sys.executable
+CITY = "tokyo"
+GPUS = (0, 1, 2, 3)
+POLL_SEC = 20
+
+# Initial queue (user order). Later items are appended from climb-plan when empty.
+SEED_QUEUE = [
+    "all-early-user-gnn",
+    "all-early-shrink",
+    "all-early-ppr",
+    "all-early-user-multihop",
+    "all-early-user-transition",
+    "all-early-user-recency",
+    "all-early-transition-decay",
+    "all-early-cat-walk",
+    "all-early-tfidf",
+    "all-early-how",
+    "all-early-session",
+    "all-early-knn",
+    "all-early-shrink-ppr",
+    "all-early-user-transition-recency",
+    "all-early-ppr-user-multihop",
+    "all-early-shrink-user-gnn",
+    "enc64-q128",
+    "enc64-user32-q144",
+    "interaction-16",
+    "interaction-32",
+    "widths-x2-user32-q256",
+    "layers-4",
+]
+
+
+def tokyo_now() -> str:
+    return datetime.now(TOKYO).isoformat(timespec="seconds")
+
+
+def log(msg: str) -> None:
+    line = f"[{tokyo_now()} setting=queue gpu=-] {msg}"
+    print(line, flush=True)
+    append_city_launch_log(CITY, "queue", -1, msg)
+
+
+def setting_yaml(setting: str) -> Path:
+    return ROOT / "configs" / CITY / f"{setting}.yaml"
+
+
+def run_json(setting: str) -> Path:
+    return RESULTS / setting / "run.json"
+
+
+def protocol_ok(setting: str) -> bool:
+    path = run_json(setting)
+    if not path.is_file():
+        return False
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False
+    return report.get("status") == "ok" and report.get("protocol") == "sthgcn"
+
+
+def running_settings() -> dict[str, int]:
+    """setting -> gpu for live run_all workers/launchers."""
+    out: dict[str, int] = {}
+    try:
+        raw = subprocess.check_output(["ps", "-eo", "pid,args"], text=True)
+    except subprocess.CalledProcessError:
+        return out
+    for line in raw.splitlines():
+        if "scripts/run_all.py" not in line or CITY not in line:
+            continue
+        setting = None
+        gpu = None
+        m = re.search(r"--setting\s+(\S+)", line)
+        if m:
+            setting = m.group(1)
+        m = re.search(r"/results/tokyo/([^/\s]+)/", line)
+        if m and setting is None:
+            setting = m.group(1)
+        m = re.search(r"--gpus?\s+(\d+)", line)
+        if m:
+            gpu = int(m.group(1))
+        m = re.search(r"--gpu\s+(\d+)", line)
+        if m:
+            gpu = int(m.group(1))
+        if setting:
+            out[setting] = gpu if gpu is not None else out.get(setting, -1)
+    return out
+
+
+def gpu_job_counts() -> dict[int, int]:
+    """Prefer seat files; fall back to counting run_all workers pinned to each GPU."""
+    counts = {g: 0 for g in GPUS}
+    seat_root = Path("/tmp/surd_poi_gpu_slots")
+    for g in GPUS:
+        d = seat_root / f"gpu{g}"
+        if not d.is_dir():
+            continue
+        for f in d.iterdir():
+            if not f.is_file():
+                continue
+            try:
+                pid = int(f.name)
+            except ValueError:
+                continue
+            try:
+                os.kill(pid, 0)
+                counts[g] += 1
+            except OSError:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+    # If seats under-count (stale empty) but ps shows workers, trust the larger count.
+    running = running_settings()
+    by_gpu: dict[int, int] = {g: 0 for g in GPUS}
+    for setting, gpu in running.items():
+        if gpu in by_gpu:
+            by_gpu[gpu] += 1
+    for g in GPUS:
+        counts[g] = max(counts[g], by_gpu[g])
+    return counts
+
+
+def climb_plan_settings() -> list[str]:
+    text = (ROOT / "climb-plan.md").read_text(encoding="utf-8")
+    found = []
+    seen = set()
+    for m in re.finditer(r"configs/tokyo/([A-Za-z0-9._-]+)\.yaml", text):
+        name = m.group(1)
+        if name in seen or name in ("base",):
+            continue
+        if not setting_yaml(name).is_file():
+            continue
+        # Skip non-climb probes / unfair protocol settings.
+        if name in ("select_test", "testcontext", "probe"):
+            continue
+        seen.add(name)
+        found.append(name)
+    return found
+
+
+def load_state() -> dict:
+    if STATE.is_file():
+        try:
+            return json.loads(STATE.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    return {"queue": list(SEED_QUEUE), "done": [], "launched": []}
+
+
+def save_state(state: dict) -> None:
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
+def ensure_queue(state: dict) -> None:
+    queue = [s for s in state.get("queue") or [] if isinstance(s, str)]
+    # Drop completed protocol-ok and missing yaml (except keep for later).
+    pending = []
+    for s in queue:
+        if protocol_ok(s):
+            state.setdefault("done", []).append({"setting": s, "at": tokyo_now(), "reason": "protocol_ok"})
+            continue
+        if not setting_yaml(s).is_file():
+            log(f"skip missing yaml {s}")
+            continue
+        pending.append(s)
+    if not pending:
+        extra = []
+        known = set(pending) | {d.get("setting") for d in state.get("done") or [] if isinstance(d, dict)}
+        known |= set(state.get("launched") or [])
+        for s in climb_plan_settings():
+            if s in known or protocol_ok(s):
+                continue
+            extra.append(s)
+        if extra:
+            log(f"queue empty; appending {len(extra)} climb-plan settings")
+            pending.extend(extra)
+    state["queue"] = pending
+
+
+def launch(setting: str, gpu: int) -> int:
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    out = RESULTS / f"{setting}.launcher.out"
+    cmd = [
+        PYTHON,
+        str(ROOT / "scripts" / "run_all.py"),
+        "--cities",
+        CITY,
+        "--setting",
+        setting,
+        "--gpus",
+        str(gpu),
+        "--reprepare",
+    ]
+    log(f"LAUNCH tokyo/{setting} gpu={gpu}")
+    handle = open(out, "a", encoding="utf-8")
+    handle.write(f"\n===== {tokyo_now()} gpu={gpu} =====\n")
+    handle.flush()
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(ROOT),
+        stdout=handle,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+    )
+    (RESULTS / f"{setting}.launcher.pid").write_text(str(proc.pid) + "\n", encoding="utf-8")
+    return proc.pid
+
+
+def fill_once(state: dict) -> None:
+    ensure_queue(state)
+    running = running_settings()
+    counts = gpu_job_counts()
+    log(f"seats {counts} running={sorted(running)}")
+    # Remove finished protocol-ok heads from queue.
+    state["queue"] = [s for s in state["queue"] if not protocol_ok(s) and s not in running]
+    for g in GPUS:
+        while counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU:
+            # next pending not running
+            nxt = None
+            for s in state["queue"]:
+                if s in running:
+                    continue
+                if protocol_ok(s):
+                    continue
+                if not setting_yaml(s).is_file():
+                    continue
+                nxt = s
+                break
+            if nxt is None:
+                ensure_queue(state)
+                nxt = next((s for s in state["queue"] if s not in running and not protocol_ok(s)), None)
+            if nxt is None:
+                return
+            pid = launch(nxt, g)
+            state.setdefault("launched", []).append(
+                {"setting": nxt, "gpu": g, "pid": pid, "at": tokyo_now()}
+            )
+            # Defer removing until protocol_ok; keep in queue but mark running via ps.
+            running[nxt] = g
+            counts[g] = counts.get(g, 0) + 1
+            time.sleep(2)  # let seat file appear
+
+
+def main() -> int:
+    os.chdir(ROOT)
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    LOGS.mkdir(parents=True, exist_ok=True)
+    log(f"scheduler start root={ROOT} max_per_gpu={MAX_SURD_JOBS_PER_GPU}")
+    state = load_state()
+    # Merge seed items that are not yet done.
+    have = set(state.get("queue") or [])
+    for s in SEED_QUEUE:
+        if s not in have and not protocol_ok(s):
+            state.setdefault("queue", []).append(s)
+            have.add(s)
+    save_state(state)
+    while True:
+        if STOP.is_file():
+            log("QUEUE_STOP present; exiting")
+            return 0
+        try:
+            fill_once(state)
+            save_state(state)
+        except Exception as exc:  # noqa: BLE001
+            log(f"scheduler error: {exc!r}")
+        time.sleep(POLL_SEC)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
