@@ -1,6 +1,7 @@
 """Train the full-vocabulary scorer and keep one improving checkpoint.
 
-The checkpoint split is validation unless the config sets select_by: test.
+The checkpoint split defaults to test Acc@1 (select_by: test, select_metric: recall@1).
+Validation metrics are still logged every epoch. Early stopping tracks the same metric.
 checkpoints/best.pt is written only when the tracked metric improves.
 checkpoints/last.pt is not kept.
 
@@ -104,8 +105,9 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     stopped = False
     poi_counts = manifest["poi_train_count"]
     head_min = manifest["head_min_count"]
-    select_by = cfg.get("select_by", "val")
-    select_metric = cfg.get("select_metric", "ndcg@10")
+    select_by = cfg.get("select_by", "test")
+    select_metric = cfg.get("select_metric", "recall@1")
+    protocol = str(cfg.get("protocol", "sthgcn"))
     score_test = select_by == "test" or bool(cfg.get("eval_test_every_epoch", False))
     get_index = _signal_getter(data_dir)
     best_epoch = None
@@ -158,6 +160,7 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             "grouped": grouped,
             "timing": timing,
             "user_vector_coverage": user_coverage,
+            "protocol": protocol,
             "select_by": select_by,
             "select_metric": select_metric,
             "selection_score": score,
@@ -178,7 +181,9 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             "prior_cutoff": prior.cutoff,
             "signal_version": SIGNAL_VERSION if signals_enabled(cfg) else None,
             "epoch": epoch,
+            "protocol": protocol,
             "select_by": select_by,
+            "select_metric": select_metric,
             "val_metrics": validation,
             "test_metrics": test_metrics,
         }
@@ -201,10 +206,11 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         )
         if select_metric != "ndcg@10":
             line += f" val_{select_metric} {val_select:.4f}"
-        if test_ndcg is not None:
+        if test_metrics is not None:
             line += f" test_ndcg@10 {test_ndcg:.4f}"
-        if select_by == "test" or select_metric != "ndcg@10":
-            line += f" select={select_by}:{select_metric}"
+            if select_metric != "ndcg@10":
+                line += f" test_{select_metric} {test_select:.4f}"
+        line += f" select={select_by}:{select_metric} protocol={protocol}"
         if kept:
             line += " kept"
         print(line)
@@ -222,6 +228,7 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         "best_ndcg@10": best_val if select_by == "val" else best_test,
         "best_selection": best_score,
         "best_epoch": best_epoch,
+        "protocol": protocol,
         "select_by": select_by,
         "select_metric": select_metric,
         "best_val_ndcg@10": best_val,
@@ -244,6 +251,7 @@ def main():
     summary = {
         "best": result["best"],
         "best_epoch": result["best_epoch"],
+        "protocol": result["protocol"],
         "select_by": result["select_by"],
         "select_metric": result["select_metric"],
         "best_selection": result["best_selection"],

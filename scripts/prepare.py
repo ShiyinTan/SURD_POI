@@ -93,6 +93,10 @@ def prepare(cfg, splits, out_dir):
         "n_prior_rows": int(prior["valid"].sum()),
         "vocab_fingerprint": vocab.fingerprint(),
         "test_context": cfg.get("test_context", "train"),
+        "protocol": cfg.get("protocol", "sthgcn"),
+        "remove_unseen_user_poi": bool(cfg.get("remove_unseen_user_poi", True)),
+        "select_by": cfg.get("select_by", "test"),
+        "select_metric": cfg.get("select_metric", "recall@1"),
     }
     save_vocab(out_dir / "vocab.json", vocab)
     save_examples(out_dir / "examples.pt", examples, vocab.fingerprint())

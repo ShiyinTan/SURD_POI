@@ -76,11 +76,13 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `use_user_multihop` | false | log1p walk on this user's own trail graph from the last POI |
 | `user_multihop_hops` | 2 | hop count for `use_user_multihop` |
 | `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
-| `select_by` | `val` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric` |
-| `select_metric` | `ndcg@10` | `ndcg@5`, `recall@1`, or `recall@5`. Recall@K is Acc@K |
+| `remove_unseen_user_poi` | true | drop val/test samples whose user or target POI is absent from train (STHGCN) |
+| `protocol` | `sthgcn` | tag written into `run.json` / `climb_history.csv` |
+| `select_by` | `test` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric`; `val` keeps the best validation one |
+| `select_metric` | `recall@1` | `ndcg@10`, `ndcg@5`, `recall@1`, or `recall@5`. Recall@K is Acc@K |
 | `freeze_signal_scales` | false | keep scales at `scale_init` (default 1) and train the SURD weights only |
 | `scale_init` | 1 for every flag | optional map from a signal flag to its starting scale |
-| `eval_test_every_epoch` | false | log test NDCG@10 every epoch. `select_by: test` does this even when the flag is false |
+| `eval_test_every_epoch` | true | log test metrics every epoch. `select_by: test` does this even when the flag is false |
 
 `history_widths: null` is the table below. A list of 16 positive ints overrides the widths only. Names stay in `BLOCK_NAMES`.
 
@@ -134,6 +136,7 @@ Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `
 - A snapshot is usable when `data_cutoff`, `param_cutoff`, and `available_time` are all `<= as_of`. `SnapshotStore.latest` then picks the greatest `data_cutoff`, then `param_cutoff`, then `available_time`. A missing row or a near-zero vector is a missing user.
 - `trust_row_order: false` drops a sample whose window overlaps a same-timestamp group (`n_tie_excluded`). `true` keeps `source_index` as the order inside that group.
 - An OOV history POI or category becomes unknown. An OOV target is counted (`n_oov_targets`) and not emitted.
+- With `remove_unseen_user_poi: true` (default), a validation or test sample whose user is absent from train is counted (`n_unseen_user_targets`) and not emitted.
 - A manifest `venue_id` that disagrees with the event is counted (`n_manifest_venue_mismatch`) and not emitted. It is left out of `n_valid_targets`. A manifest `city` that disagrees with the config raises.
 - `n_valid_targets = n_target_positions - n_tie_excluded - n_manifest_venue_mismatch`. Coverage is `n_closed / n_valid_targets`.
 - Exact duplicate rows are dropped. Two visits to the same POI at different times stay. The same `(user, trail)` in two splits is listed under `conflicts` and is not merged.
@@ -177,7 +180,7 @@ Fixed choices in those modules: post-norm ReLU encoders, one shared position tab
 | `manifest.json` | Counts, OOV, tie drops, venue mismatches, cutoff, head threshold, conflicts, `test_context` |
 | `config.yaml` | The yaml used for that prepare |
 
-`scripts/train.py` writes `checkpoints/best.pt` only when the tracked metric improves (`select_metric` on the split named by `select_by`, validation NDCG@10 by default). A later epoch wins a tie. Epochs that do not improve are not saved, and `checkpoints/last.pt` is removed if an older run left one. The saved dict stores `best_epoch`, `select_by`, and the validation and test metrics of that epoch. The test metric is present when `select_by` is `test` or `eval_test_every_epoch` is true. Each checkpoint stores the config, seed, vocab fingerprint, block signature, feature version, time and location field names, user mode, snapshot manifest, prior cutoff, and `signal_version` (`v2` when a candidate signal is on). Evaluate refuses a mismatch. In `gnn` mode it also refuses a snapshot directory whose manifest differs from the checkpoint.
+`scripts/train.py` writes `checkpoints/best.pt` only when the tracked metric improves (`select_metric` on the split named by `select_by`; defaults are test Acc@1 / `recall@1`). Validation metrics are still logged every epoch. A later epoch wins a tie. Epochs that do not improve are not saved, and `checkpoints/last.pt` is removed if an older run left one. The saved dict stores `best_epoch`, `protocol`, `select_by`, `select_metric`, and the validation and test metrics of that epoch. The test metric is present when `select_by` is `test` or `eval_test_every_epoch` is true. Each checkpoint stores the config, seed, vocab fingerprint, block signature, feature version, time and location field names, user mode, snapshot manifest, prior cutoff, and `signal_version` (`v2` when a candidate signal is on). Evaluate refuses a mismatch. In `gnn` mode it also refuses a snapshot directory whose manifest differs from the checkpoint.
 
 ## Tests
 

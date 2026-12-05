@@ -170,15 +170,17 @@ class TestFeatures(unittest.TestCase):
         train_rows = [row("a", 1, 10, "food", 0, source=0), row("a", 1, 11, "food", 1, source=1)]
         config = cfg()
         vocab = fit_city_vocab(train_rows, config)
+        # Known user, OOV history POI/category: keep the closed target and map history to UNK.
         test_rows = [
-            row("b", 9, 10, "", 0, source=0),
-            row("b", 9, 999, "food", 1, source=1),
-            row("b", 9, 11, "missing-cat", 2, source=2),
+            row("b", 1, 10, "", 0, source=0),
+            row("b", 1, 999, "food", 1, source=1),
+            row("b", 1, 11, "missing-cat", 2, source=2),
         ]
         examples, stats = build_split(test_rows, "test", vocab, config, {})
         self.assertEqual(stats["n_closed"], 1)
+        self.assertEqual(stats["n_unseen_user_targets"], 0)
         example = examples[0]
-        self.assertEqual(int(example["uid"]), 0)
+        self.assertEqual(int(example["uid"]), vocab.uid(1))
         self.assertEqual(example["poi"].tolist(), [vocab.poi_input_id(10), vocab.UNK])
         self.assertEqual(example["category"].tolist(), [vocab.UNK, vocab.category_input_id("food")])
         short = dict(example)
@@ -192,6 +194,26 @@ class TestFeatures(unittest.TestCase):
         self.assertEqual(tuple(batch.poi.shape), (2, 2))
         self.assertTrue(torch.equal(batch.valid[0], torch.tensor([True, False])))
         self.assertEqual(int(batch.poi[0, 1]), 0)
+
+    def test_remove_unseen_user_poi_drops_unseen_users(self):
+        train_rows = [row("a", 1, 10, "food", 0, source=0), row("a", 1, 11, "food", 1, source=1)]
+        config = cfg()
+        self.assertIs(config["remove_unseen_user_poi"], True)
+        vocab = fit_city_vocab(train_rows, config)
+        test_rows = [
+            row("b", 9, 10, "food", 0, source=0),
+            row("b", 9, 11, "food", 1, source=1),
+        ]
+        examples, stats = build_split(test_rows, "test", vocab, config, {})
+        self.assertEqual(examples, [])
+        self.assertEqual(stats["n_unseen_user_targets"], 1)
+        self.assertEqual(stats["n_oov_targets"], 0)
+        self.assertEqual(stats["n_closed"], 0)
+        config["remove_unseen_user_poi"] = False
+        kept, legacy = build_split(test_rows, "test", vocab, config, {})
+        self.assertEqual(legacy["n_closed"], 1)
+        self.assertEqual(legacy["n_unseen_user_targets"], 0)
+        self.assertEqual(int(kept[0]["uid"]), 0)
 
     def test_manifest_reconcile(self):
         rows = [row("t", 7, venue, "food", index, source=index) for index, venue in enumerate((17, 42, 19, 83))]

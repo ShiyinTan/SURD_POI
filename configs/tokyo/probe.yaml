@@ -5,6 +5,7 @@ use_distance: true
 use_transition: true
 use_user_transition: true
 use_user_recency: true
+select_by: val
 select_metric: recall@1
 freeze_signal_scales: true
 scale_init:

@@ -94,7 +94,10 @@ class TestAssignment(unittest.TestCase):
             self.assertEqual(cfg["encoder_dim"], 32)
             self.assertIs(cfg["use_user_transition"], True)
             self.assertIs(cfg["use_popularity"], False)
-            self.assertEqual(cfg["select_metric"], "ndcg@10")
+            self.assertEqual(cfg["select_metric"], "recall@1")
+            self.assertEqual(cfg["select_by"], "test")
+            self.assertEqual(cfg["protocol"], "sthgcn")
+            self.assertIs(cfg["remove_unseen_user_poi"], True)
             self.assertEqual(cfg["topk"], [1, 5, 10, 20])
             written = yaml.safe_load(dest.read_text(encoding="utf-8"))
             self.assertEqual(written["timezone_name"], "Asia/Tokyo")
@@ -287,6 +290,8 @@ class TestSummaryAndClimbHistory(unittest.TestCase):
             self.assertIn(",base,", lines[1])
             self.assertIn(",popularity,", lines[2])
             self.assertIn("0.15", lines[2])
+            self.assertIn("protocol", lines[0])
+            self.assertIn("select_metric", lines[0])
 
 
 if __name__ == "__main__":

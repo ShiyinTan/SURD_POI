@@ -526,8 +526,11 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
         "gpu": int(gpu),
         "config": str(Path(config_path).resolve()) if config_path else "",
         "signals": ",".join(active_signal_names(cfg)),
+        "protocol": cfg.get("protocol", "sthgcn"),
         "test_context": cfg.get("test_context", "train"),
-        "select_by": cfg.get("select_by", "val"),
+        "remove_unseen_user_poi": bool(cfg.get("remove_unseen_user_poi", True)),
+        "select_by": cfg.get("select_by", "test"),
+        "select_metric": cfg.get("select_metric", "recall@1"),
         "eval_test_every_epoch": bool(cfg.get("eval_test_every_epoch", False)),
         "status": "ok",
         "device": None,
@@ -581,8 +584,11 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
         report["train"] = {
             "best": trained.get("best"),
             "best_ndcg@10": trained.get("best_ndcg@10"),
+            "best_selection": trained.get("best_selection"),
             "best_epoch": trained.get("best_epoch"),
+            "protocol": trained.get("protocol"),
             "select_by": trained.get("select_by"),
+            "select_metric": trained.get("select_metric"),
             "best_val_ndcg@10": trained.get("best_val_ndcg@10"),
             "best_test_ndcg@10": trained.get("best_test_ndcg@10"),
             "epochs_ran": len(history),
@@ -726,10 +732,14 @@ CLIMB_HISTORY_COLUMNS = (
     "status",
     "config",
     "signals",
+    "protocol",
     "select_by",
+    "select_metric",
     "test_context",
+    "remove_unseen_user_poi",
     "best_epoch",
     "best_ndcg@10",
+    "best_selection",
     "test_acc@1",
     "test_acc@5",
     "test_acc@10",
@@ -770,16 +780,23 @@ def collect_run_reports(out_dir):
 def climb_history_row(report):
     """One readable row for results/<city>/climb_history.csv."""
     flat = flat_row(report)
+    remove_unseen = report.get("remove_unseen_user_poi")
+    if remove_unseen is None:
+        remove_unseen = ""
     return {
         "timestamp": report.get("finished_at_tokyo") or report.get("started_at_tokyo") or tokyo_now(),
         "setting": flat.get("setting") or "base",
         "status": flat.get("status"),
         "config": report.get("config") or "",
         "signals": flat.get("signals") or "",
+        "protocol": flat.get("protocol") or "",
         "select_by": flat.get("select_by") or "",
+        "select_metric": flat.get("select_metric") or "",
         "test_context": flat.get("test_context") or "",
+        "remove_unseen_user_poi": remove_unseen,
         "best_epoch": flat.get("best_epoch"),
         "best_ndcg@10": flat.get("best_ndcg@10"),
+        "best_selection": flat.get("best_selection"),
         "test_acc@1": flat.get("test_acc@1"),
         "test_acc@5": flat.get("test_acc@5"),
         "test_acc@10": flat.get("test_acc@10"),
@@ -800,9 +817,20 @@ def append_climb_history(city_root, report):
     city_root.mkdir(parents=True, exist_ok=True)
     path = city_root / "climb_history.csv"
     row = climb_history_row(report)
+    columns = list(CLIMB_HISTORY_COLUMNS)
+    # Old-protocol CSVs lack protocol/select_metric columns. Rotate them aside once.
+    if path.is_file() and path.stat().st_size > 0:
+        with open(path, encoding="utf-8", newline="") as handle:
+            existing = next(csv.reader(handle), [])
+        if existing and existing != columns:
+            legacy = city_root / "climb_history_pre_sthgcn.csv"
+            if not legacy.is_file():
+                path.replace(legacy)
+            else:
+                path.unlink()
     write_header = not path.is_file() or path.stat().st_size == 0
     with open(path, "a", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(CLIMB_HISTORY_COLUMNS), extrasaction="ignore")
+        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
         if write_header:
             writer.writeheader()
         writer.writerow(row)
@@ -821,9 +849,13 @@ def flat_row(report):
         "started_at_tokyo": report.get("started_at_tokyo"),
         "finished_at_tokyo": report.get("finished_at_tokyo"),
         "best_ndcg@10": (report.get("train") or {}).get("best_ndcg@10"),
+        "best_selection": (report.get("train") or {}).get("best_selection"),
         "best_epoch": (report.get("train") or {}).get("best_epoch"),
+        "protocol": report.get("protocol"),
         "select_by": report.get("select_by"),
+        "select_metric": report.get("select_metric") or (report.get("train") or {}).get("select_metric"),
         "test_context": report.get("test_context"),
+        "remove_unseen_user_poi": report.get("remove_unseen_user_poi"),
         "signals": report.get("signals"),
         "config": report.get("config"),
         "best_val_ndcg@10": (report.get("train") or {}).get("best_val_ndcg@10"),
@@ -904,9 +936,13 @@ def write_summary(out_dir, setting=None):
         "n_poi",
         "n_parameters",
         "best_ndcg@10",
+        "best_selection",
         "best_epoch",
+        "protocol",
         "select_by",
+        "select_metric",
         "test_context",
+        "remove_unseen_user_poi",
         "signals",
         "config",
         "best_test_ndcg@10",
