@@ -29,7 +29,13 @@ history_widths: null
 user_dim: 16
 user_mode: lookup
 output_dim: 128
+# Used only when user_mode is gnn. null -> prepare writes prepared/user_gnn_snapshots.
 snapshot_dir: null
+# Train-only user–user graph builder knobs. Ignored unless user_mode is gnn.
+user_gnn_dim: 16
+user_gnn_hops: 2
+user_gnn_min_overlap: 1
+user_gnn_seed: 0
 
 lambda_surd: 0.1
 batch_size: 64

@@ -271,6 +271,7 @@ all-early flags plus one extra lever each. City defaults stay off; only these se
 - `all-early-how`, `all-early-tfidf`, `all-early-session`, `all-early-knn`, `all-early-shrink`
 - `all-early-ppr`, `all-early-transition-decay`, `all-early-cat-walk`, `all-early-user-multihop`
 - `all-early-user-transition`, `all-early-user-recency` (habits-style extras on the all-early stack)
+- `all-early-user-gnn` (`user_mode: gnn`; train-only user–user snapshot under `prepared/user_gnn_snapshots`)
 
 ## Phase 6 — train-only augmentation
 
@@ -343,7 +344,7 @@ A gate on the query mixes group scales (personal, geo, graph) instead of one ind
 - `test_context: train_val` as the reported comparison. Config: `configs/tokyo/testcontext.yaml`. Results: `results/tokyo/testcontext/`. Do not launch it for this climb.
 - Any city other than Tokyo. The same setting names exist for beijing, shanghai, palembang, and melbourne under `configs/<city>/<setting>.yaml` and would write `results/<city>/<setting>/`. Leave them unused.
 - Pushing `results/`.
-- Porting STHGCN, or turning `user_mode: gnn` on without a `snapshot_dir`.
+- Porting STHGCN. `all-early-user-gnn` turns `user_mode: gnn` on with an auto-built train-only snapshot; do not launch it until the user asks.
 - `user_category_transition` stacked on another setting.
 - Rerunning phase 0.
 
