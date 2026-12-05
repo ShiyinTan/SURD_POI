@@ -263,6 +263,15 @@ This user's own trail multi-hop: a `user_multihop_hops`-step walk on the persona
 - Flag: `use_user_multihop`, default false. Knob: `user_multihop_hops`, default 2.
 - `user_multihop_hops: 3` — Config: `configs/tokyo/user-multihop-3.yaml` — Results: `results/tokyo/user-multihop-3/`
 
+
+### all-early combos
+
+all-early flags plus one extra lever each. City defaults stay off; only these setting yamls turn the extra on.
+
+- `all-early-how`, `all-early-tfidf`, `all-early-session`, `all-early-knn`, `all-early-shrink`
+- `all-early-ppr`, `all-early-transition-decay`, `all-early-cat-walk`, `all-early-user-multihop`
+- `all-early-user-transition`, `all-early-user-recency` (habits-style extras on the all-early stack)
+
 ## Phase 6 — train-only augmentation
 
 Augment the training batch only. Validation and test keep the real history. Hook the train batch path, not the signal tables. Do not reverse a trajectory. `trust_row_order` stays false. Start this phase only on the setting from phases 1–5 with the best validation Acc@1, by copying that setting's flags into the yaml below and adding one augmentation knob. Do not augment `base`.
