@@ -121,9 +121,14 @@ def running_settings() -> dict[str, int]:
         m = re.search(r"--setting\s+(\S+)", cmd)
         if m:
             setting = m.group(1)
-        m = re.search(rf"/results/{CITY}/([^/\s]+)/", cmd)
-        if m and setting is None:
-            setting = m.group(1)
+        if setting is None:
+            m = re.search(rf"(?:^|[\s=])results/{CITY}/([^/\s]+)/", cmd)
+            if m:
+                setting = m.group(1)
+        if setting is None:
+            m = re.search(rf"--out\s+results/{CITY}/(\S+)", cmd)
+            if m:
+                setting = m.group(1).rstrip("/")
         m = re.search(r"--gpus?\s+(\d+)", cmd)
         if m:
             gpu = int(m.group(1))
