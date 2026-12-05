@@ -19,6 +19,11 @@ writes both names. mean_rank and median_rank are over the full training vocabula
 After each finished city/setting run, the launcher refreshes results/summary.{csv,json,md}
 with one row per existing results/<city>/<setting>/run.json (every setting, not only the
 setting just launched). It also appends a row to results/<city>/climb_history.csv.
+
+Launcher status lines are also appended to logs/<city>-launch.log (one file per city,
+gitignored). Each line is prefixed with Tokyo timestamp, setting, and GPU. Do not redirect
+run_all.py stdout into per-setting launch files under results/ or logs/; per-run training
+output still goes to results/<city>/<setting>/log.txt.
 """
 
 import argparse
@@ -77,6 +82,31 @@ def tokyo_now():
 def log(message):
     with _PRINT:
         print(message, flush=True)
+
+
+def append_city_launch_log(city, setting, gpu, message):
+    """Append one prefixed line to logs/<city>-launch.log. Cross-process safe via flock."""
+    logs_dir = ROOT / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    path = logs_dir / f"{city}-launch.log"
+    stamp = tokyo_now()
+    label = setting or "base"
+    gpu_label = "-" if gpu is None else str(gpu)
+    text = str(message).rstrip().replace("\n", "\n  ")
+    line = f"[{stamp} setting={label} gpu={gpu_label}] {text}\n"
+    with open(path, "a", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            handle.write(line)
+            handle.flush()
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def city_log(city, setting, gpu, message):
+    """Print to stdout and append to the city launch log."""
+    log(message)
+    append_city_launch_log(city, setting, gpu, message)
 
 
 def select_cities(text):
@@ -647,12 +677,12 @@ def _run_bucket(gpu, cities, out_dir, template_path, setting, topk, synthetic, e
                 except json.JSONDecodeError:
                     previous = {}
                 if previous.get("status") == "ok":
-                    log(f"gpu {gpu} skip {city.name}")
+                    city_log(city.name, setting, gpu, f"gpu {gpu} skip {city.name}")
                     continue
             city_dir.mkdir(parents=True, exist_ok=True)
             config_path = city_dir / "config.yaml"
             materialize_city_config(city, setting, template_path, config_path, topk)
-            log(f"gpu {gpu} start {city.name}")
+            city_log(city.name, setting, gpu, f"gpu {gpu} start {city.name}")
 
             def start(city_dir=city_dir, config_path=config_path, city=city):
                 return _open_worker(
@@ -678,7 +708,7 @@ def _run_bucket(gpu, cities, out_dir, template_path, setting, topk, synthetic, e
                 }
                 _write_json(run_path, stub)
                 append_climb_history(city_dir.parent, stub)
-            log(f"gpu {gpu} finish {city.name} exit {code}")
+            city_log(city.name, setting, gpu, f"gpu {gpu} finish {city.name} exit {code}")
 
     width = min(MAX_SURD_JOBS_PER_GPU, len(cities))
     if width < 1:
@@ -971,11 +1001,19 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
     out_dir.mkdir(parents=True, exist_ok=True)
     topk = list(topk or [1, 5, 10, 20])
     buckets = assign_cities(cities, gpus)
+    label = setting or "base"
     log(f"GPU cap: {MAX_SURD_JOBS_PER_GPU} SURD jobs per physical GPU.")
     log("GPU assignment (round-robin):")
     for gpu, bucket in buckets.items():
         names = ", ".join(city.name for city in bucket) or "(none)"
         log(f"  gpu {gpu}: {names}")
+    for city in cities:
+        append_city_launch_log(
+            city.name,
+            setting,
+            None,
+            f"launch begin setting={label} gpus={','.join(str(g) for g in gpus)}",
+        )
     threads = []
     for gpu, bucket in buckets.items():
         if not bucket:
@@ -998,6 +1036,13 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
         and report.get("city") in {city.name for city in cities}
     ]
     log(f"wrote {out_dir / 'summary.csv'} ({len(reports)} city/setting rows)")
+    for city in cities:
+        append_city_launch_log(
+            city.name,
+            setting,
+            None,
+            f"launch end setting={label} status={'fail' if any(str(name).startswith(city.name + '/') for name in failed) else 'ok'}",
+        )
     if failed:
         log(f"failed: {', '.join(str(name) for name in failed)}")
         return 1
