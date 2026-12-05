@@ -3,10 +3,10 @@
 How a run is assembled:
 
 1. `configs/city.yaml` — global defaults (signals off; STHGCN protocol keys below).
-2. `configs/<city>/base.yaml` — city identity (dataset, clock, `topk`). Signals stay off.
-3. `configs/<city>/<setting>.yaml` — the only place new signal flags / knobs are turned on.
+2. `configs/<city>/base.yaml` — city identity (dataset, clock, `topk`). Signals stay off; `user_mode` stays `lookup`.
+3. `configs/<city>/<setting>.yaml` — the only place new signal flags, `user_mode: gnn`, or dim levers are turned on.
 
-Loader: `src/config.py` `load_config`. Candidate-signal tables: `src/data/signals.py`. Logit terms: `src/model/signals.py` `CandidateSignals` (each enabled flag → one learned `scale_*`, init 1 unless `scale_init` / `freeze_signal_scales`).
+Loader: `src/config.py` `load_config`. Candidate-signal tables: `src/data/signals.py`. Logit terms: `src/model/signals.py` `CandidateSignals` (each enabled flag → one learned `scale_*`, init 1 unless `scale_init` / `freeze_signal_scales`). User–user GNN snapshots: `src/data/user_gnn.py`.
 
 Tokyo (`configs/tokyo/`) is the complete setting catalog. beijing / shanghai / palembang / melbourne also have `popularity`, `signals`, `graph`, `testcontext`, `select_test`. Other cities currently ship only `base.yaml`.
 
@@ -14,7 +14,7 @@ Tokyo (`configs/tokyo/`) is the complete setting catalog. beijing / shanghai / p
 
 ## Global defaults (STHGCN protocol)
 
-From `configs/city.yaml` (current climb defaults after #21):
+From `configs/city.yaml` (climb defaults after #21; still current on main):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -23,14 +23,17 @@ From `configs/city.yaml` (current climb defaults after #21):
 | `train_targets` | `all_prefixes` | Train: every prefix of a trail (`m` check-ins → `m−1` targets). |
 | `eval_targets` | `last_only` | Val/test: only the last check-in of each trail. |
 | `remove_unseen_user_poi` | `true` | Drop val/test samples whose **user** or **target POI** is absent from train (Massive-STEPS STHGCN `remove_unseen_user_poi`). Train vocab already defines the closed set; this only bites eval. Implemented in `src/data/massive_steps.py` `build_split`. |
-| `protocol` | `sthgcn` | Tag written into `run.json` / climb history so older-protocol runs stay distinguishable. |
+| `protocol` | `sthgcn` | Tag written into `run.json` / climb history so older-protocol runs stay distinguishable. Queue scheduler skips a setting only when `run.json` is `status=ok` **and** `protocol=sthgcn`. |
 | `select_by` | `test` | Split used to pick `checkpoints/best.pt`. |
-| `select_metric` | `recall@1` | Metric on that split. `recall@K` = Acc@K. |
+| `select_metric` | `recall@1` | Metric on that split. `recall@K` = Acc@K. Fair climb win condition uses test Acc@1. |
 | `eval_test_every_epoch` | `true` | Log/score test every epoch (`select_by: test` already forces this). |
 | `test_context` | `train` | Test history = that test trail only. `train_val` also prepends the user's train+val check-ins before the target (and uses `signals_train_val.npz`). |
 | `topk` | city base usually `[1,5,10,20]` | Ranking cutoffs (city `base.yaml` overrides the global `[5,10,20]`). |
+| `user_mode` | `lookup` | See encoder / user section. City default stays lookup; GNN is setting-only. |
+| `snapshot_dir` | `null` | When `user_mode: gnn` and null, resolve to `prepared/user_gnn_snapshots`. |
+| `user_gnn_dim` / `user_gnn_hops` / `user_gnn_min_overlap` / `user_gnn_seed` | `16` / `2` / `1` / `0` | Train-only user–user graph builder knobs. Ignored unless `user_mode` is `gnn`. |
 
-Fair climb comparison also keeps `seed: 0`, `test_context: train`. Setting yamls may override selection keys (e.g. `probe` uses `select_by: val`).
+Fair climb comparison also keeps `seed: 0`, `test_context: train`. Setting yamls may override selection keys (e.g. `probe` uses `select_by: val`). Do not rank a new STHGCN-protocol run against old val-selected / OOV-POI-only scores.
 
 ---
 
@@ -38,16 +41,27 @@ Fair climb comparison also keeps `seed: 0`, `test_context: train`. Setting yamls
 
 | Piece | Config / code | Modes / notes |
 |---|---|---|
-| Source sequence encoder | `encoder_dim` 32, `encoder_layers` 2, `attention_heads` 4, `ffn_dim` 128, `max_history` 50 → `SourceEncoder` in `src/model/blocks.py` | Four **separate** causal Transformers for sources **P / C / T / L** (shared position table; weights not shared). Post-norm ReLU FFN; no dropout. |
-| Trajectory blocks | `history_widths: null` → `DEFAULT_HISTORY_WIDTHS` (112-d) | 16 gated interaction blocks (base + singles + pairs + triples + PCTL). |
-| User block | `user_dim: 16`, `user_mode`, `snapshot_dir` → `src/model/users.py` via `build_recommender` | **`lookup`** (default): trainable `Embedding`, row 0 = unknown/zero. **`none`**: always-zero user block (still 17-block query). **`gnn`**: frozen snapshot vectors + bias-free map; needs `snapshot_dir`. |
-| Query / logits | `output_dim: 128` = history 112 + user 16 | `logit_y = q·W[y] + b[y]` (+ optional candidate-signal terms). |
+| Source sequence encoder | defaults `encoder_dim` 32, `encoder_layers` 2, `attention_heads` 4, `ffn_dim` 128, `max_history` 50 → `SourceEncoder` in `src/model/blocks.py` | Four **separate** causal Transformers for sources **P / C / T / L** (shared position table; weights not shared). Post-norm ReLU FFN; no dropout. Phase-8 settings may raise `encoder_dim` / `encoder_layers`. |
+| Trajectory blocks | `history_widths: null` → `DEFAULT_HISTORY_WIDTHS` = `[12, 8×4, 8×6, 4×5]` = **112-d**; `interaction_dim` 8 | 16 gated interaction blocks (base + singles + pairs + triples + PCTL). |
+| User block | `user_dim: 16`, `user_mode`, `snapshot_dir` → `src/model/users.py` via `build_recommender` | **`lookup`** (default): trainable `Embedding`, row 0 = unknown/zero. **`none`**: always-zero user block (still 17-block query). **`gnn`**: frozen snapshot vectors + bias-free map into `user_dim`; needs a readable snapshot dir (auto-built when missing). |
+| Query / logits | default `output_dim: 128` = history 112 + user 16 | Must keep `output_dim = sum(history_widths) + user_dim`. `logit_y = q·W[y] + b[y]` (+ optional candidate-signal terms). |
+
+### `user_mode: gnn` (train-only user–user snapshot)
+
+Code: `src/data/user_gnn.py`, built by `scripts/prepare.py` / `scripts/run_all.py` / `scripts/build_user_gnn_snapshot.py` via `ensure_user_gnn_snapshots`.
+
+1. **Train rows only** — val/test check-ins never enter the graph.
+2. Each train user → binary set of visited venue ids.
+3. **Edge** between users `i,j` if `|P_i ∩ P_j| ≥ user_gnn_min_overlap`; weight = cosine overlap `inter / sqrt(|P_i|·|P_j|)`. Self-loops weight 1.
+4. Symmetric adjacency → degree-normalized `Ã`; LightGCN-style layer average of `Ã^k I` for `k=0..hops`; truncated SVD to `user_gnn_dim`; L2-normalize rows.
+5. Written as `prepared/user_gnn_snapshots/train-user-gnn-v1.npz` (`SNAPSHOT_VERSION=user_gnn_v1`). Cutoffs are 0 so every sample can read the static train graph; leakage control is train-only construction, not a per-`as_of` rebuild.
+6. At train time `SnapshotUserProvider` maps `uid` → frozen vector → linear map into `user_dim`.
 
 ---
 
 ## Candidate signal flags
 
-All default **false** in `configs/city.yaml`. Feature is raw count / kernel / mass; model multiplies by a learned scale. Counts use check-ins with unix time `≤ as_of`.
+All default **false** in `configs/city.yaml`. Feature is raw count / kernel / mass; model multiplies by a learned scale. Counts use check-ins with unix time `≤ as_of`. Authority: `SIGNAL_FLAGS` in `src/data/signals.py` (23 flags; no new signal flags since #18).
 
 | Flag | 含义（中文） | Key hyperparams (defaults) | In `all-early`? |
 |---|---|---|---|
@@ -75,7 +89,7 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | `use_cat_walk` | 2 跳游走，且只保留落入「上一 POI 多数品类」的边。 | hops 固定 2 | no |
 | `use_user_multihop` | 在**用户自己的**轨迹转移图上从上一 POI 多跳游走。 | `user_multihop_hops` 2 | no |
 
-`all-early` = `signals` 的 7 个旗标 + `use_transition` + `use_multihop`（共 9 个）。**故意关掉** `use_user_transition`、`use_user_recency`、`use_collab`、`use_pair`，以及一切 phase-4/5 旗标。
+`all-early` = `signals` 的 7 个旗标 + `use_transition` + `use_multihop`（共 9 个）。**故意关掉** `use_user_transition`、`use_user_recency`、`use_collab`、`use_pair`，以及一切 phase-4/5 旗标。`user_mode` 仍为 `lookup`。
 
 ---
 
@@ -91,7 +105,7 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | `signals` | popularity 两项 + `user_category`, `repeat`, `distance`, `hour_popularity`, `category_transition` | 习惯类信号，**无图** |
 | `graph` | `use_transition`, `use_multihop` | 仅全局图 |
 | `habits` | `user_popularity`, `repeat`, `distance`, `hour_popularity`, `category_transition`, `transition`, `user_transition`, `user_recency` | 无全局 popularity / multihop / user_category |
-| `all-early` | = `signals` + `transition` + `multihop` | 东京 Acc@1 最强子集（历史记录） |
+| `all-early` | = `signals` + `transition` + `multihop` | 东京 Acc@1 最强子集（历史记录；旧协议） |
 | `all` | = `all-early` + `user_transition` + `user_recency` | **不是**全部 SIGNAL_FLAGS；collab/pair/phase4–5 仍关 |
 | `fpmc` | `user_popularity` + `transition` | 个人频次 + 全局一跳 |
 | `probe` | `user_popularity`, `distance`, `transition`, `user_transition`, `user_recency`；`select_by: val`, `select_metric: recall@1`, `freeze_signal_scales: true`, `scale_init` 见 yaml | 冻结尺度，只训 SURD |
@@ -125,25 +139,62 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | Setting | 改动 |
 |---|---|
 | `testcontext` | `test_context: train_val` |
-| `select_test` | `select_by: test`, `select_metric: ndcg@10`, `eval_test_every_epoch: true`（相对当前全局默认：指标从 Acc@1 改为 NDCG@10） |
+| `select_test` | `select_by: test`, `select_metric: ndcg@10`, `eval_test_every_epoch: true`（相对当前全局默认：指标从 Acc@1 改为 NDCG@10；**不是** fair climb 对照） |
 
-### `all-early-*` combos
+### `all-early` + one lever（PR #19 / #23）
 
 每个文件 = **完整 `all-early` 九旗标** + **再开一个杠杆**（默认超参，除非注明）：
 
+| Setting | 额外打开 | 目的（climb-plan） |
+|---|---|---|
+| `all-early-shrink` | `use_user_shrink` | 稀疏用户次数向全局占比收缩 |
+| `all-early-ppr` | `use_ppr` | 从上一 POI 做软扩散（PPR） |
+| `all-early-user-multihop` | `use_user_multihop`（hops=2） | 个人轨迹图多跳 |
+| `all-early-user-transition` | `use_user_transition` | 补上 all-early 关掉的个人一跳 |
+| `all-early-user-recency` | `use_user_recency` | 补上全历史 recency |
+| `all-early-transition-decay` | `use_transition_decay` | 全局一跳时间衰减 |
+| `all-early-cat-walk` | `use_cat_walk` | 品类约束 2 跳 |
+| `all-early-user-gnn` | `user_mode: gnn`, `snapshot_dir: null`, `user_gnn_dim: 16`, `user_gnn_hops: 2`, `user_gnn_min_overlap: 1`, `user_gnn_seed: 0` | 用 train-only user–user GNN 快照替换 lookup 用户嵌入 |
+| `all-early-how` | `use_how` | 较低优先级，一杆先跑完再看 |
+| `all-early-tfidf` | `use_tfidf` | 同上 |
+| `all-early-session` | `use_session` | 同上 |
+| `all-early-knn` | `use_knn` | 同上 |
+
+### Multi-lever combos（PR #24；yaml 已在盘上）
+
+climb-plan：至少两个 one-lever 在 `protocol=sthgcn` 下超过 `all-early` 后再优先解读这些；队列里已列入。均为 **all-early 九旗标** + 下列额外键：
+
 | Setting | 额外打开 |
 |---|---|
-| `all-early-how` | `use_how` |
-| `all-early-tfidf` | `use_tfidf` |
-| `all-early-session` | `use_session` |
-| `all-early-knn` | `use_knn` |
-| `all-early-shrink` | `use_user_shrink` |
-| `all-early-ppr` | `use_ppr` |
-| `all-early-user-multihop` | `use_user_multihop`（`user_multihop_hops: 2`） |
-| `all-early-user-transition` | `use_user_transition` |
-| `all-early-user-recency` | `use_user_recency` |
-| `all-early-transition-decay` | `use_transition_decay` |
-| `all-early-cat-walk` | `use_cat_walk` |
+| `all-early-shrink-ppr` | `use_user_shrink` + `use_ppr` |
+| `all-early-user-transition-recency` | `use_user_transition` + `use_user_recency` |
+| `all-early-ppr-user-multihop` | `use_ppr` + `use_user_multihop` |
+| `all-early-shrink-user-gnn` | `use_user_shrink` + `user_mode: gnn`, `snapshot_dir: null`（GNN 超参用全局默认） |
+| `all-early-best3` | （尚未建 yaml；等三个最强一杆确定后命名） |
+
+### Phase 8 — capacity / dim levers（PR #25）
+
+每个都带 **all-early 九旗标**，再改容量；**不要**改 `city.yaml` / `base.yaml`。须满足 `output_dim = sum(history_widths) + user_dim`。
+
+| Setting | YAML 实际值 | 说明 |
+|---|---|---|
+| `enc64-q128` | `encoder_dim: 64`, `user_dim: 16`, `output_dim: 128` | 更宽源编码器；历史宽度与 query 宽不变（112+16） |
+| `enc64-user32-q144` | `encoder_dim: 64`, `user_dim: 32`, `output_dim: 144` | 更宽编码器 + 更宽用户块（112+32） |
+| `interaction-16` | `interaction_dim: 16` | 交互投影维；历史/`output_dim` 默认 |
+| `interaction-32` | `interaction_dim: 32` | 同上，维 32 |
+| `widths-x2-user32-q256` | `history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]`（=224）, `user_dim: 32`, `output_dim: 256` | 默认宽度×2 + 用户 32 |
+| `layers-4` | `encoder_layers: 4` | 更深因果编码器；维宽默认 |
+
+---
+
+## Queue scheduler and launch logs
+
+| Piece | Where | Behavior |
+|---|---|---|
+| Per-GPU cap | `scripts/run_all.py` `MAX_SURD_JOBS_PER_GPU = 3` | 每张物理 GPU 最多 3 个 SURD 作业（prepare/train/evaluate/worker）。 |
+| City launch log | `logs/<city>-launch.log` via `append_city_launch_log` | 一行：`[Asia/Tokyo ISO setting=<name> gpu=<id>] …`；跨进程 `flock` 追加。`run_all` 与队列调度器都写这里。 |
+| Tokyo queue | `scripts/tokyo_queue_scheduler.py` | 轮询 GPU 0–3，把空位填到 cap；状态 `results/tokyo/queue_scheduler_state.json`；停止：`touch results/tokyo/QUEUE_STOP`。仅当 `results/tokyo/<setting>/run.json` 为 `status=ok` **且** `protocol=sthgcn` 才跳过。队列空时从 climb-plan 补 setting。种子队列含 one-lever、multi-lever、Phase-8（见脚本 `SEED_QUEUE`）。 |
+| Manual run | `python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>` | 读 `configs/tokyo/<setting>.yaml`，写 `results/tokyo/<setting>/`。 |
 
 ---
 
@@ -152,4 +203,5 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 - 合并顺序：`city.yaml` ← `configs/<city>/base.yaml` ← `<setting>.yaml`。未写出的键保留上层默认。
 - 候选信号在 17 个 SURD 块之外，加在全词表 logits 上；`explain_one` 不含这些项。
 - `SIGNAL_FLAGS` 权威列表：`src/data/signals.py`。新旗标必须默认 false，并只在 setting yaml 打开。
-- 代码索引与更广的超参见 `docs/README.md`；东京实验叙事见 `climb-plan.md`。
+- Dim / GNN 杠杆同理：只在 setting yaml 打开；全局与 city base 保持 lookup + 默认维宽。
+- 代码索引与更广的超参见 `docs/README.md`；东京实验叙事与 combo 优先级见 `climb-plan.md`。
