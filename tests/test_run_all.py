@@ -293,6 +293,80 @@ class TestSummaryAndClimbHistory(unittest.TestCase):
             self.assertIn("protocol", lines[0])
             self.assertIn("select_metric", lines[0])
 
+    def test_climb_history_normalizes_mixed_width_rows(self):
+        import csv
+        from scripts.run_all import (
+            CLIMB_HISTORY_COLUMNS,
+            LEGACY_CLIMB_HISTORY_COLUMNS,
+            normalize_climb_history_csv,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "climb_history.csv"
+            new_header = list(CLIMB_HISTORY_COLUMNS)
+            legacy_header = list(LEGACY_CLIMB_HISTORY_COLUMNS)
+            legacy_row = [
+                "2026-12-06T02:48:59+09:00",
+                "all-early-cat-walk",
+                "ok",
+                "/tmp/config.yaml",
+                "transition,multihop,cat_walk",
+                "val",
+                "train",
+                "31",
+                "0.315",
+                "0.223",
+                "0.396",
+                "0.473",
+                "0.530",
+                "0.303",
+                "0.312",
+                "0.337",
+                "0.315",
+                "3566.3",
+                "2",
+                "",
+            ]
+            self.assertEqual(len(legacy_row), len(legacy_header))
+            good_row = {col: "" for col in new_header}
+            good_row.update(
+                {
+                    "timestamp": "2026-12-06T02:46:46+09:00",
+                    "setting": "popularity",
+                    "status": "ok",
+                    "protocol": "sthgcn",
+                    "select_by": "test",
+                    "select_metric": "recall@1",
+                    "test_context": "train",
+                    "remove_unseen_user_poi": "True",
+                    "best_epoch": "22",
+                    "test_acc@1": "0.206",
+                    "gpu": "0",
+                }
+            )
+            with open(path, "w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=new_header)
+                writer.writeheader()
+                writer.writerow(good_row)
+                # Simulate an old process appending a legacy-width row under the new header.
+                csv.writer(handle).writerow(legacy_row)
+            _, rewritten = normalize_climb_history_csv(path)
+            self.assertTrue(rewritten)
+            with open(path, encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["setting"], "popularity")
+            self.assertEqual(rows[0]["protocol"], "sthgcn")
+            self.assertEqual(rows[1]["setting"], "all-early-cat-walk")
+            self.assertEqual(rows[1]["select_by"], "val")
+            self.assertEqual(rows[1]["test_context"], "train")
+            self.assertEqual(rows[1]["best_epoch"], "31")
+            self.assertEqual(rows[1]["protocol"], "")
+            self.assertEqual(rows[1]["select_metric"], "")
+            self.assertEqual(rows[1]["test_acc@1"], "0.223")
+            backups = list(Path(tmp).glob("climb_history.bak-schema-*.csv"))
+            self.assertEqual(len(backups), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

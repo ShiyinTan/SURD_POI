@@ -784,6 +784,30 @@ CLIMB_HISTORY_COLUMNS = (
     "error",
 )
 
+# Pre-STHGCN climb_history schema (no protocol / select_metric / remove_unseen / best_selection).
+LEGACY_CLIMB_HISTORY_COLUMNS = (
+    "timestamp",
+    "setting",
+    "status",
+    "config",
+    "signals",
+    "select_by",
+    "test_context",
+    "best_epoch",
+    "best_ndcg@10",
+    "test_acc@1",
+    "test_acc@5",
+    "test_acc@10",
+    "test_acc@20",
+    "test_mrr",
+    "test_ndcg@5",
+    "test_ndcg@10",
+    "validation_ndcg@10",
+    "seconds_total",
+    "gpu",
+    "error",
+)
+
 
 def collect_run_reports(out_dir):
     """Load every results/<city>/<setting>/run.json under out_dir."""
@@ -842,6 +866,65 @@ def climb_history_row(report):
     }
 
 
+def _climb_row_from_values(header, values):
+    """Map a CSV row (possibly legacy-width) onto CLIMB_HISTORY_COLUMNS."""
+    columns = list(CLIMB_HISTORY_COLUMNS)
+    if list(header) == columns and len(values) >= len(columns):
+        return {col: values[i] for i, col in enumerate(columns)}
+    if list(header) == columns and len(values) == len(LEGACY_CLIMB_HISTORY_COLUMNS):
+        # New header already present, but a legacy-width body row was appended under it.
+        header = list(LEGACY_CLIMB_HISTORY_COLUMNS)
+    if not header or list(header) == list(LEGACY_CLIMB_HISTORY_COLUMNS) or (
+        len(values) == len(LEGACY_CLIMB_HISTORY_COLUMNS) and len(header) != len(values)
+    ):
+        legacy = list(LEGACY_CLIMB_HISTORY_COLUMNS)
+        raw = {legacy[i]: values[i] if i < len(values) else "" for i in range(len(legacy))}
+        return {col: raw.get(col, "") for col in columns}
+    raw = {header[i]: values[i] for i in range(min(len(header), len(values)))}
+    return {col: raw.get(col, "") for col in columns}
+
+
+def normalize_climb_history_csv(path):
+    """Rewrite climb_history.csv to the current schema without dropping rows.
+
+    Handles: legacy 20-column files, mixed-width bodies under a new header, and
+    duplicate header lines. Returns (path, rewritten).
+    """
+    path = Path(path)
+    columns = list(CLIMB_HISTORY_COLUMNS)
+    if not path.is_file() or path.stat().st_size == 0:
+        return path, False
+    with open(path, encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle))
+    if not rows:
+        return path, False
+    header = rows[0]
+    body = []
+    needs_rewrite = list(header) != columns
+    for values in rows[1:]:
+        if not values or values == columns or values == list(LEGACY_CLIMB_HISTORY_COLUMNS):
+            needs_rewrite = True
+            continue
+        if len(values) != len(columns):
+            needs_rewrite = True
+        body.append(_climb_row_from_values(header, values))
+    if not needs_rewrite:
+        return path, False
+    stamp = tokyo_now().replace(":", "").replace("+", "")
+    backup = path.with_name(f"{path.stem}.bak-schema-{stamp}{path.suffix}")
+    if not backup.is_file():
+        path.replace(backup)
+    else:
+        backup = path.with_name(f"{path.stem}.bak-schema-{stamp}-{os.getpid()}{path.suffix}")
+        path.replace(backup)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        for row in body:
+            writer.writerow(row)
+    return path, True
+
+
 def append_climb_history(city_root, report):
     """Append one finished run into results/<city>/climb_history.csv."""
     city_root = Path(city_root)
@@ -849,22 +932,31 @@ def append_climb_history(city_root, report):
     path = city_root / "climb_history.csv"
     row = climb_history_row(report)
     columns = list(CLIMB_HISTORY_COLUMNS)
-    # Old-protocol CSVs lack protocol/select_metric columns. Rotate them aside once.
-    if path.is_file() and path.stat().st_size > 0:
-        with open(path, encoding="utf-8", newline="") as handle:
-            existing = next(csv.reader(handle), [])
-        if existing and existing != columns:
-            legacy = city_root / "climb_history_pre_sthgcn.csv"
-            if not legacy.is_file():
-                path.replace(legacy)
-            else:
-                path.unlink()
-    write_header = not path.is_file() or path.stat().st_size == 0
-    with open(path, "a", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
-        if write_header:
-            writer.writeheader()
-        writer.writerow(row)
+    lock_path = city_root / "climb_history.csv.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_handle:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        try:
+            # Full legacy file (old header): rotate aside once, keep a copy.
+            if path.is_file() and path.stat().st_size > 0:
+                with open(path, encoding="utf-8", newline="") as handle:
+                    existing = next(csv.reader(handle), [])
+                if existing == list(LEGACY_CLIMB_HISTORY_COLUMNS):
+                    legacy = city_root / "climb_history_pre_sthgcn.csv"
+                    if not legacy.is_file():
+                        path.replace(legacy)
+                    else:
+                        stamp = tokyo_now().replace(":", "").replace("+", "")
+                        path.replace(city_root / f"climb_history_pre_sthgcn.{stamp}.csv")
+                else:
+                    normalize_climb_history_csv(path)
+            write_header = not path.is_file() or path.stat().st_size == 0
+            with open(path, "a", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+                if write_header:
+                    writer.writeheader()
+                writer.writerow(row)
+        finally:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
     return path
 
 
