@@ -1,0 +1,14 @@
+# tokyo, setting enc64-q128. all-early signals + wider encoder, same query width.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+encoder_dim: 64
+user_dim: 16
+output_dim: 128
