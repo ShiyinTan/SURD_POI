@@ -154,6 +154,7 @@ class CandidateSignals(nn.Module):
         self.ppr_alpha = float(cfg.get("ppr_alpha", 0.5))
         self.ppr_iters = int(cfg.get("ppr_iters", 10))
         self.trans_decay_hours = float(cfg.get("trans_decay_hours", 24))
+        self.user_multihop_hops = int(cfg.get("user_multihop_hops", 2))
         self.offset_hours = float(cfg["utc_offset_hours"])
         inits = cfg.get("scale_init") or {}
         for flag, enabled in self.use.items():
@@ -316,6 +317,30 @@ class CandidateSignals(nn.Module):
                 for stamp, src in zip(as_of, window["last_poi"])
             ]
             out["use_cat_walk"] = _tensor(rows, device)
+        if self.use["use_user_multihop"]:
+            hops = self.user_multihop_hops
+            rows = []
+            for row, stamp, user, src in zip(range(len(as_of)), as_of, uid, window["last_poi"]):
+                if not window["added_edges"][row]:
+                    counts = index.user_multihop_counts(int(user), int(stamp), int(src), hops)
+                else:
+                    # Walk on this user's trail graph plus current-window edges.
+                    adj = [list(zip(dest.tolist(), weight.tolist())) for dest, weight in index._user_adjacency(int(user), int(stamp))]
+                    for edge_src, edge_dst, _edge_cat, _edge_prev2, _gap in window["added_edges"][row]:
+                        if int(edge_src) >= 0:
+                            adj[int(edge_src)].append((int(edge_dst), 1.0))
+                    mass = np.zeros(index.n_poi, np.float32)
+                    if int(src) >= 0:
+                        mass[int(src)] = 1.0
+                    for _step in range(int(hops)):
+                        nxt = np.zeros(index.n_poi, np.float32)
+                        for node in np.flatnonzero(mass):
+                            for dst, weight in adj[int(node)]:
+                                nxt[int(dst)] += mass[int(node)] * float(weight)
+                        mass = nxt
+                    counts = mass
+                rows.append(np.log1p(counts))
+            out["use_user_multihop"] = _tensor(rows, device)
         return out
 
     def forward(self, batch, index):

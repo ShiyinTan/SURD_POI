@@ -41,6 +41,7 @@ SIGNAL_FLAGS = (
     "use_ppr",
     "use_transition_decay",
     "use_cat_walk",
+    "use_user_multihop",
 )
 
 
@@ -198,6 +199,44 @@ class SignalIndex:
             return feat
 
         return self._memo(("utr", int(uid), int(as_of), int(source)), build)
+
+    def _user_adjacency(self, uid, as_of):
+        """This user's one-hop trail graph: source POI -> (dests, raw counts)."""
+        empty = (np.zeros(0, np.int64), np.zeros(0, np.float32))
+        rows = [empty] * self.n_poi
+        start, stop = self._user_stop(uid, as_of)
+        if start == stop:
+            return rows
+        weights = defaultdict(lambda: defaultdict(float))
+        for src, dst in zip(self.user_src[start:stop].tolist(), self.user_poi[start:stop].tolist()):
+            if int(src) < 0:
+                continue
+            weights[int(src)][int(dst)] += 1.0
+        for src, dests in weights.items():
+            items = sorted(dests.items())
+            rows[src] = (
+                np.asarray([dst for dst, _weight in items], dtype=np.int64),
+                np.asarray([weight for _dst, weight in items], dtype=np.float32),
+            )
+        return rows
+
+    def user_multihop_counts(self, uid, as_of, source, hops):
+        """`hops`-step walk on this user's own trail transition graph from `source`."""
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(source) < 0 or int(hops) < 1 or int(uid) <= 0:
+            return feat
+        adj = self._user_adjacency(uid, as_of)
+        mass = np.zeros(self.n_poi, np.float32)
+        mass[int(source)] = 1.0
+        for _step in range(int(hops)):
+            nxt = np.zeros(self.n_poi, np.float32)
+            for row in np.flatnonzero(mass):
+                dest, weight = adj[int(row)]
+                if dest.size == 0:
+                    continue
+                nxt[dest] += mass[int(row)] * weight
+            mass = nxt
+        return mass
 
     def user_recency(self, uid, as_of, decay):
         """decay ** steps since this user's last visit to each POI. The latest visit is 1."""

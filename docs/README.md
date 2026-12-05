@@ -73,6 +73,8 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `ppr_alpha` | 0.5 | PPR restart probability |
 | `ppr_iters` | 10 | PPR iterations |
 | `trans_decay_hours` | 24 | decay timescale for `use_transition_decay` |
+| `use_user_multihop` | false | log1p walk on this user's own trail graph from the last POI |
+| `user_multihop_hops` | 2 | hop count for `use_user_multihop` |
 | `test_context` | `train` | `train_val` lets test histories and test signal tables read train and validation |
 | `select_by` | `val` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric` |
 | `select_metric` | `ndcg@10` | `ndcg@5`, `recall@1`, or `recall@5`. Recall@K is Acc@K |

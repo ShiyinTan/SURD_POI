@@ -1,0 +1,4 @@
+# tokyo, setting user-multihop. This user's trail multi-hop walk. Flag alone.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_user_multihop: true
+user_multihop_hops: 2

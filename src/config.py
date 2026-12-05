@@ -144,6 +144,10 @@ def load_config(path):
             raise ValueError("ppr_iters must be an integer >= 1")
     if "trans_decay_hours" in cfg and float(cfg["trans_decay_hours"]) <= 0.0:
         raise ValueError("trans_decay_hours must be positive")
+    if "user_multihop_hops" in cfg:
+        hops = cfg["user_multihop_hops"]
+        if isinstance(hops, bool) or int(hops) < 2:
+            raise ValueError("user_multihop_hops must be an integer >= 2")
     return cfg
 
 
