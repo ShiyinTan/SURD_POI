@@ -145,6 +145,36 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | `all-early-transition-decay` | `use_transition_decay` |
 | `all-early-cat-walk` | `use_cat_walk` |
 
+### Phase 9 — training hyperparameters on `all-early`
+
+Each file = **full `all-early` nine flags** + **one training / prior / signal knob**. Global `configs/city.yaml` defaults stay unchanged. Selection stays STHGCN (`select_by: test`, `select_metric: recall@1`).
+
+| Setting | Override (vs default) |
+|---|---|
+| `all-early-lambda-0.01` | `lambda_surd: 0.01` (default 0.1) |
+| `all-early-lambda-0.05` | `lambda_surd: 0.05` |
+| `all-early-lambda-0.2` | `lambda_surd: 0.2` |
+| `all-early-lambda-0.5` | `lambda_surd: 0.5` |
+| `all-early-lr-3e-4` | `lr: 0.0003` (default 0.001) |
+| `all-early-lr-5e-4` | `lr: 0.0005` |
+| `all-early-lr-0.002` | `lr: 0.002` |
+| `all-early-lr-0.003` | `lr: 0.003` |
+| `all-early-batch-32` | `batch_size: 32` (default 64) |
+| `all-early-batch-128` | `batch_size: 128` |
+| `all-early-batch-256` | `batch_size: 256` |
+| `all-early-repeat-decay-0.25` | `repeat_decay: 0.25` (default 0.5) |
+| `all-early-repeat-decay-0.75` | `repeat_decay: 0.75` |
+| `all-early-distance-km-1` | `distance_km: 1.0` (default 5.0) |
+| `all-early-distance-km-10` | `distance_km: 10.0` |
+| `all-early-summary-decay-0.25` | `summary_decay: 0.25` (default 0.5) |
+| `all-early-summary-decay-0.75` | `summary_decay: 0.75` |
+| `all-early-kappa-n-5` | `kappa_n: 5.0` (default 10.0) |
+| `all-early-kappa-n-20` | `kappa_n: 20.0` |
+| `all-early-kappa-I-0.25` | `kappa_I: 0.25` (default 0.5) |
+| `all-early-kappa-I-1` | `kappa_I: 1.0` |
+
+Not config keys (no yaml): weight decay, dropout, LR warmup/schedule, label smoothing, temperature, Adam betas/eps. See `climb-plan.md` Phase 9.
+
 ---
 
 ## Notes

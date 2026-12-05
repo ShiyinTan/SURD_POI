@@ -21,7 +21,7 @@ The yaml overlays `configs/tokyo/base.yaml`, which overlays `configs/city.yaml`.
 
 Runs that finished before this layout kept their files under `results/hillclimb/tokyo/runs/<name>/`. Those paths are listed on the entry. Do not copy them into git, and do not rerun the entry to fill `results/tokyo/<setting>/`.
 
-A numeric range on an entry is not a search to start now. After that entry's default improves Acc@1, Acc@5, or NDCG@5 on the tracked metric, try the range one value at a time, each value in its own yaml. Do not grid `lr`, `epochs`, or `batch_size`. Dim and width candidates below are one setting each, not a grid.
+A numeric range on an entry is not a search to start now. After that entry's default improves Acc@1, Acc@5, or NDCG@5 on the tracked metric, try the range one value at a time, each value in its own yaml. Do not change `epochs` or `early_stop_patience` (global budget). Dim / width candidates (Phase 8) and training-hyperparameter candidates (Phase 9) are one setting yaml each, not a free search grid.
 
 `use_collab` and `use_pair` read the v2 user tables (`user_poi`, `user_src`). They do not bump `SIGNAL_VERSION` and do not need a new `signals_*.npz`.
 
@@ -412,9 +412,87 @@ Double every default history width (`[24, 16×4, 16×6, 8×5]` = 224) and set `u
 - Config: `configs/tokyo/layers-4.yaml`
 - Results: `results/tokyo/layers-4/`
 
+## Phase 9 — training hyperparameters
+
+One knob per setting yaml on the **`all-early`** signal stack under the STHGCN fair protocol (`select_by: test`, `select_metric: recall@1` / Acc@1). Global defaults in `configs/city.yaml` stay unchanged; only these setting yamls override. Do not change `epochs` or `early_stop_patience`. The Tokyo queue scheduler (`scripts/tokyo_queue_scheduler.py`, PR #25) discovers settings from `SEED_QUEUE` and from `configs/tokyo/<setting>.yaml` mentions in this plan when the queue empties.
+
+Loss = full-vocab cross-entropy + `lambda_surd` × SURD prior KL (`src/model/objectives.py` `training_step`). Optimizer is plain Adam on `lr` only (`scripts/train.py`).
+
+### Tunable keys (real config / code defaults)
+
+| Key | Current default | Candidate values | Tune on | Setting yamls |
+|---|---|---|---|---|
+| `lambda_surd` | `0.1` | `0.01`, `0.05`, `0.2`, `0.5` | `all-early` | `all-early-lambda-0.01`, `all-early-lambda-0.05`, `all-early-lambda-0.2`, `all-early-lambda-0.5` |
+| `lr` | `0.001` | `3e-4`, `5e-4`, `0.002`, `0.003` | `all-early` | `all-early-lr-3e-4`, `all-early-lr-5e-4`, `all-early-lr-0.002`, `all-early-lr-0.003` |
+| `batch_size` | `64` | `32`, `128`, `256` | `all-early` | `all-early-batch-32`, `all-early-batch-128`, `all-early-batch-256` |
+| `repeat_decay` | `0.5` | `0.25`, `0.75` | `all-early` (`use_repeat`) | `all-early-repeat-decay-0.25`, `all-early-repeat-decay-0.75` |
+| `distance_km` | `5.0` | `1.0`, `10.0` | `all-early` (`use_distance`) | `all-early-distance-km-1`, `all-early-distance-km-10` |
+| `summary_decay` | `0.5` | `0.25`, `0.75` | `all-early` | `all-early-summary-decay-0.25`, `all-early-summary-decay-0.75` |
+| `kappa_n` | `10.0` | `5.0`, `20.0` | `all-early` | `all-early-kappa-n-5`, `all-early-kappa-n-20` |
+| `kappa_I` | `0.5` | `0.25`, `1.0` | `all-early` | `all-early-kappa-I-0.25`, `all-early-kappa-I-1` |
+
+`kappa_*` / `summary_decay` affect prepare (prior / quantizer); the queue launches with `--reprepare`. `repeat_decay` and `distance_km` are signal knobs already used by the all-early stack.
+
+### lambda_surd
+
+SURD auxiliary weight on the prior KL. Default `0.1`.
+
+- `lambda_surd: 0.01` — Config: `configs/tokyo/all-early-lambda-0.01.yaml` — Results: `results/tokyo/all-early-lambda-0.01/`
+- `lambda_surd: 0.05` — Config: `configs/tokyo/all-early-lambda-0.05.yaml` — Results: `results/tokyo/all-early-lambda-0.05/`
+- `lambda_surd: 0.2` — Config: `configs/tokyo/all-early-lambda-0.2.yaml` — Results: `results/tokyo/all-early-lambda-0.2/`
+- `lambda_surd: 0.5` — Config: `configs/tokyo/all-early-lambda-0.5.yaml` — Results: `results/tokyo/all-early-lambda-0.5/`
+
+### lr
+
+Adam learning rate. No schedule or warmup is wired.
+
+- `lr: 0.0003` — Config: `configs/tokyo/all-early-lr-3e-4.yaml` — Results: `results/tokyo/all-early-lr-3e-4/`
+- `lr: 0.0005` — Config: `configs/tokyo/all-early-lr-5e-4.yaml` — Results: `results/tokyo/all-early-lr-5e-4/`
+- `lr: 0.002` — Config: `configs/tokyo/all-early-lr-0.002.yaml` — Results: `results/tokyo/all-early-lr-0.002/`
+- `lr: 0.003` — Config: `configs/tokyo/all-early-lr-0.003.yaml` — Results: `results/tokyo/all-early-lr-0.003/`
+
+### batch_size
+
+Train / eval batch size for `iter_batches`.
+
+- `batch_size: 32` — Config: `configs/tokyo/all-early-batch-32.yaml` — Results: `results/tokyo/all-early-batch-32/`
+- `batch_size: 128` — Config: `configs/tokyo/all-early-batch-128.yaml` — Results: `results/tokyo/all-early-batch-128/`
+- `batch_size: 256` — Config: `configs/tokyo/all-early-batch-256.yaml` — Results: `results/tokyo/all-early-batch-256/`
+
+### repeat_decay / distance_km
+
+Embedding-adjacent signal knobs on the all-early stack.
+
+- `repeat_decay: 0.25` — Config: `configs/tokyo/all-early-repeat-decay-0.25.yaml` — Results: `results/tokyo/all-early-repeat-decay-0.25/`
+- `repeat_decay: 0.75` — Config: `configs/tokyo/all-early-repeat-decay-0.75.yaml` — Results: `results/tokyo/all-early-repeat-decay-0.75/`
+- `distance_km: 1.0` — Config: `configs/tokyo/all-early-distance-km-1.yaml` — Results: `results/tokyo/all-early-distance-km-1/`
+- `distance_km: 10.0` — Config: `configs/tokyo/all-early-distance-km-10.yaml` — Results: `results/tokyo/all-early-distance-km-10/`
+
+### summary_decay / kappa_n / kappa_I
+
+Prior / quantizer regularization knobs (`src/data/surd.py`).
+
+- `summary_decay: 0.25` — Config: `configs/tokyo/all-early-summary-decay-0.25.yaml` — Results: `results/tokyo/all-early-summary-decay-0.25/`
+- `summary_decay: 0.75` — Config: `configs/tokyo/all-early-summary-decay-0.75.yaml` — Results: `results/tokyo/all-early-summary-decay-0.75/`
+- `kappa_n: 5.0` — Config: `configs/tokyo/all-early-kappa-n-5.yaml` — Results: `results/tokyo/all-early-kappa-n-5/`
+- `kappa_n: 20.0` — Config: `configs/tokyo/all-early-kappa-n-20.yaml` — Results: `results/tokyo/all-early-kappa-n-20/`
+- `kappa_I: 0.25` — Config: `configs/tokyo/all-early-kappa-I-0.25.yaml` — Results: `results/tokyo/all-early-kappa-I-0.25/`
+- `kappa_I: 1.0` — Config: `configs/tokyo/all-early-kappa-I-1.yaml` — Results: `results/tokyo/all-early-kappa-I-1/`
+
+### Not wired (no setting yaml)
+
+These are not config keys today; do not invent unused overrides:
+
+- **weight decay** — `torch.optim.Adam(trainable, lr=…)` in `scripts/train.py` has no `weight_decay` (effective 0).
+- **dropout** — source encoders keep dropout off (`docs/README.md` / `SourceEncoder`).
+- **LR schedule / warmup** — none; constant `lr`.
+- **label smoothing / temperature** — `F.cross_entropy(logits, batch.y)` with no smoothing or logit temperature.
+- **optimizer family / betas / eps** — hardcoded Adam defaults beyond `lr`.
+- **`id_hash_dim` / `n_clusters` / `hash_seed`** — prepare knobs; left at global defaults for this phase (change would rebuild the quantizer layout).
+
 ## Not in this climb
 
-- A grid on `lr`, `epochs`, or `batch_size`. Listed dim/width settings above are one yaml each, not a search grid.
+- A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8 dim settings and Phase 9 hparam settings are one yaml each, not a combinatorial search.
 - Turning a flag or capacity change on in `configs/city.yaml` or `configs/tokyo/base.yaml` before the user adopts it.
 - `select_metric: ndcg@10` with `select_by: test` as the reported comparison (the `select_test` setting). Fair climb selection is test Acc@1 (PR #21). Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
 - `test_context: train_val` as the reported comparison. Config: `configs/tokyo/testcontext.yaml`. Results: `results/tokyo/testcontext/`. Do not launch it for this climb.
@@ -436,4 +514,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. Each finished run appends a row to `results/tokyo/climb_history.csv`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-Phase 3 `fpmc` scored and missed STHGCN. Phase 4 finished (missed STHGCN). Phase 5 (`ppr`, `transition-decay`, `cat-walk` + variants) launching.
+Phase 3 `fpmc` scored and missed STHGCN. Phase 4 finished (missed STHGCN). Phase 5 (`ppr`, `transition-decay`, `cat-walk` + variants) launching. Phase 9 hparam settings are registered for the Tokyo queue scheduler (no server runs from this change).
