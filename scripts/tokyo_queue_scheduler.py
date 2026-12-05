@@ -90,28 +90,44 @@ def protocol_ok(setting: str) -> bool:
     return report.get("status") == "ok" and report.get("protocol") == "sthgcn"
 
 
-def running_settings() -> dict[str, int]:
-    """setting -> gpu for live run_all workers/launchers."""
-    out: dict[str, int] = {}
+def _cmdline(pid: int) -> str:
     try:
-        raw = subprocess.check_output(["ps", "-eo", "pid,args"], text=True)
-    except subprocess.CalledProcessError:
-        return out
-    for line in raw.splitlines():
-        if "scripts/run_all.py" not in line or CITY not in line:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return ""
+    return raw.replace(b"\x00", b" ").decode("utf-8", "replace")
+
+
+def _is_surd_cmd(cmd: str) -> bool:
+    return ("scripts/run_all.py" in cmd or "scripts/train.py" in cmd or "scripts/prepare.py" in cmd) and (
+        CITY in cmd or "SURD_POI" in cmd
+    )
+
+
+def running_settings() -> dict[str, int]:
+    """setting -> gpu for live run_all workers/launchers (full /proc cmdline)."""
+    out: dict[str, int] = {}
+    proc = Path("/proc")
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        cmd = _cmdline(int(entry.name))
+        if "scripts/run_all.py" not in cmd:
+            continue
+        if CITY not in cmd and f"results/{CITY}" not in cmd:
             continue
         setting = None
         gpu = None
-        m = re.search(r"--setting\s+(\S+)", line)
+        m = re.search(r"--setting\s+(\S+)", cmd)
         if m:
             setting = m.group(1)
-        m = re.search(r"/results/tokyo/([^/\s]+)/", line)
+        m = re.search(rf"/results/{CITY}/([^/\s]+)/", cmd)
         if m and setting is None:
             setting = m.group(1)
-        m = re.search(r"--gpus?\s+(\d+)", line)
+        m = re.search(r"--gpus?\s+(\d+)", cmd)
         if m:
             gpu = int(m.group(1))
-        m = re.search(r"--gpu\s+(\d+)", line)
+        m = re.search(r"--gpu\s+(\d+)", cmd)
         if m:
             gpu = int(m.group(1))
         if setting:
@@ -119,8 +135,28 @@ def running_settings() -> dict[str, int]:
     return out
 
 
+def worker_gpu_counts() -> dict[int, int]:
+    """One count per live run_all --worker on each GPU."""
+    counts = {g: 0 for g in GPUS}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        cmd = _cmdline(int(entry.name))
+        if "scripts/run_all.py" not in cmd or "--worker" not in cmd:
+            continue
+        if CITY not in cmd and f"results/{CITY}" not in cmd:
+            continue
+        m = re.search(r"--gpu\s+(\d+)", cmd)
+        if not m:
+            continue
+        g = int(m.group(1))
+        if g in counts:
+            counts[g] += 1
+    return counts
+
+
 def gpu_job_counts() -> dict[int, int]:
-    """Prefer seat files; fall back to counting run_all workers pinned to each GPU."""
+    """Count live SURD workers per GPU; drop stale seat files."""
     counts = {g: 0 for g in GPUS}
     seat_root = Path("/tmp/surd_poi_gpu_slots")
     for g in GPUS:
@@ -134,22 +170,17 @@ def gpu_job_counts() -> dict[int, int]:
                 pid = int(f.name)
             except ValueError:
                 continue
-            try:
-                os.kill(pid, 0)
-                counts[g] += 1
-            except OSError:
+            cmd = _cmdline(pid)
+            if not cmd or not _is_surd_cmd(cmd):
                 try:
                     f.unlink()
                 except OSError:
                     pass
-    # If seats under-count (stale empty) but ps shows workers, trust the larger count.
-    running = running_settings()
-    by_gpu: dict[int, int] = {g: 0 for g in GPUS}
-    for setting, gpu in running.items():
-        if gpu in by_gpu:
-            by_gpu[gpu] += 1
+                continue
+            counts[g] += 1
+    workers = worker_gpu_counts()
     for g in GPUS:
-        counts[g] = max(counts[g], by_gpu[g])
+        counts[g] = max(counts[g], workers[g])
     return counts
 
 
