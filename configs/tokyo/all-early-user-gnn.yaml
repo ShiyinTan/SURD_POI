@@ -1,0 +1,19 @@
+# tokyo, setting all-early-user-gnn. all-early signal stack plus user_mode: gnn.
+# Snapshot is a train-only user–user graph (co-visited POI cosine + LightGCN/SVD).
+# prepare / run_all build prepared/user_gnn_snapshots when missing.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+user_mode: gnn
+snapshot_dir: null
+user_gnn_dim: 16
+user_gnn_hops: 2
+user_gnn_min_overlap: 1
+user_gnn_seed: 0

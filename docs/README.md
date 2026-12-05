@@ -27,7 +27,11 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `user_dim` | 16 | user block. Outside the SURD norm |
 | `user_mode` | `lookup` | `build_recommender`: `lookup`, `gnn`, or `none` |
 | `output_dim` | 128 | must equal `sum(history_widths) + user_dim` |
-| `snapshot_dir` | null | `load_snapshot_dir` when `user_mode` is `gnn` |
+| `snapshot_dir` | null | `load_snapshot_dir` when `user_mode` is `gnn`. null → `prepared/user_gnn_snapshots` |
+| `user_gnn_dim` | 16 | train-only user–user snapshot width. Ignored unless `user_mode` is `gnn` |
+| `user_gnn_hops` | 2 | LightGCN-style propagation depth before truncated SVD |
+| `user_gnn_min_overlap` | 1 | shared-POI minimum for a user–user edge |
+| `user_gnn_seed` | 0 | reserved seed for the snapshot builder (SVD path is already deterministic) |
 | `lambda_surd` | 0.1 | `training_step` |
 | `batch_size` | 64 | `iter_batches`. Batches are sorted by `(target_time, event_key)` |
 | `lr` | 0.001 | Adam in `scripts/train.py` |
@@ -126,7 +130,7 @@ A count at `as_of` includes check-ins with time `<= as_of`. The target is later,
 
 `test_context: train_val` also builds each test example's history from that user's train and validation check-ins before the target, then the test trail, truncated to `max_history`. Train and validation examples stay inside their own split. Edges do not cross from train into validation. Prepare and train have to use the same config: the extended history is stored in `examples.pt`, and a later yaml cannot put it back.
 
-Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits`, `all`, `all-early`, `probe`, `user_category_transition`, `collab` (that flag alone), `pair` (that flag alone), `fpmc` (user frequency plus the global one-hop), and `tfidf` (user vs global log1p contrast). `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off. `use_collab`, `use_pair`, and `use_tfidf` read the existing v2 user tables, so they do not need a new `signals_*.npz`. The order of Tokyo runs is `climb-plan.md`.
+Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `popularity`, `signals`, `graph`, `testcontext`, and `select_test` for beijing, shanghai, tokyo, palembang, and melbourne. Tokyo also has `habits`, `all`, `all-early`, `all-early-user-gnn` (`user_mode: gnn` on the all-early stack), `probe`, `user_category_transition`, `collab` (that flag alone), `pair` (that flag alone), `fpmc` (user frequency plus the global one-hop), and `tfidf` (user vs global log1p contrast). `configs/city.yaml` and `configs/<city>/base.yaml` keep every new flag off and keep `user_mode: lookup`. `use_collab`, `use_pair`, and `use_tfidf` read the existing v2 user tables, so they do not need a new `signals_*.npz`. For `user_mode: gnn`, `scripts/prepare.py` / `scripts/run_all.py` build a train-only user–user snapshot under `prepared/user_gnn_snapshots` when missing (`scripts/build_user_gnn_snapshot.py`). The order of Tokyo runs is `climb-plan.md`.
 
 ## Protocol
 
@@ -152,6 +156,7 @@ Turn a flag on in `configs/<city>/<setting>.yaml`. The small-city settings are `
 | Source Transformer | `src/model/blocks.py` | `SourceEncoder`, `CausalEncoder`, `EncoderLayer` |
 | 16 gated trajectory blocks | `src/model/blocks.py` | `InteractionBlocks` |
 | User lookup / frozen graph snapshots | `src/model/users.py` | `LookupUserProvider`, `SnapshotUserProvider`, `SnapshotStore.latest` |
+| Train-only user–user GNN snapshot | `src/data/user_gnn.py` | `write_train_snapshot`, `ensure_user_gnn_snapshots` |
 | Query, `W`, `b`, per-POI explanation | `src/model/recommender.py` | `encode_query`, `forward`, `explain_one` |
 | Cross-entropy and SURD KL | `src/model/objectives.py` | `training_step`, `prior_loss`, `PriorDecoder` |
 | Time and location layout | `src/data/features.py` | `TIME_FIELDS`, `LOC_FIELDS`, `prefix_arrays` |

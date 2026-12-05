@@ -532,6 +532,7 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
         "select_by": cfg.get("select_by", "test"),
         "select_metric": cfg.get("select_metric", "recall@1"),
         "eval_test_every_epoch": bool(cfg.get("eval_test_every_epoch", False)),
+        "user_mode": cfg.get("user_mode"),
         "status": "ok",
         "device": None,
         "started_at_tokyo": tokyo_now(),
@@ -550,7 +551,10 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
     sampler.start()
     started = time.perf_counter()
     try:
+        from src.data.user_gnn import ensure_user_gnn_snapshots, snapshot_dir_for, snapshot_ready
+
         stage = time.perf_counter()
+        splits = None
         if prepared_ready(prepared) and not reprepare:
             report["prepare"] = "skipped"
         else:
@@ -562,6 +566,33 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
                 )
             prepare(cfg, splits, prepared)
             report["prepare"] = "ran"
+        # user_mode: gnn needs a train-only snapshot even when prepare was skipped.
+        if cfg.get("user_mode") == "gnn":
+            snap_dir = snapshot_dir_for(cfg, prepared)
+            if not snapshot_ready(snap_dir):
+                if splits is None:
+                    if synthetic:
+                        splits = make_synthetic_splits(cfg["seed"])
+                    else:
+                        splits = load_city_tabular(
+                            cfg["dataset_id"],
+                            cfg["dataset_config"],
+                            cfg.get("revision"),
+                            cfg["category_field"],
+                        )
+                cfg = ensure_user_gnn_snapshots(cfg, prepared, splits["train"], force=False)
+                if report["prepare"] == "skipped":
+                    report["prepare"] = "snapshot"
+            else:
+                cfg = dict(cfg)
+                cfg["snapshot_dir"] = str(snap_dir)
+            with open(config_path, "w", encoding="utf-8") as handle:
+                yaml.safe_dump(cfg, handle, sort_keys=False)
+            prepared_cfg = prepared / "config.yaml"
+            if prepared_cfg.is_file():
+                with open(prepared_cfg, "w", encoding="utf-8") as handle:
+                    yaml.safe_dump(cfg, handle, sort_keys=False)
+            report["snapshot_dir"] = cfg.get("snapshot_dir")
         report["seconds"]["prepare"] = time.perf_counter() - stage
 
         manifest_path = prepared / "manifest.json"

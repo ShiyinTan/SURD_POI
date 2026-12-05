@@ -83,6 +83,22 @@ def load_config(path):
         raise KeyError(f"config missing {missing}")
     if cfg["user_mode"] not in ("lookup", "gnn", "none"):
         raise ValueError("user_mode must be lookup, gnn, or none")
+    if "user_gnn_dim" in cfg:
+        dim = cfg["user_gnn_dim"]
+        if isinstance(dim, bool) or int(dim) < 1:
+            raise ValueError("user_gnn_dim must be an integer >= 1")
+    if "user_gnn_hops" in cfg:
+        hops = cfg["user_gnn_hops"]
+        if isinstance(hops, bool) or int(hops) < 0:
+            raise ValueError("user_gnn_hops must be an integer >= 0")
+    if "user_gnn_min_overlap" in cfg:
+        overlap = cfg["user_gnn_min_overlap"]
+        if isinstance(overlap, bool) or int(overlap) < 1:
+            raise ValueError("user_gnn_min_overlap must be an integer >= 1")
+    if "user_gnn_seed" in cfg:
+        gnn_seed = cfg["user_gnn_seed"]
+        if isinstance(gnn_seed, bool) or int(gnn_seed) < 0:
+            raise ValueError("user_gnn_seed must be an integer >= 0")
     if cfg["train_targets"] not in ("all_prefixes",):
         raise ValueError("train_targets must be all_prefixes")
     if cfg["eval_targets"] not in ("last_only", "manifest"):

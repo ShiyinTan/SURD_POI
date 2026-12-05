@@ -33,6 +33,7 @@ from src.data.massive_steps import (
 from src.data.signals import build_signal_index, save_signal_index, signal_index_path
 from src.data.surd import count_joint, fit_four_source_quantizers, make_26d_prior_from_marginals, save_prior, save_quantizer
 from src.data.synthetic import make_synthetic_splits
+from src.data.user_gnn import ensure_user_gnn_snapshots
 from src.evaluate import coverage_counts
 
 
@@ -41,6 +42,7 @@ def prepare(cfg, splits, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     if "train" not in splits:
         raise ValueError("splits need a train key")
+    cfg = dict(cfg)
     vocab = fit_city_vocab(splits["train"], cfg)
     manifest_index = {}
     manifest_venues = {}
@@ -102,6 +104,11 @@ def prepare(cfg, splits, out_dir):
     save_examples(out_dir / "examples.pt", examples, vocab.fingerprint())
     save_quantizer(out_dir / "quantizer.npz", quantizer)
     save_prior(out_dir / "prior.npz", prior)
+    # Train-only user–user graph for user_mode: gnn. Skipped for lookup/none.
+    cfg = ensure_user_gnn_snapshots(cfg, out_dir, splits["train"], vocab)
+    if cfg.get("user_mode") == "gnn":
+        manifest["snapshot_dir"] = cfg["snapshot_dir"]
+        manifest["user_mode"] = "gnn"
     with open(out_dir / "manifest.json", "w", encoding="utf-8") as handle:
         json.dump(manifest, handle, indent=2)
         handle.write("\n")
