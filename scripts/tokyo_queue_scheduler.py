@@ -58,6 +58,28 @@ SEED_QUEUE = [
     "interaction-32",
     "widths-x2-user32-q256",
     "layers-4",
+    # Phase 9 — training hyperparameters on all-early (STHGCN / test Acc@1).
+    "all-early-lambda-0.01",
+    "all-early-lambda-0.05",
+    "all-early-lambda-0.2",
+    "all-early-lambda-0.5",
+    "all-early-lr-3e-4",
+    "all-early-lr-5e-4",
+    "all-early-lr-0.002",
+    "all-early-lr-0.003",
+    "all-early-batch-32",
+    "all-early-batch-128",
+    "all-early-batch-256",
+    "all-early-repeat-decay-0.25",
+    "all-early-repeat-decay-0.75",
+    "all-early-distance-km-1",
+    "all-early-distance-km-10",
+    "all-early-summary-decay-0.25",
+    "all-early-summary-decay-0.75",
+    "all-early-kappa-n-5",
+    "all-early-kappa-n-20",
+    "all-early-kappa-I-0.25",
+    "all-early-kappa-I-1",
 ]
 
 

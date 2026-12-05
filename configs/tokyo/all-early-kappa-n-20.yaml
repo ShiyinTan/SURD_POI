@@ -1,0 +1,12 @@
+# tokyo, setting all-early-kappa-n-20. all-early signals + kappa_n 20.
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+kappa_n: 20.0

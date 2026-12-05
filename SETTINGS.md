@@ -196,6 +196,36 @@ climb-plan：至少两个 one-lever 在 `protocol=sthgcn` 下超过 `all-early` 
 | Tokyo queue | `scripts/tokyo_queue_scheduler.py` | 轮询 GPU 0–3，把空位填到 cap；状态 `results/tokyo/queue_scheduler_state.json`；停止：`touch results/tokyo/QUEUE_STOP`。仅当 `results/tokyo/<setting>/run.json` 为 `status=ok` **且** `protocol=sthgcn` 才跳过。队列空时从 climb-plan 补 setting。种子队列含 one-lever、multi-lever、Phase-8（见脚本 `SEED_QUEUE`）。 |
 | Manual run | `python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>` | 读 `configs/tokyo/<setting>.yaml`，写 `results/tokyo/<setting>/`。 |
 
+### Phase 9 — training hyperparameters on `all-early`
+
+Each file = **full `all-early` nine flags** + **one training / prior / signal knob**. Global `configs/city.yaml` defaults stay unchanged. Selection stays STHGCN (`select_by: test`, `select_metric: recall@1`).
+
+| Setting | Override (vs default) |
+|---|---|
+| `all-early-lambda-0.01` | `lambda_surd: 0.01` (default 0.1) |
+| `all-early-lambda-0.05` | `lambda_surd: 0.05` |
+| `all-early-lambda-0.2` | `lambda_surd: 0.2` |
+| `all-early-lambda-0.5` | `lambda_surd: 0.5` |
+| `all-early-lr-3e-4` | `lr: 0.0003` (default 0.001) |
+| `all-early-lr-5e-4` | `lr: 0.0005` |
+| `all-early-lr-0.002` | `lr: 0.002` |
+| `all-early-lr-0.003` | `lr: 0.003` |
+| `all-early-batch-32` | `batch_size: 32` (default 64) |
+| `all-early-batch-128` | `batch_size: 128` |
+| `all-early-batch-256` | `batch_size: 256` |
+| `all-early-repeat-decay-0.25` | `repeat_decay: 0.25` (default 0.5) |
+| `all-early-repeat-decay-0.75` | `repeat_decay: 0.75` |
+| `all-early-distance-km-1` | `distance_km: 1.0` (default 5.0) |
+| `all-early-distance-km-10` | `distance_km: 10.0` |
+| `all-early-summary-decay-0.25` | `summary_decay: 0.25` (default 0.5) |
+| `all-early-summary-decay-0.75` | `summary_decay: 0.75` |
+| `all-early-kappa-n-5` | `kappa_n: 5.0` (default 10.0) |
+| `all-early-kappa-n-20` | `kappa_n: 20.0` |
+| `all-early-kappa-I-0.25` | `kappa_I: 0.25` (default 0.5) |
+| `all-early-kappa-I-1` | `kappa_I: 1.0` |
+
+Not config keys (no yaml): weight decay, dropout, LR warmup/schedule, label smoothing, temperature, Adam betas/eps. See `climb-plan.md` Phase 9.
+
 ---
 
 ## Notes
