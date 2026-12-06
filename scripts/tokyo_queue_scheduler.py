@@ -100,6 +100,41 @@ BEST_COMBO_SWEEPS = [
     "best-combo-batch-256",
 ]
 
+# Phase 12 — unlocked after best-combo-batch-128 is protocol=sthgcn ok.
+PHASE12_BASE = "best-combo-batch-128"
+PHASE12_SWEEPS = [
+    # Signals still off on the base
+    "best128-ppr",
+    "best128-session",
+    "best128-cat-walk",
+    "best128-shrink",
+    "best128-user-multihop",
+    "best128-transition-decay",
+    "best128-tfidf",
+    # Knobs that helped on all-early
+    "best128-kappa-n-5",
+    "best128-summary-decay-0.25",
+    "best128-repeat-decay-0.75",
+    "best128-distance-km-10",
+    "best128-kappa-I-1",
+    # Dim / capacity
+    "best128-enc64",
+    "best128-interaction-16",
+    "best128-ffn-256",
+    "best128-layers-5",
+    "best128-user48-q272",
+    "best128-attention-8",
+    # Fine hparam grid around batch-128 / lr 0.003 / lambda 0.1
+    "best128-lr-0.0025",
+    "best128-lr-0.0035",
+    "best128-lambda-0.05",
+    "best128-lambda-0.15",
+    "best128-lambda-0.2",
+    "best128-batch-96",
+    "best128-batch-160",
+    "best128-batch-192",
+]
+
 
 def tokyo_now() -> str:
     return datetime.now(TOKYO).isoformat(timespec="seconds")
@@ -323,18 +358,35 @@ def ensure_queue(state: dict) -> None:
             log(f"best-combo ok; unlocking {len(sweeps)} Phase 11 sweeps")
             state["_best_combo_sweeps_logged"] = True
 
+    # Phase 12: single-factor overlays on best-combo-batch-128 (new climb base).
+    phase12: list[str] = []
+    if protocol_ok(PHASE12_BASE):
+        for s in PHASE12_SWEEPS:
+            if not setting_yaml(s).is_file() or protocol_ok(s):
+                continue
+            if s in pending:
+                pending.remove(s)
+            if s not in front and s not in sweeps and s not in phase12:
+                phase12.append(s)
+        if phase12 and not state.get("_phase12_sweeps_logged"):
+            log(f"{PHASE12_BASE} ok; unlocking {len(phase12)} Phase 12 best128 sweeps")
+            state["_phase12_sweeps_logged"] = True
+
     # Keep any not-yet-started priority/sweep seeds visible even on a fresh state.
-    for s in PRIORITY_QUEUE + BEST_COMBO_SWEEPS:
-        if s in front or s in sweeps or s in pending:
+    for s in PRIORITY_QUEUE + BEST_COMBO_SWEEPS + PHASE12_SWEEPS:
+        if s in front or s in sweeps or s in phase12 or s in pending:
             continue
         if not setting_yaml(s).is_file() or protocol_ok(s):
             continue
         if s in PRIORITY_QUEUE:
             front.append(s)
-        elif protocol_ok(BEST_COMBO_BASE):
+        elif s in BEST_COMBO_SWEEPS and protocol_ok(BEST_COMBO_BASE):
             sweeps.append(s)
+        elif s in PHASE12_SWEEPS and protocol_ok(PHASE12_BASE):
+            phase12.append(s)
 
-    state["queue"] = front + sweeps + pending
+    # Phase 12 leads once unlocked (Phase 10/11 already done or residual).
+    state["queue"] = phase12 + front + sweeps + pending
 
 
 def launcher_out_path(setting: str) -> Path:

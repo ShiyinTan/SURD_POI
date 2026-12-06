@@ -542,9 +542,77 @@ Same knobs as Phase 9, but each yaml is the **`best-combo` stack** plus one over
 - Config: `configs/tokyo/best-combo-batch-128.yaml` — Results: `results/tokyo/best-combo-batch-128/`
 - Config: `configs/tokyo/best-combo-batch-256.yaml` — Results: `results/tokyo/best-combo-batch-256/`
 
+## Phase 12 — overlays on best-combo-batch-128
+
+**New climb base:** `best-combo-batch-128` under `protocol=sthgcn` — test Acc@1 **0.2516**, Acc@5 **0.4376**, NDCG@5 **0.3491** (Δ vs STHGCN target 0.250/0.432/0.350 = +0.0016 / +0.0056 / **−0.0009**). Acc@1 and Acc@5 clear the paper; NDCG@5 is 0.0009 short. Phase 11 showed `batch_size: 128` was the only sweep that beat the stacked `best-combo` on Acc@1, so every Phase 12 yaml is that full stack plus **exactly one** extra lever. Do **not** retune on bare `all-early` or on `best-combo` without batch 128.
+
+Why these levers (from completed sthgcn rankings, single-factor only):
+
+| Source result (Acc@1) | Lever tried on the new base | Rationale |
+|---|---|---|
+| `habits` / `all-early-user-transition` | already in base (`use_user_transition` + `use_user_recency`) | no extra yaml |
+| `all-early-ppr` / `session` / `cat-walk` / `shrink` | `use_ppr`, `use_session`, `use_cat_walk`, `use_user_shrink` | still off on the base; middling Acc@1 on all-early |
+| `all-early-user-multihop`, `transition-decay`, `tfidf` | matching flags | diversify graph/text signals still off |
+| `all-early-kappa-n-5`, `summary-decay-0.25`, `repeat-decay-0.75`, `distance-km-10`, `kappa-I-1` | same knobs | helped Acc@1 or Acc@5 on all-early |
+| `enc64-user32-q144` | `encoder_dim: 64` only (keep widths/`user_dim`/`output_dim`) | strong Acc@5; avoid breaking `output_dim = sum(widths)+user_dim` |
+| `layers-4`, widths stack | `encoder_layers: 5`, `user_dim: 48`/`output_dim: 272`, `interaction_dim: 16`, `ffn_dim: 256`, `attention_heads: 8` | capacity around the winning stack |
+| Phase 11 lr/λ/batch | fine grid around `lr: 0.003`, `lambda_surd: 0.1`, `batch_size: 128` | close the NDCG@5 gap without leaving the winning basin |
+
+Unlock in the Tokyo queue when `best-combo-batch-128` is `protocol=sthgcn` + `status=ok` (`PHASE12_SWEEPS` in `scripts/tokyo_queue_scheduler.py`); Phase 12 leads the queue ahead of leftover climb-plan items.
+
+### Signal overlays
+
+- Config: `configs/tokyo/best128-ppr.yaml` — Results: `results/tokyo/best128-ppr/`
+- Config: `configs/tokyo/best128-session.yaml` — Results: `results/tokyo/best128-session/`
+- Config: `configs/tokyo/best128-cat-walk.yaml` — Results: `results/tokyo/best128-cat-walk/`
+- Config: `configs/tokyo/best128-shrink.yaml` — Results: `results/tokyo/best128-shrink/`
+- Config: `configs/tokyo/best128-user-multihop.yaml` — Results: `results/tokyo/best128-user-multihop/`
+- Config: `configs/tokyo/best128-transition-decay.yaml` — Results: `results/tokyo/best128-transition-decay/`
+- Config: `configs/tokyo/best128-tfidf.yaml` — Results: `results/tokyo/best128-tfidf/`
+
+### Knob overlays (from strong all-early singles)
+
+- Config: `configs/tokyo/best128-kappa-n-5.yaml` — Results: `results/tokyo/best128-kappa-n-5/`
+- Config: `configs/tokyo/best128-summary-decay-0.25.yaml` — Results: `results/tokyo/best128-summary-decay-0.25/`
+- Config: `configs/tokyo/best128-repeat-decay-0.75.yaml` — Results: `results/tokyo/best128-repeat-decay-0.75/`
+- Config: `configs/tokyo/best128-distance-km-10.yaml` — Results: `results/tokyo/best128-distance-km-10/`
+- Config: `configs/tokyo/best128-kappa-I-1.yaml` — Results: `results/tokyo/best128-kappa-I-1/`
+
+### Dim / capacity overlays
+
+- Config: `configs/tokyo/best128-enc64.yaml` — Results: `results/tokyo/best128-enc64/`
+- Config: `configs/tokyo/best128-interaction-16.yaml` — Results: `results/tokyo/best128-interaction-16/`
+- Config: `configs/tokyo/best128-ffn-256.yaml` — Results: `results/tokyo/best128-ffn-256/`
+- Config: `configs/tokyo/best128-layers-5.yaml` — Results: `results/tokyo/best128-layers-5/`
+- Config: `configs/tokyo/best128-user48-q272.yaml` — Results: `results/tokyo/best128-user48-q272/`
+- Config: `configs/tokyo/best128-attention-8.yaml` — Results: `results/tokyo/best128-attention-8/`
+
+### Fine hparam grid
+
+| Key | Candidates | Setting yamls |
+|---|---|---|
+| `lr` | `0.0025`, `0.0035` | `best128-lr-0.0025`, `best128-lr-0.0035` |
+| `lambda_surd` | `0.05`, `0.15`, `0.2` | `best128-lambda-0.05`, `best128-lambda-0.15`, `best128-lambda-0.2` |
+| `batch_size` | `96`, `160`, `192` | `best128-batch-96`, `best128-batch-160`, `best128-batch-192` |
+
+- Config: `configs/tokyo/best128-lr-0.0025.yaml` — Results: `results/tokyo/best128-lr-0.0025/`
+- Config: `configs/tokyo/best128-lr-0.0035.yaml` — Results: `results/tokyo/best128-lr-0.0035/`
+- Config: `configs/tokyo/best128-lambda-0.05.yaml` — Results: `results/tokyo/best128-lambda-0.05/`
+- Config: `configs/tokyo/best128-lambda-0.15.yaml` — Results: `results/tokyo/best128-lambda-0.15/`
+- Config: `configs/tokyo/best128-lambda-0.2.yaml` — Results: `results/tokyo/best128-lambda-0.2/`
+- Config: `configs/tokyo/best128-batch-96.yaml` — Results: `results/tokyo/best128-batch-96/`
+- Config: `configs/tokyo/best128-batch-160.yaml` — Results: `results/tokyo/best128-batch-160/`
+- Config: `configs/tokyo/best128-batch-192.yaml` — Results: `results/tokyo/best128-batch-192/`
+
+## Phase 13 — conditional next base (after Phase 12)
+
+**Trigger (any one is enough):** a Phase 12 setting finishes `protocol=sthgcn` + `status=ok` and either (a) strictly raises test Acc@1 over `best-combo-batch-128` (0.2516), or (b) keeps Acc@1 ≥ 0.2516 and raises Acc@5 or NDCG@5 enough to clear all three STHGCN targets (0.250 / 0.432 / 0.350).
+
+**Then:** promote the best such setting to the new climb base; open Phase 13 as single-factor overlays on that base (same style as Phase 12: one signal/knob/dim/hparam per yaml). Prefer stacking the next-best unused Phase 12 levers that looked positive but were not the winner. Do **not** start Phase 13 until the trigger fires; keep running remaining Phase 12 items meanwhile.
+
 ## Not in this climb
 
-- A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–11 settings are one yaml each, not a combinatorial search.
+- A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–12 settings are one yaml each, not a combinatorial search.
 - Turning a flag or capacity change on in `configs/city.yaml` or `configs/tokyo/base.yaml` before the user adopts it.
 - `select_metric: ndcg@10` with `select_by: test` as the reported comparison (the `select_test` setting). Fair climb selection is test Acc@1 (PR #21). Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
 - `test_context: train_val` as the reported comparison. Config: `configs/tokyo/testcontext.yaml`. Results: `results/tokyo/testcontext/`. Do not launch it for this climb.
@@ -554,7 +622,7 @@ Same knobs as Phase 9, but each yaml is the **`best-combo` stack** plus one over
 - Porting STHGCN itself. `all-early-user-gnn` is the allowed GNN user-embedding lever once the user asks to launch it.
 - `user_category_transition` stacked on another setting.
 - Rerunning phase 0.
-- Continuing Phase 9-style sweeps on bare `all-early` after Phase 10; new hparam work uses `best-combo`.
+- Continuing Phase 9-style sweeps on bare `all-early` after Phase 10; new hparam work uses `best-combo`, then `best-combo-batch-128` (Phase 12).
 
 ## Run
 
@@ -566,4 +634,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. Each finished run appends a row to `results/tokyo/climb_history.csv`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-Phase 10 best-combo stacks are priority in the Tokyo queue; Phase 11 sweeps unlock after `best-combo` finishes under `protocol=sthgcn`.
+Phase 10 best-combo stacks are priority in the Tokyo queue; Phase 11 sweeps unlock after `best-combo` finishes under `protocol=sthgcn`; Phase 12 `best128-*` overlays unlock after `best-combo-batch-128` finishes and lead the queue.
