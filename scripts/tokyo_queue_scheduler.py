@@ -257,8 +257,18 @@ def ensure_queue(state: dict) -> None:
         pending.append(s)
     if not pending:
         extra = []
-        known = set(pending) | {d.get("setting") for d in state.get("done") or [] if isinstance(d, dict)}
-        known |= set(state.get("launched") or [])
+        known: set[str] = set(pending)
+        for d in state.get("done") or []:
+            if isinstance(d, dict) and isinstance(d.get("setting"), str):
+                known.add(d["setting"])
+            elif isinstance(d, str):
+                known.add(d)
+        for item in state.get("launched") or []:
+            # launched entries are dicts {"setting", "gpu", "pid", "at"}; tolerate bare strings.
+            if isinstance(item, dict) and isinstance(item.get("setting"), str):
+                known.add(item["setting"])
+            elif isinstance(item, str):
+                known.add(item)
         for s in climb_plan_settings():
             if s in known or protocol_ok(s):
                 continue
