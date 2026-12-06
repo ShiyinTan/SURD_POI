@@ -82,6 +82,24 @@ SEED_QUEUE = [
     "all-early-kappa-I-1",
 ]
 
+# Phase 10 — always prefer these over leftover climb-plan items.
+PRIORITY_QUEUE = [
+    "best-combo-top2",
+    "best-combo-top3",
+    "best-combo",
+]
+
+# Phase 11 — unlocked only after best-combo is protocol=sthgcn ok.
+BEST_COMBO_BASE = "best-combo"
+BEST_COMBO_SWEEPS = [
+    "best-combo-lr-0.002",
+    "best-combo-lr-0.004",
+    "best-combo-lambda-0.05",
+    "best-combo-lambda-0.2",
+    "best-combo-batch-128",
+    "best-combo-batch-256",
+]
+
 
 def tokyo_now() -> str:
     return datetime.now(TOKYO).isoformat(timespec="seconds")
@@ -243,6 +261,22 @@ def save_state(state: dict) -> None:
     STATE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
+def _known_settings(state: dict, pending: list[str]) -> set[str]:
+    known: set[str] = set(pending)
+    for d in state.get("done") or []:
+        if isinstance(d, dict) and isinstance(d.get("setting"), str):
+            known.add(d["setting"])
+        elif isinstance(d, str):
+            known.add(d)
+    for item in state.get("launched") or []:
+        # launched entries are dicts {"setting", "gpu", "pid", "at"}; tolerate bare strings.
+        if isinstance(item, dict) and isinstance(item.get("setting"), str):
+            known.add(item["setting"])
+        elif isinstance(item, str):
+            known.add(item)
+    return known
+
+
 def ensure_queue(state: dict) -> None:
     queue = [s for s in state.get("queue") or [] if isinstance(s, str)]
     # Drop completed protocol-ok and missing yaml (except keep for later).
@@ -257,18 +291,7 @@ def ensure_queue(state: dict) -> None:
         pending.append(s)
     if not pending:
         extra = []
-        known: set[str] = set(pending)
-        for d in state.get("done") or []:
-            if isinstance(d, dict) and isinstance(d.get("setting"), str):
-                known.add(d["setting"])
-            elif isinstance(d, str):
-                known.add(d)
-        for item in state.get("launched") or []:
-            # launched entries are dicts {"setting", "gpu", "pid", "at"}; tolerate bare strings.
-            if isinstance(item, dict) and isinstance(item.get("setting"), str):
-                known.add(item["setting"])
-            elif isinstance(item, str):
-                known.add(item)
+        known = _known_settings(state, pending)
         for s in climb_plan_settings():
             if s in known or protocol_ok(s):
                 continue
@@ -276,7 +299,42 @@ def ensure_queue(state: dict) -> None:
         if extra:
             log(f"queue empty; appending {len(extra)} climb-plan settings")
             pending.extend(extra)
-    state["queue"] = pending
+
+    # Priority: Phase 10 best-combo stacks ahead of leftover climb-plan items.
+    front: list[str] = []
+    for s in PRIORITY_QUEUE:
+        if not setting_yaml(s).is_file() or protocol_ok(s):
+            continue
+        if s in pending:
+            pending.remove(s)
+        front.append(s)
+
+    # Phase 11 sweeps unlock only after best-combo finishes under protocol=sthgcn.
+    sweeps: list[str] = []
+    if protocol_ok(BEST_COMBO_BASE):
+        for s in BEST_COMBO_SWEEPS:
+            if not setting_yaml(s).is_file() or protocol_ok(s):
+                continue
+            if s in pending:
+                pending.remove(s)
+            if s not in front and s not in sweeps:
+                sweeps.append(s)
+        if sweeps and not state.get("_best_combo_sweeps_logged"):
+            log(f"best-combo ok; unlocking {len(sweeps)} Phase 11 sweeps")
+            state["_best_combo_sweeps_logged"] = True
+
+    # Keep any not-yet-started priority/sweep seeds visible even on a fresh state.
+    for s in PRIORITY_QUEUE + BEST_COMBO_SWEEPS:
+        if s in front or s in sweeps or s in pending:
+            continue
+        if not setting_yaml(s).is_file() or protocol_ok(s):
+            continue
+        if s in PRIORITY_QUEUE:
+            front.append(s)
+        elif protocol_ok(BEST_COMBO_BASE):
+            sweeps.append(s)
+
+    state["queue"] = front + sweeps + pending
 
 
 def launcher_out_path(setting: str) -> Path:
@@ -495,10 +553,13 @@ def main(argv: list[str] | None = None) -> int:
     LOGS.mkdir(parents=True, exist_ok=True)
     log(f"scheduler start root={ROOT} max_per_gpu={MAX_SURD_JOBS_PER_GPU}")
     state = load_state()
-    # Merge seed items that are not yet done.
-    have = set(state.get("queue") or [])
-    for s in SEED_QUEUE:
-        if s not in have and not protocol_ok(s):
+    # Merge seed / priority / (locked) sweep names that are not yet done.
+    have = set(s for s in (state.get("queue") or []) if isinstance(s, str))
+    for s in list(SEED_QUEUE) + list(PRIORITY_QUEUE) + list(BEST_COMBO_SWEEPS):
+        if s not in have and not protocol_ok(s) and setting_yaml(s).is_file():
+            # Sweeps stay out of the live queue until best-combo unlocks them in ensure_queue.
+            if s in BEST_COMBO_SWEEPS and not protocol_ok(BEST_COMBO_BASE):
+                continue
             state.setdefault("queue", []).append(s)
             have.add(s)
     save_state(state)

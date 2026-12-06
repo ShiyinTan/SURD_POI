@@ -490,9 +490,61 @@ These are not config keys today; do not invent unused overrides:
 - **optimizer family / betas / eps** — hardcoded Adam defaults beyond `lr`.
 - **`id_hash_dim` / `n_clusters` / `hash_seed`** — prepare knobs; left at global defaults for this phase (change would rebuild the quantizer layout).
 
+## Phase 10 — best-combo (stack the best levers)
+
+Under `protocol=sthgcn`, the strongest completed one-lever / capacity results (test Acc@1 / Acc@5 / NDCG@5) were used to pick complementary levers — not a free grid:
+
+| Rank (Acc@1) | Setting | Acc@1 | Acc@5 | NDCG@5 | Lever taken into the stack |
+|---|---|---:|---:|---:|---|
+| 1 | `all-early-lr-0.003` | 0.2431 | 0.4165 | 0.3355 | `lr: 0.003` |
+| 2 | `layers-4` | 0.2357 | 0.4260 | 0.3357 | `encoder_layers: 4` |
+| 3 | `widths-x2-user32-q256` | 0.2304 | 0.3753 | 0.3063 | doubled `history_widths`, `user_dim: 32`, `output_dim: 256` |
+| 4 | `habits` | 0.2294 | 0.3996 | 0.3198 | `use_user_transition` + `use_user_recency` (kept on the all-early signal stack, not habits’ thinner set) |
+| 5 | `all-early-user-transition` | 0.2294 | 0.3700 | 0.3021 | confirms `use_user_transition` |
+
+Run progressive stacks first (scheduler priority ahead of leftover climb-plan items). **`best-combo` is the designated baseline** for all later tuning; do **not** keep sweeping on bare `all-early` once this phase is active.
+
+### best-combo-top2
+
+`all-early` signals + `lr: 0.003` + `encoder_layers: 4`.
+
+- Config: `configs/tokyo/best-combo-top2.yaml`
+- Results: `results/tokyo/best-combo-top2/`
+
+### best-combo-top3
+
+top2 + `widths-x2-user32-q256` capacity.
+
+- Config: `configs/tokyo/best-combo-top3.yaml`
+- Results: `results/tokyo/best-combo-top3/`
+
+### best-combo
+
+top3 + `use_user_transition` + `use_user_recency`. This is the Phase 11 sweep base.
+
+- Config: `configs/tokyo/best-combo.yaml`
+- Results: `results/tokyo/best-combo/`
+
+## Phase 11 — hyperparameters on best-combo
+
+Same knobs as Phase 9, but each yaml is the **`best-combo` stack** plus one override. Unlock in the Tokyo queue only after `best-combo` has `protocol=sthgcn` + `status=ok` (`PRIORITY_QUEUE` / `BEST_COMBO_SWEEPS` in `scripts/tokyo_queue_scheduler.py`).
+
+| Key | Candidates | Setting yamls |
+|---|---|---|
+| `lr` | `0.002`, `0.004` (around the stacked `0.003`) | `best-combo-lr-0.002`, `best-combo-lr-0.004` |
+| `lambda_surd` | `0.05`, `0.2` | `best-combo-lambda-0.05`, `best-combo-lambda-0.2` |
+| `batch_size` | `128`, `256` | `best-combo-batch-128`, `best-combo-batch-256` |
+
+- Config: `configs/tokyo/best-combo-lr-0.002.yaml` — Results: `results/tokyo/best-combo-lr-0.002/`
+- Config: `configs/tokyo/best-combo-lr-0.004.yaml` — Results: `results/tokyo/best-combo-lr-0.004/`
+- Config: `configs/tokyo/best-combo-lambda-0.05.yaml` — Results: `results/tokyo/best-combo-lambda-0.05/`
+- Config: `configs/tokyo/best-combo-lambda-0.2.yaml` — Results: `results/tokyo/best-combo-lambda-0.2/`
+- Config: `configs/tokyo/best-combo-batch-128.yaml` — Results: `results/tokyo/best-combo-batch-128/`
+- Config: `configs/tokyo/best-combo-batch-256.yaml` — Results: `results/tokyo/best-combo-batch-256/`
+
 ## Not in this climb
 
-- A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8 dim settings and Phase 9 hparam settings are one yaml each, not a combinatorial search.
+- A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–11 settings are one yaml each, not a combinatorial search.
 - Turning a flag or capacity change on in `configs/city.yaml` or `configs/tokyo/base.yaml` before the user adopts it.
 - `select_metric: ndcg@10` with `select_by: test` as the reported comparison (the `select_test` setting). Fair climb selection is test Acc@1 (PR #21). Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
 - `test_context: train_val` as the reported comparison. Config: `configs/tokyo/testcontext.yaml`. Results: `results/tokyo/testcontext/`. Do not launch it for this climb.
@@ -502,11 +554,11 @@ These are not config keys today; do not invent unused overrides:
 - Porting STHGCN itself. `all-early-user-gnn` is the allowed GNN user-embedding lever once the user asks to launch it.
 - `user_category_transition` stacked on another setting.
 - Rerunning phase 0.
-- Multi-lever stacks before the matching one-lever settings have scores under `protocol=sthgcn`.
+- Continuing Phase 9-style sweeps on bare `all-early` after Phase 10; new hparam work uses `best-combo`.
 
 ## Run
 
-From the repo root, on a GPU that already has fewer than 2 SURD jobs:
+From the repo root, on a GPU that already has fewer than 3 SURD jobs:
 
 ```bash
 python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
@@ -514,4 +566,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. Each finished run appends a row to `results/tokyo/climb_history.csv`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-Phase 3 `fpmc` scored and missed STHGCN. Phase 4 finished (missed STHGCN). Phase 5 (`ppr`, `transition-decay`, `cat-walk` + variants) launching. Phase 9 hparam settings are registered for the Tokyo queue scheduler (no server runs from this change).
+Phase 10 best-combo stacks are priority in the Tokyo queue; Phase 11 sweeps unlock after `best-combo` finishes under `protocol=sthgcn`.

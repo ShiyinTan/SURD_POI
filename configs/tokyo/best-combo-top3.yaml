@@ -1,0 +1,17 @@
+# tokyo, setting best-combo-top3. Progressive best-of stack (Phase 10).
+# Levers: top2 + widths-x2-user32-q256 (#3 Acc@1 capacity lever).
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+lr: 0.003
+encoder_layers: 4
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
