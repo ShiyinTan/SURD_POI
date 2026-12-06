@@ -1,0 +1,19 @@
+# tokyo, setting best-combo-lambda-0.05. One-knob sweep on best-combo (Phase 11).
+# Base stack = best-combo; only the listed key differs. Do not use all-early as the sweep base.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+use_user_transition: true
+use_user_recency: true
+encoder_layers: 4
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
+lr: 0.003
+lambda_surd: 0.05

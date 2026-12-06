@@ -193,7 +193,7 @@ climb-plan：至少两个 one-lever 在 `protocol=sthgcn` 下超过 `all-early` 
 |---|---|---|
 | Per-GPU cap | `scripts/run_all.py` `MAX_SURD_JOBS_PER_GPU = 3` | 每张物理 GPU 最多 3 个 SURD 作业（prepare/train/evaluate/worker）。 |
 | City launch log | `logs/<city>-launch.log` via `append_city_launch_log` | 一行：`[Asia/Tokyo ISO setting=<name> gpu=<id>] …`；跨进程 `flock` 追加。`run_all` 与队列调度器都写这里。 |
-| Tokyo queue | `scripts/tokyo_queue_scheduler.py` | 轮询 GPU 0–3，把空位填到 cap；状态 `results/tokyo/queue_scheduler_state.json`；停止：`touch results/tokyo/QUEUE_STOP`。仅当 `results/tokyo/<setting>/run.json` 为 `status=ok` **且** `protocol=sthgcn` 才跳过。队列空时从 climb-plan 补 setting。种子队列含 one-lever、multi-lever、Phase-8（见脚本 `SEED_QUEUE`）。 |
+| Tokyo queue | `scripts/tokyo_queue_scheduler.py` | 轮询 GPU 0–3，把空位填到 cap；状态 `results/tokyo/queue_scheduler_state.json`；停止：`touch results/tokyo/QUEUE_STOP`。仅当 `results/tokyo/<setting>/run.json` 为 `status=ok` **且** `protocol=sthgcn` 才跳过。`PRIORITY_QUEUE`（best-combo 递进）插队到队首；`best-combo` 完成后追加 Phase 11 sweeps。队列空时从 climb-plan 补 setting。 |
 | Manual run | `python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>` | 读 `configs/tokyo/<setting>.yaml`，写 `results/tokyo/<setting>/`。 |
 
 ### Phase 9 — training hyperparameters on `all-early`
@@ -225,6 +225,29 @@ Each file = **full `all-early` nine flags** + **one training / prior / signal kn
 | `all-early-kappa-I-1` | `kappa_I: 1.0` |
 
 Not config keys (no yaml): weight decay, dropout, LR warmup/schedule, label smoothing, temperature, Adam betas/eps. See `climb-plan.md` Phase 9.
+
+### Phase 10 — best-combo stacks
+
+Progressive stacks of the strongest `protocol=sthgcn` levers (see `climb-plan.md` Phase 10). New flags stay off in `city.yaml` / `base.yaml`; only these setting yamls turn levers on. Queue priority ahead of leftover climb-plan items.
+
+| Setting | Stack |
+|---|---|
+| `best-combo-top2` | all-early signals + `lr: 0.003` + `encoder_layers: 4` |
+| `best-combo-top3` | top2 + `history_widths` ×2 + `user_dim: 32` + `output_dim: 256` |
+| `best-combo` | top3 + `use_user_transition` + `use_user_recency` (**baseline for Phase 11**) |
+
+### Phase 11 — training knobs on `best-combo`
+
+Each file = full **`best-combo` stack** + one knob. Scheduler appends these only after `best-combo` is `protocol=sthgcn` + `status=ok`.
+
+| Setting | Override |
+|---|---|
+| `best-combo-lr-0.002` | `lr: 0.002` |
+| `best-combo-lr-0.004` | `lr: 0.004` |
+| `best-combo-lambda-0.05` | `lambda_surd: 0.05` |
+| `best-combo-lambda-0.2` | `lambda_surd: 0.2` |
+| `best-combo-batch-128` | `batch_size: 128` |
+| `best-combo-batch-256` | `batch_size: 256` |
 
 ---
 

@@ -1,0 +1,14 @@
+# tokyo, setting best-combo-top2. Progressive best-of stack (Phase 10).
+# Levers: all-early signals + lr 0.003 (#1 Acc@1) + encoder_layers 4 (#2 Acc@1 / strong Acc@5).
+# Overrides configs/tokyo/base.yaml. Unlisted keys stay at the global default.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+lr: 0.003
+encoder_layers: 4

@@ -1,0 +1,20 @@
+# tokyo, setting best-combo. Designated Phase 10/11 baseline (top5 progressive stack).
+# Levers: top3 + habits-style user_transition + user_recency on the all-early signal stack
+# (from #4 habits / #5 all-early-user-transition under protocol=sthgcn).
+# Later hparam sweeps override this file, not all-early. Global city.yaml stays unchanged.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+use_user_transition: true
+use_user_recency: true
+lr: 0.003
+encoder_layers: 4
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
