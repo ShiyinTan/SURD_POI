@@ -41,7 +41,7 @@ Fair climb comparison also keeps `seed: 0`, `test_context: train`. Setting yamls
 
 | Piece | Config / code | Modes / notes |
 |---|---|---|
-| Source sequence encoder | defaults `encoder_dim` 32, `encoder_layers` 2, `attention_heads` 4, `ffn_dim` 128, `max_history` 50 → `SourceEncoder` in `src/model/blocks.py` | Four **separate** causal Transformers for sources **P / C / T / L** (shared position table; weights not shared). Post-norm ReLU FFN; no dropout. Phase-8 settings may raise `encoder_dim` / `encoder_layers`. |
+| Source sequence encoder | defaults `encoder_dim` 32, `encoder_layers` 2, `attention_heads` 4, `ffn_dim` 128, `max_history` 50, `dropout` 0 → `SourceEncoder` in `src/model/blocks.py` | Four **separate** causal Transformers for sources **P / C / T / L** (shared position table; weights not shared). Post-norm ReLU FFN; optional `dropout` (default 0, only setting yaml turns on). Phase-8+ settings may raise `encoder_dim` / `encoder_layers` / `ffn_dim`. |
 | Trajectory blocks | `history_widths: null` → `DEFAULT_HISTORY_WIDTHS` = `[12, 8×4, 8×6, 4×5]` = **112-d**; `interaction_dim` 8 | 16 gated interaction blocks (base + singles + pairs + triples + PCTL). |
 | User block | `user_dim: 16`, `user_mode`, `snapshot_dir` → `src/model/users.py` via `build_recommender` | **`lookup`** (default): trainable `Embedding`, row 0 = unknown/zero. **`none`**: always-zero user block (still 17-block query). **`gnn`**: frozen snapshot vectors + bias-free map into `user_dim`; needs a readable snapshot dir (auto-built when missing). |
 | Query / logits | default `output_dim: 128` = history 112 + user 16 | Must keep `output_dim = sum(history_widths) + user_dim`. `logit_y = q·W[y] + b[y]` (+ optional candidate-signal terms). |
@@ -193,7 +193,7 @@ climb-plan：至少两个 one-lever 在 `protocol=sthgcn` 下超过 `all-early` 
 |---|---|---|
 | Per-GPU cap | `scripts/run_all.py` `MAX_SURD_JOBS_PER_GPU = 3` | 每张物理 GPU 最多 3 个 SURD 作业（prepare/train/evaluate/worker）。 |
 | City launch log | `logs/<city>-launch.log` via `append_city_launch_log` | 一行：`[Asia/Tokyo ISO setting=<name> gpu=<id>] …`；跨进程 `flock` 追加。`run_all` 与队列调度器都写这里。 |
-| Tokyo queue | `scripts/tokyo_queue_scheduler.py` | 轮询 GPU 0–3，把空位填到 cap；状态 `results/tokyo/queue_scheduler_state.json`；停止：`touch results/tokyo/QUEUE_STOP`。仅当 `results/tokyo/<setting>/run.json` 为 `status=ok` **且** `protocol=sthgcn` 才跳过。`PRIORITY_QUEUE`（best-combo 递进）插队到队首；`best-combo` 完成后追加 Phase 11 sweeps。队列空时从 climb-plan 补 setting。 |
+| Tokyo queue | `scripts/tokyo_queue_scheduler.py` | 轮询 GPU 0–3，把空位填到 cap；状态 `results/tokyo/queue_scheduler_state.json`；停止：`touch results/tokyo/QUEUE_STOP`。仅当 `results/tokyo/<setting>/run.json` 为 `status=ok` **且** `protocol=sthgcn` 才跳过。`PRIORITY_QUEUE` → Phase 11 → Phase 12；`best128-ffn-256` 完成后 **Phase 13 `ffn256-*` 领跑**。队列空时从 climb-plan 补 setting。 |
 | Manual run | `python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>` | 读 `configs/tokyo/<setting>.yaml`，写 `results/tokyo/<setting>/`。 |
 
 ### Phase 9 — training hyperparameters on `all-early`
@@ -246,8 +246,80 @@ Each file = full **`best-combo` stack** + one knob. Scheduler appends these only
 | `best-combo-lr-0.004` | `lr: 0.004` |
 | `best-combo-lambda-0.05` | `lambda_surd: 0.05` |
 | `best-combo-lambda-0.2` | `lambda_surd: 0.2` |
-| `best-combo-batch-128` | `batch_size: 128` |
+| `best-combo-batch-128` | `batch_size: 128` (**Phase 12 base**: Acc@1/Acc@5/NDCG@5 0.2516/0.4376/0.3491) |
 | `best-combo-batch-256` | `batch_size: 256` |
+
+### Phase 12 — single-factor overlays on `best-combo-batch-128`
+
+Each file = full **`best-combo-batch-128` stack** + one lever. Scheduler unlocks after that base is `protocol=sthgcn` + `status=ok`. New flags stay off in `city.yaml` / `base.yaml`.
+
+| Setting | Override |
+|---|---|
+| `best128-ppr` | `use_ppr: true` |
+| `best128-session` | `use_session: true` |
+| `best128-cat-walk` | `use_cat_walk: true` |
+| `best128-shrink` | `use_user_shrink: true` |
+| `best128-user-multihop` | `use_user_multihop: true` |
+| `best128-transition-decay` | `use_transition_decay: true` |
+| `best128-tfidf` | `use_tfidf: true` |
+| `best128-kappa-n-5` | `kappa_n: 5.0` |
+| `best128-summary-decay-0.25` | `summary_decay: 0.25` |
+| `best128-repeat-decay-0.75` | `repeat_decay: 0.75` |
+| `best128-distance-km-10` | `distance_km: 10.0` |
+| `best128-kappa-I-1` | `kappa_I: 1.0` |
+| `best128-enc64` | `encoder_dim: 64` |
+| `best128-interaction-16` | `interaction_dim: 16` |
+| `best128-ffn-256` | `ffn_dim: 256` |
+| `best128-layers-5` | `encoder_layers: 5` |
+| `best128-user48-q272` | `user_dim: 48`, `output_dim: 272` |
+| `best128-attention-8` | `attention_heads: 8` |
+| `best128-lr-0.0025` | `lr: 0.0025` |
+| `best128-lr-0.0035` | `lr: 0.0035` |
+| `best128-lambda-0.05` | `lambda_surd: 0.05` |
+| `best128-lambda-0.15` | `lambda_surd: 0.15` |
+| `best128-lambda-0.2` | `lambda_surd: 0.2` |
+| `best128-batch-96` | `batch_size: 96` |
+| `best128-batch-160` | `batch_size: 160` |
+| `best128-batch-192` | `batch_size: 192` |
+
+### Phase 13 — overlays / winner merges on `best128-ffn-256`
+
+Base: `best128-ffn-256` = batch-128 stack + `ffn_dim: 256` (Acc@1/Acc@5/NDCG@5 **0.2537/0.4376/0.3500**, STHGCN cleared). Scheduler unlocks after that base is `protocol=sthgcn` + `status=ok`.
+
+| Setting | Override(s) on ffn-256 |
+|---|---|
+| `ffn256-attn8` | `attention_heads: 8` |
+| `ffn256-kappa-n-5` | `kappa_n: 5.0` |
+| `ffn256-session` | `use_session: true` |
+| `ffn256-lambda-0.2` | `lambda_surd: 0.2` |
+| `ffn256-distance-km-10` | `distance_km: 10.0` |
+| `ffn256-interaction-16` | `interaction_dim: 16` |
+| `ffn256-attn8-kappa` | attn8 + kappa-n-5 |
+| `ffn256-attn8-session` | attn8 + session |
+| `ffn256-kappa-session` | kappa-n-5 + session |
+| `ffn256-attn8-lambda02` | attn8 + λ=0.2 |
+| `ffn256-combo3` | attn8 + kappa-n-5 + session |
+| `ffn256-combo3-lambda02` | combo3 + λ=0.2 |
+| `ffn256-combo3-dist10` | combo3 + distance_km 10 |
+| `ffn256-combo4` | combo3 + λ=0.2 + distance_km 10 |
+| `ffn256-batch-192` | `batch_size: 192` |
+| `ffn256-transition-decay` | `use_transition_decay: true` |
+| `ffn256-layers-5` | `encoder_layers: 5` |
+| `ffn256-ffn-384` | `ffn_dim: 384` |
+| `ffn256-lr-0.0025` | `lr: 0.0025` |
+| `ffn256-lr-0.0035` | `lr: 0.0035` |
+| `ffn256-lr-0.004` | `lr: 0.004` |
+| `ffn256-lambda-0.05` | `lambda_surd: 0.05` |
+| `ffn256-lambda-0.15` | `lambda_surd: 0.15` |
+| `ffn256-lambda-0.25` | `lambda_surd: 0.25` |
+| `ffn256-batch-96` | `batch_size: 96` |
+| `ffn256-batch-160` | `batch_size: 160` |
+
+Optional training knobs (default off in `city.yaml`): `dropout`, `weight_decay` — only setting yamls turn them on (Phase 14 `p14-*`). LR warmup / label smoothing still absent. Epochs / patience stay global.
+
+### Phase 14 — continue climb (`p14-*` / autogen `p14x-*`)
+
+Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo_climb_autogen.py` keeps the Tokyo queue fed. See `climb-plan.md` Phase 14.
 
 ---
 

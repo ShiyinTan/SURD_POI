@@ -1,0 +1,19 @@
+# tokyo, setting best128-lr-0.0025. Phase 12: best-combo-batch-128 + one lever.
+# Base = Acc@1/Acc@5/NDCG@5 0.2516/0.4376/0.3491. Single-factor only; flags stay off in city/base yaml.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+use_user_transition: true
+use_user_recency: true
+encoder_layers: 4
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
+lr: 0.0025
+batch_size: 128

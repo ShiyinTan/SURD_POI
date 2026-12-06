@@ -89,7 +89,11 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         for param in model.candidate_signals.parameters():
             param.requires_grad_(False)
     trainable = [param for param in list(model.parameters()) + list(decoder.parameters()) if param.requires_grad]
-    optimizer = torch.optim.Adam(trainable, lr=float(cfg["lr"]))
+    optimizer = torch.optim.Adam(
+        trainable,
+        lr=float(cfg["lr"]),
+        weight_decay=float(cfg.get("weight_decay", 0.0) or 0.0),
+    )
     epochs = int(cfg["epochs"] if epochs is None else epochs)
     patience = int(cfg.get("early_stop_patience", 0))
     best_score = None

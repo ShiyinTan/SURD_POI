@@ -542,9 +542,139 @@ Same knobs as Phase 9, but each yaml is the **`best-combo` stack** plus one over
 - Config: `configs/tokyo/best-combo-batch-128.yaml` — Results: `results/tokyo/best-combo-batch-128/`
 - Config: `configs/tokyo/best-combo-batch-256.yaml` — Results: `results/tokyo/best-combo-batch-256/`
 
+## Phase 12 — overlays on best-combo-batch-128
+
+**New climb base:** `best-combo-batch-128` under `protocol=sthgcn` — test Acc@1 **0.2516**, Acc@5 **0.4376**, NDCG@5 **0.3491** (Δ vs STHGCN target 0.250/0.432/0.350 = +0.0016 / +0.0056 / **−0.0009**). Acc@1 and Acc@5 clear the paper; NDCG@5 is 0.0009 short. Phase 11 showed `batch_size: 128` was the only sweep that beat the stacked `best-combo` on Acc@1, so every Phase 12 yaml is that full stack plus **exactly one** extra lever. Do **not** retune on bare `all-early` or on `best-combo` without batch 128.
+
+Why these levers (from completed sthgcn rankings, single-factor only):
+
+| Source result (Acc@1) | Lever tried on the new base | Rationale |
+|---|---|---|
+| `habits` / `all-early-user-transition` | already in base (`use_user_transition` + `use_user_recency`) | no extra yaml |
+| `all-early-ppr` / `session` / `cat-walk` / `shrink` | `use_ppr`, `use_session`, `use_cat_walk`, `use_user_shrink` | still off on the base; middling Acc@1 on all-early |
+| `all-early-user-multihop`, `transition-decay`, `tfidf` | matching flags | diversify graph/text signals still off |
+| `all-early-kappa-n-5`, `summary-decay-0.25`, `repeat-decay-0.75`, `distance-km-10`, `kappa-I-1` | same knobs | helped Acc@1 or Acc@5 on all-early |
+| `enc64-user32-q144` | `encoder_dim: 64` only (keep widths/`user_dim`/`output_dim`) | strong Acc@5; avoid breaking `output_dim = sum(widths)+user_dim` |
+| `layers-4`, widths stack | `encoder_layers: 5`, `user_dim: 48`/`output_dim: 272`, `interaction_dim: 16`, `ffn_dim: 256`, `attention_heads: 8` | capacity around the winning stack |
+| Phase 11 lr/λ/batch | fine grid around `lr: 0.003`, `lambda_surd: 0.1`, `batch_size: 128` | close the NDCG@5 gap without leaving the winning basin |
+
+Unlock in the Tokyo queue when `best-combo-batch-128` is `protocol=sthgcn` + `status=ok` (`PHASE12_SWEEPS` in `scripts/tokyo_queue_scheduler.py`); Phase 12 leads the queue ahead of leftover climb-plan items.
+
+### Signal overlays
+
+- Config: `configs/tokyo/best128-ppr.yaml` — Results: `results/tokyo/best128-ppr/`
+- Config: `configs/tokyo/best128-session.yaml` — Results: `results/tokyo/best128-session/`
+- Config: `configs/tokyo/best128-cat-walk.yaml` — Results: `results/tokyo/best128-cat-walk/`
+- Config: `configs/tokyo/best128-shrink.yaml` — Results: `results/tokyo/best128-shrink/`
+- Config: `configs/tokyo/best128-user-multihop.yaml` — Results: `results/tokyo/best128-user-multihop/`
+- Config: `configs/tokyo/best128-transition-decay.yaml` — Results: `results/tokyo/best128-transition-decay/`
+- Config: `configs/tokyo/best128-tfidf.yaml` — Results: `results/tokyo/best128-tfidf/`
+
+### Knob overlays (from strong all-early singles)
+
+- Config: `configs/tokyo/best128-kappa-n-5.yaml` — Results: `results/tokyo/best128-kappa-n-5/`
+- Config: `configs/tokyo/best128-summary-decay-0.25.yaml` — Results: `results/tokyo/best128-summary-decay-0.25/`
+- Config: `configs/tokyo/best128-repeat-decay-0.75.yaml` — Results: `results/tokyo/best128-repeat-decay-0.75/`
+- Config: `configs/tokyo/best128-distance-km-10.yaml` — Results: `results/tokyo/best128-distance-km-10/`
+- Config: `configs/tokyo/best128-kappa-I-1.yaml` — Results: `results/tokyo/best128-kappa-I-1/`
+
+### Dim / capacity overlays
+
+- Config: `configs/tokyo/best128-enc64.yaml` — Results: `results/tokyo/best128-enc64/`
+- Config: `configs/tokyo/best128-interaction-16.yaml` — Results: `results/tokyo/best128-interaction-16/`
+- Config: `configs/tokyo/best128-ffn-256.yaml` — Results: `results/tokyo/best128-ffn-256/`
+- Config: `configs/tokyo/best128-layers-5.yaml` — Results: `results/tokyo/best128-layers-5/`
+- Config: `configs/tokyo/best128-user48-q272.yaml` — Results: `results/tokyo/best128-user48-q272/`
+- Config: `configs/tokyo/best128-attention-8.yaml` — Results: `results/tokyo/best128-attention-8/`
+
+### Fine hparam grid
+
+| Key | Candidates | Setting yamls |
+|---|---|---|
+| `lr` | `0.0025`, `0.0035` | `best128-lr-0.0025`, `best128-lr-0.0035` |
+| `lambda_surd` | `0.05`, `0.15`, `0.2` | `best128-lambda-0.05`, `best128-lambda-0.15`, `best128-lambda-0.2` |
+| `batch_size` | `96`, `160`, `192` | `best128-batch-96`, `best128-batch-160`, `best128-batch-192` |
+
+- Config: `configs/tokyo/best128-lr-0.0025.yaml` — Results: `results/tokyo/best128-lr-0.0025/`
+- Config: `configs/tokyo/best128-lr-0.0035.yaml` — Results: `results/tokyo/best128-lr-0.0035/`
+- Config: `configs/tokyo/best128-lambda-0.05.yaml` — Results: `results/tokyo/best128-lambda-0.05/`
+- Config: `configs/tokyo/best128-lambda-0.15.yaml` — Results: `results/tokyo/best128-lambda-0.15/`
+- Config: `configs/tokyo/best128-lambda-0.2.yaml` — Results: `results/tokyo/best128-lambda-0.2/`
+- Config: `configs/tokyo/best128-batch-96.yaml` — Results: `results/tokyo/best128-batch-96/`
+- Config: `configs/tokyo/best128-batch-160.yaml` — Results: `results/tokyo/best128-batch-160/`
+- Config: `configs/tokyo/best128-batch-192.yaml` — Results: `results/tokyo/best128-batch-192/`
+
+## Phase 13 — overlays on best128-ffn-256
+
+**Trigger met.** Phase 12 cleared STHGCN on four settings; the designated new base is **`best128-ffn-256`** (test Acc@1/Acc@5/NDCG@5 **0.2537/0.4376/0.3500**) — highest Acc@1 among the four full hits. Other full hits kept for stacking: `best128-attention-8` (0.2526/0.4408/0.3507), `best128-kappa-n-5` (0.2526/0.4397/0.3500), `best128-session` (0.2516/0.4408/0.3511). Highest Acc@1 overall in Phase 12 was `best128-lambda-0.2` (0.2569) but NDCG@5 missed (0.3486); include it as a single overlay and in combo stacks.
+
+Every Phase 13 yaml is the **`best128-ffn-256` stack** (`best-combo-batch-128` + `ffn_dim: 256`) plus the listed override(s). Unlock when `best128-ffn-256` is `protocol=sthgcn` + `status=ok` (`PHASE13_SWEEPS`); Phase 13 leads the Tokyo queue. Dropout / weight decay still have **no yaml keys** in code — not invented here. Epochs / patience stay global.
+
+### Winner singles (on ffn-256)
+
+- Config: `configs/tokyo/ffn256-attn8.yaml` — Results: `results/tokyo/ffn256-attn8/`
+- Config: `configs/tokyo/ffn256-kappa-n-5.yaml` — Results: `results/tokyo/ffn256-kappa-n-5/`
+- Config: `configs/tokyo/ffn256-session.yaml` — Results: `results/tokyo/ffn256-session/`
+- Config: `configs/tokyo/ffn256-lambda-0.2.yaml` — Results: `results/tokyo/ffn256-lambda-0.2/`
+- Config: `configs/tokyo/ffn256-distance-km-10.yaml` — Results: `results/tokyo/ffn256-distance-km-10/`
+- Config: `configs/tokyo/ffn256-interaction-16.yaml` — Results: `results/tokyo/ffn256-interaction-16/`
+- Config: `configs/tokyo/ffn256-batch-192.yaml` — Results: `results/tokyo/ffn256-batch-192/`
+- Config: `configs/tokyo/ffn256-transition-decay.yaml` — Results: `results/tokyo/ffn256-transition-decay/`
+- Config: `configs/tokyo/ffn256-layers-5.yaml` — Results: `results/tokyo/ffn256-layers-5/`
+- Config: `configs/tokyo/ffn256-ffn-384.yaml` — Results: `results/tokyo/ffn256-ffn-384/`
+
+### Winner merges (multi-lever)
+
+| Setting | Stack on ffn-256 |
+|---|---|
+| `ffn256-attn8-kappa` | `attention_heads: 8` + `kappa_n: 5` |
+| `ffn256-attn8-session` | attn8 + `use_session` |
+| `ffn256-kappa-session` | kappa-n-5 + session |
+| `ffn256-attn8-lambda02` | attn8 + `lambda_surd: 0.2` |
+| `ffn256-combo3` | attn8 + kappa-n-5 + session |
+| `ffn256-combo3-lambda02` | combo3 + λ=0.2 |
+| `ffn256-combo3-dist10` | combo3 + `distance_km: 10` |
+| `ffn256-combo4` | combo3 + λ=0.2 + distance_km 10 |
+
+- Config: `configs/tokyo/ffn256-attn8-kappa.yaml` — Results: `results/tokyo/ffn256-attn8-kappa/`
+- Config: `configs/tokyo/ffn256-attn8-session.yaml` — Results: `results/tokyo/ffn256-attn8-session/`
+- Config: `configs/tokyo/ffn256-kappa-session.yaml` — Results: `results/tokyo/ffn256-kappa-session/`
+- Config: `configs/tokyo/ffn256-attn8-lambda02.yaml` — Results: `results/tokyo/ffn256-attn8-lambda02/`
+- Config: `configs/tokyo/ffn256-combo3.yaml` — Results: `results/tokyo/ffn256-combo3/`
+- Config: `configs/tokyo/ffn256-combo3-lambda02.yaml` — Results: `results/tokyo/ffn256-combo3-lambda02/`
+- Config: `configs/tokyo/ffn256-combo3-dist10.yaml` — Results: `results/tokyo/ffn256-combo3-dist10/`
+- Config: `configs/tokyo/ffn256-combo4.yaml` — Results: `results/tokyo/ffn256-combo4/`
+
+### Fine hparam grid on ffn-256
+
+| Key | Candidates | Setting yamls |
+|---|---|---|
+| `lr` | `0.0025`, `0.0035`, `0.004` | `ffn256-lr-0.0025`, `ffn256-lr-0.0035`, `ffn256-lr-0.004` |
+| `lambda_surd` | `0.05`, `0.15`, `0.25` | `ffn256-lambda-0.05`, `ffn256-lambda-0.15`, `ffn256-lambda-0.25` |
+| `batch_size` | `96`, `160` | `ffn256-batch-96`, `ffn256-batch-160` |
+
+- Config: `configs/tokyo/ffn256-lr-0.0025.yaml` — Results: `results/tokyo/ffn256-lr-0.0025/`
+- Config: `configs/tokyo/ffn256-lr-0.0035.yaml` — Results: `results/tokyo/ffn256-lr-0.0035/`
+- Config: `configs/tokyo/ffn256-lr-0.004.yaml` — Results: `results/tokyo/ffn256-lr-0.004/`
+- Config: `configs/tokyo/ffn256-lambda-0.05.yaml` — Results: `results/tokyo/ffn256-lambda-0.05/`
+- Config: `configs/tokyo/ffn256-lambda-0.15.yaml` — Results: `results/tokyo/ffn256-lambda-0.15/`
+- Config: `configs/tokyo/ffn256-lambda-0.25.yaml` — Results: `results/tokyo/ffn256-lambda-0.25/`
+- Config: `configs/tokyo/ffn256-batch-96.yaml` — Results: `results/tokyo/ffn256-batch-96/`
+- Config: `configs/tokyo/ffn256-batch-160.yaml` — Results: `results/tokyo/ffn256-batch-160/`
+
+## Phase 14 — continue climb (through 2026-12-08 evening JST)
+
+**Trigger met.** Phase 13 produced multiple STHGCN-cleared settings. The queue lead base is **`ffn256-lambda-0.2`** (0.2526/0.4408/0.3513 — best balanced FULL). Parallel basins: `ffn256-distance-km-10`, `ffn256-ffn-384`, plus Phase-12 `best128-session` / `best128-attention-8`.
+
+Phase 14 (`p14-*` yamls) does single-factor overlays, winner merges, fine lr/λ/batch/dim grids, optional **`dropout` / `weight_decay`** (defaults `0.0` in `configs/city.yaml`; only setting yamls turn them on), and multi-seed rechecks (`seed: 1..N`). `scripts/tokyo_climb_autogen.py` auto-writes more `p14x-*` overlays when the Phase-14 residual queue is thin so GPUs do not idle. Scheduler unlocks after `ffn256-lambda-0.2` is `protocol=sthgcn` ok (`PHASE14_SWEEPS` + on-disk `p14*.yaml`).
+
+When a new FULL setting beats the current lead on Acc@1 (or keeps Acc@1 and raises Acc@5/NDCG@5), treat it as the next autogen base — no manual Phase-15 gate required during this window.
+
+Configs live under `configs/tokyo/p14-*.yaml` and autogen `p14x-*.yaml`. Results: `results/tokyo/<setting>/`.
+
 ## Not in this climb
 
-- A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–11 settings are one yaml each, not a combinatorial search.
+- A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–13 settings are one yaml each (Phase 13 allows small explicit winner merges, not a free combinatorial search).
 - Turning a flag or capacity change on in `configs/city.yaml` or `configs/tokyo/base.yaml` before the user adopts it.
 - `select_metric: ndcg@10` with `select_by: test` as the reported comparison (the `select_test` setting). Fair climb selection is test Acc@1 (PR #21). Config: `configs/tokyo/select_test.yaml`. Results: `results/tokyo/select_test/`. Do not launch it for this climb.
 - `test_context: train_val` as the reported comparison. Config: `configs/tokyo/testcontext.yaml`. Results: `results/tokyo/testcontext/`. Do not launch it for this climb.
@@ -554,7 +684,7 @@ Same knobs as Phase 9, but each yaml is the **`best-combo` stack** plus one over
 - Porting STHGCN itself. `all-early-user-gnn` is the allowed GNN user-embedding lever once the user asks to launch it.
 - `user_category_transition` stacked on another setting.
 - Rerunning phase 0.
-- Continuing Phase 9-style sweeps on bare `all-early` after Phase 10; new hparam work uses `best-combo`.
+- Continuing Phase 9-style sweeps on bare `all-early` after Phase 10; new hparam work uses `best-combo`, then `best-combo-batch-128` (Phase 12), then `best128-ffn-256` (Phase 13).
 
 ## Run
 
@@ -566,4 +696,4 @@ python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>
 
 That reads `configs/tokyo/<setting>.yaml` and writes `results/tokyo/<setting>/`. Each finished run appends a row to `results/tokyo/climb_history.csv`. The narrative log stays `results/hillclimb/tokyo/log.md`.
 
-Phase 10 best-combo stacks are priority in the Tokyo queue; Phase 11 sweeps unlock after `best-combo` finishes under `protocol=sthgcn`.
+Phase 10–12 residual items stay in the scheduler; Phase 13 `ffn256-*` unlocks after `best128-ffn-256` is `protocol=sthgcn` ok and leads the queue.

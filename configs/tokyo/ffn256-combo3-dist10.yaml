@@ -1,0 +1,24 @@
+# tokyo, setting ffn256-combo3-dist10. Phase 13: best128-ffn-256 + lever(s).
+# Base Acc@1/Acc@5/NDCG@5 = 0.2537/0.4376/0.3500 (STHGCN cleared). Flags stay off in city/base yaml.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+use_user_transition: true
+use_user_recency: true
+encoder_layers: 4
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
+lr: 0.003
+batch_size: 128
+ffn_dim: 256
+attention_heads: 8
+kappa_n: 5.0
+use_session: true
+distance_km: 10.0

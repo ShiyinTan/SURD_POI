@@ -168,6 +168,12 @@ def load_config(path):
         hops = cfg["user_multihop_hops"]
         if isinstance(hops, bool) or int(hops) < 2:
             raise ValueError("user_multihop_hops must be an integer >= 2")
+    if "dropout" in cfg:
+        dropout = float(cfg["dropout"])
+        if not 0.0 <= dropout < 1.0:
+            raise ValueError("dropout must be in [0, 1)")
+    if "weight_decay" in cfg and float(cfg["weight_decay"]) < 0.0:
+        raise ValueError("weight_decay must be >= 0")
     return cfg
 
 
