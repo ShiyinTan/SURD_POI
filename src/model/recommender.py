@@ -43,6 +43,7 @@ class Recommender(nn.Module):
             int(cfg["attention_heads"]),
             int(cfg["ffn_dim"]),
             int(cfg["max_history"]),
+            dropout=float(cfg.get("dropout", 0.0) or 0.0),
         )
         self.blocks = InteractionBlocks(int(cfg["encoder_dim"]), int(cfg["interaction_dim"]), widths)
         self.user_provider = user_provider

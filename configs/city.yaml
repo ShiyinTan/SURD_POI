@@ -40,6 +40,9 @@ user_gnn_seed: 0
 lambda_surd: 0.1
 batch_size: 64
 lr: 0.001
+# Off by default. Turn on only in configs/<city>/<setting>.yaml.
+dropout: 0.0
+weight_decay: 0.0
 # Research budget for every city. The checkpoint is the best tracked metric, not the last epoch.
 # early_stop_patience counts epochs that do not strictly raise that metric. A tie still
 # replaces best.pt and still counts. 0 runs all epochs.

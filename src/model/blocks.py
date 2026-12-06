@@ -108,23 +108,32 @@ class MultiHeadSelfAttention(nn.Module):
 
 
 class EncoderLayer(nn.Module):
-    def __init__(self, d_model, n_heads, d_ff):
+    def __init__(self, d_model, n_heads, d_ff, dropout=0.0):
         super().__init__()
         self.attn = MultiHeadSelfAttention(d_model, n_heads)
         self.ff = nn.Sequential(nn.Linear(d_model, d_ff), nn.ReLU(), nn.Linear(d_ff, d_model))
         self.norm1 = nn.LayerNorm(d_model)
         self.norm2 = nn.LayerNorm(d_model)
+        self.drop = nn.Dropout(dropout) if float(dropout) > 0.0 else None
 
     def forward(self, x, key_padding):
-        x = self.norm1(x + self.attn(x, key_padding))
-        x = self.norm2(x + self.ff(x))
+        attn = self.attn(x, key_padding)
+        if self.drop is not None:
+            attn = self.drop(attn)
+        x = self.norm1(x + attn)
+        ff = self.ff(x)
+        if self.drop is not None:
+            ff = self.drop(ff)
+        x = self.norm2(x + ff)
         return x
 
 
 class CausalEncoder(nn.Module):
-    def __init__(self, d_model, n_layers, n_heads, d_ff):
+    def __init__(self, d_model, n_layers, n_heads, d_ff, dropout=0.0):
         super().__init__()
-        self.layers = nn.ModuleList(EncoderLayer(d_model, n_heads, d_ff) for _ in range(n_layers))
+        self.layers = nn.ModuleList(
+            EncoderLayer(d_model, n_heads, d_ff, dropout=dropout) for _ in range(n_layers)
+        )
 
     def forward(self, x, key_padding):
         for layer in self.layers:
@@ -135,7 +144,7 @@ class CausalEncoder(nn.Module):
 class SourceEncoder(nn.Module):
     """Four separate encoders. Position ids are shared; weights are not."""
 
-    def __init__(self, n_poi, n_category, d_model, n_layers, n_heads, d_ff, max_history):
+    def __init__(self, n_poi, n_category, d_model, n_layers, n_heads, d_ff, max_history, dropout=0.0):
         super().__init__()
         self.max_history = max_history
         self.poi = nn.Embedding(n_poi, d_model, padding_idx=0)
@@ -144,7 +153,10 @@ class SourceEncoder(nn.Module):
         self.loc_proj = nn.Linear(LOC_DIM, d_model)
         self.position = nn.Embedding(max_history, d_model)
         self.encoders = nn.ModuleDict(
-            {name: CausalEncoder(d_model, n_layers, n_heads, d_ff) for name in SOURCES}
+            {
+                name: CausalEncoder(d_model, n_layers, n_heads, d_ff, dropout=dropout)
+                for name in SOURCES
+            }
         )
 
     def forward(self, batch, return_states=False):

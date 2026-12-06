@@ -662,9 +662,15 @@ Every Phase 13 yaml is the **`best128-ffn-256` stack** (`best-combo-batch-128` +
 - Config: `configs/tokyo/ffn256-batch-96.yaml` — Results: `results/tokyo/ffn256-batch-96/`
 - Config: `configs/tokyo/ffn256-batch-160.yaml` — Results: `results/tokyo/ffn256-batch-160/`
 
-## Phase 14 — conditional (after Phase 13)
+## Phase 14 — continue climb (through 2026-12-08 evening JST)
 
-If any Phase 13 setting strictly raises Acc@1 over `best128-ffn-256` (0.2537) **or** keeps Acc@1 ≥ 0.2537 while improving Acc@5/NDCG@5, promote the best to the next base and open single-factor / small-combo overlays. Prefer stacking unused Phase 13 positives. Do not start until the trigger fires.
+**Trigger met.** Phase 13 produced multiple STHGCN-cleared settings. The queue lead base is **`ffn256-lambda-0.2`** (0.2526/0.4408/0.3513 — best balanced FULL). Parallel basins: `ffn256-distance-km-10`, `ffn256-ffn-384`, plus Phase-12 `best128-session` / `best128-attention-8`.
+
+Phase 14 (`p14-*` yamls) does single-factor overlays, winner merges, fine lr/λ/batch/dim grids, optional **`dropout` / `weight_decay`** (defaults `0.0` in `configs/city.yaml`; only setting yamls turn them on), and multi-seed rechecks (`seed: 1..N`). `scripts/tokyo_climb_autogen.py` auto-writes more `p14x-*` overlays when the Phase-14 residual queue is thin so GPUs do not idle. Scheduler unlocks after `ffn256-lambda-0.2` is `protocol=sthgcn` ok (`PHASE14_SWEEPS` + on-disk `p14*.yaml`).
+
+When a new FULL setting beats the current lead on Acc@1 (or keeps Acc@1 and raises Acc@5/NDCG@5), treat it as the next autogen base — no manual Phase-15 gate required during this window.
+
+Configs live under `configs/tokyo/p14-*.yaml` and autogen `p14x-*.yaml`. Results: `results/tokyo/<setting>/`.
 
 ## Not in this climb
 

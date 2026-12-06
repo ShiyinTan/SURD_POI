@@ -41,7 +41,7 @@ Fair climb comparison also keeps `seed: 0`, `test_context: train`. Setting yamls
 
 | Piece | Config / code | Modes / notes |
 |---|---|---|
-| Source sequence encoder | defaults `encoder_dim` 32, `encoder_layers` 2, `attention_heads` 4, `ffn_dim` 128, `max_history` 50 → `SourceEncoder` in `src/model/blocks.py` | Four **separate** causal Transformers for sources **P / C / T / L** (shared position table; weights not shared). Post-norm ReLU FFN; no dropout. Phase-8 settings may raise `encoder_dim` / `encoder_layers`. |
+| Source sequence encoder | defaults `encoder_dim` 32, `encoder_layers` 2, `attention_heads` 4, `ffn_dim` 128, `max_history` 50, `dropout` 0 → `SourceEncoder` in `src/model/blocks.py` | Four **separate** causal Transformers for sources **P / C / T / L** (shared position table; weights not shared). Post-norm ReLU FFN; optional `dropout` (default 0, only setting yaml turns on). Phase-8+ settings may raise `encoder_dim` / `encoder_layers` / `ffn_dim`. |
 | Trajectory blocks | `history_widths: null` → `DEFAULT_HISTORY_WIDTHS` = `[12, 8×4, 8×6, 4×5]` = **112-d**; `interaction_dim` 8 | 16 gated interaction blocks (base + singles + pairs + triples + PCTL). |
 | User block | `user_dim: 16`, `user_mode`, `snapshot_dir` → `src/model/users.py` via `build_recommender` | **`lookup`** (default): trainable `Embedding`, row 0 = unknown/zero. **`none`**: always-zero user block (still 17-block query). **`gnn`**: frozen snapshot vectors + bias-free map into `user_dim`; needs a readable snapshot dir (auto-built when missing). |
 | Query / logits | default `output_dim: 128` = history 112 + user 16 | Must keep `output_dim = sum(history_widths) + user_dim`. `logit_y = q·W[y] + b[y]` (+ optional candidate-signal terms). |
@@ -315,7 +315,11 @@ Base: `best128-ffn-256` = batch-128 stack + `ffn_dim: 256` (Acc@1/Acc@5/NDCG@5 *
 | `ffn256-batch-96` | `batch_size: 96` |
 | `ffn256-batch-160` | `batch_size: 160` |
 
-Not config keys (still): weight decay, dropout, LR warmup — see `climb-plan.md`. Epochs / patience stay global.
+Optional training knobs (default off in `city.yaml`): `dropout`, `weight_decay` — only setting yamls turn them on (Phase 14 `p14-*`). LR warmup / label smoothing still absent. Epochs / patience stay global.
+
+### Phase 14 — continue climb (`p14-*` / autogen `p14x-*`)
+
+Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo_climb_autogen.py` keeps the Tokyo queue fed. See `climb-plan.md` Phase 14.
 
 ---
 

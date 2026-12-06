@@ -169,6 +169,101 @@ PHASE13_SWEEPS = [
     "ffn256-batch-160",
 ]
 
+PHASE14_BASE = "ffn256-lambda-0.2"
+PHASE14_SWEEPS = [
+    "p14-l02-d10",
+    "p14-l02-session",
+    "p14-l02-attn8",
+    "p14-l02-ffn384",
+    "p14-l02-kappa5",
+    "p14-l02-layers5",
+    "p14-l02-batch192",
+    "p14-l02-batch160",
+    "p14-l02-batch96",
+    "p14-l02-lr-0.0025",
+    "p14-l02-lr-0.0035",
+    "p14-l02-lr-0.004",
+    "p14-l02-lambda-0.15",
+    "p14-l02-lambda-0.18",
+    "p14-l02-lambda-0.22",
+    "p14-l02-lambda-0.25",
+    "p14-l02-dropout-0.1",
+    "p14-l02-dropout-0.2",
+    "p14-l02-wd-1e-5",
+    "p14-l02-wd-1e-4",
+    "p14-l02-d10-session",
+    "p14-l02-d10-attn8",
+    "p14-l02-d10-ffn384",
+    "p14-l02-session-attn8",
+    "p14-l02-mega",
+    "p14-d10-lambda02",
+    "p14-d10-session",
+    "p14-d10-attn8",
+    "p14-d10-ffn384",
+    "p14-d10-kappa5",
+    "p14-d10-lr-0.004",
+    "p14-d10-dropout-0.1",
+    "p14-d10-wd-1e-5",
+    "p14-f384-lambda02",
+    "p14-f384-d10",
+    "p14-f384-session",
+    "p14-f384-attn8",
+    "p14-f384-lambda02-d10",
+    "p14-seed-l02-s1",
+    "p14-seed-l02-s2",
+    "p14-seed-l02-s3",
+    "p14-seed-d10-s1",
+    "p14-seed-d10-s2",
+    "p14-seed-d10-s3",
+    "p14-seed-f384-s1",
+    "p14-seed-f384-s2",
+    "p14-seed-f384-s3",
+    "p14-seed-b128-session-s1",
+    "p14-seed-b128-session-s2",
+    "p14-seed-b128-session-s3",
+    "p14-seed-b128-attn8-s1",
+    "p14-seed-b128-attn8-s2",
+    "p14-seed-b128-attn8-s3",
+    "p14-l02d10-session",
+    "p14-l02d10-attn8",
+    "p14-l02d10-ffn384",
+    "p14-l02d10-kappa5",
+    "p14-l02d10-lr-0.0025",
+    "p14-l02d10-lr-0.0035",
+    "p14-l02d10-lr-0.004",
+    "p14-l02d10-batch160",
+    "p14-l02d10-batch192",
+    "p14-l02d10-dropout-0.1",
+    "p14-l02d10-wd-1e-5",
+    "p14-l02d10-layers5",
+    "p14-l02d10-session-attn8",
+    "p14-l02d10-session-f384",
+    "p14-seed-l02d10-s1",
+    "p14-seed-l02-session-s1",
+    "p14-seed-l02-f384-s1",
+    "p14-seed-l02d10-s2",
+    "p14-seed-l02-session-s2",
+    "p14-seed-l02-f384-s2",
+    "p14-seed-l02d10-s3",
+    "p14-seed-l02-session-s3",
+    "p14-seed-l02-f384-s3",
+    "p14-seed-l02d10-s4",
+    "p14-seed-l02-session-s4",
+    "p14-seed-l02-f384-s4",
+    "p14-l02-summary-0.25",
+    "p14-l02-summary-0.75",
+    "p14-l02-repeat-0.75",
+    "p14-l02-distance-5",
+    "p14-l02-distance-15",
+    "p14-l02-distance-8",
+    "p14-l02-distance-12",
+    "p14-l02-enc64",
+    "p14-l02-inter16",
+    "p14-l02-inter32",
+    "p14-l02-user48",
+    "p14-l02-heads4",
+]
+
 
 def tokyo_now() -> str:
     return datetime.now(TOKYO).isoformat(timespec="seconds")
@@ -420,9 +515,52 @@ def ensure_queue(state: dict) -> None:
             log(f"{PHASE13_BASE} ok; unlocking {len(phase13)} Phase 13 ffn256 sweeps")
             state["_phase13_sweeps_logged"] = True
 
+    # Phase 14: continue-climb overlays/seeds on current best FULL basins.
+    # Also pick up autogen yamls (p14*.yaml / p14x*.yaml) written on disk.
+    phase14: list[str] = []
+    phase14_names = list(PHASE14_SWEEPS)
+    for path in sorted((ROOT / "configs" / CITY).glob("p14*.yaml")):
+        if path.stem not in phase14_names:
+            phase14_names.append(path.stem)
+    if protocol_ok(PHASE14_BASE):
+        for s in phase14_names:
+            if not setting_yaml(s).is_file() or protocol_ok(s):
+                continue
+            if s in pending:
+                pending.remove(s)
+            if (
+                s not in front
+                and s not in sweeps
+                and s not in phase12
+                and s not in phase13
+                and s not in phase14
+            ):
+                phase14.append(s)
+        if phase14 and not state.get("_phase14_sweeps_logged"):
+            log(f"{PHASE14_BASE} ok; unlocking {len(phase14)} Phase 14 continue sweeps")
+            state["_phase14_sweeps_logged"] = True
+
+    # When Phase-14 residual is thin, auto-write more overlays from the current best FULL.
+    remaining14 = [s for s in phase14 if not protocol_ok(s)]
+    if protocol_ok(PHASE14_BASE) and len(remaining14) < 12:
+        try:
+            from scripts.tokyo_climb_autogen import generate_batch  # noqa: WPS433
+
+            created = generate_batch(max_new=24)
+            for s in created:
+                if s not in PHASE14_SWEEPS:
+                    PHASE14_SWEEPS.append(s)
+                if s not in phase14 and s not in pending and setting_yaml(s).is_file() and not protocol_ok(s):
+                    phase14.append(s)
+            if created:
+                log(f"autogen created {len(created)} continue-climb settings: {', '.join(created[:8])}...")
+                state["_phase14_autogen_batches"] = int(state.get("_phase14_autogen_batches") or 0) + 1
+        except Exception as exc:  # noqa: BLE001 — keep scheduler alive
+            log(f"autogen skipped: {exc!r}")
+
     # Keep any not-yet-started priority/sweep seeds visible even on a fresh state.
-    for s in PRIORITY_QUEUE + BEST_COMBO_SWEEPS + PHASE12_SWEEPS + PHASE13_SWEEPS:
-        if s in front or s in sweeps or s in phase12 or s in phase13 or s in pending:
+    for s in PRIORITY_QUEUE + BEST_COMBO_SWEEPS + PHASE12_SWEEPS + PHASE13_SWEEPS + PHASE14_SWEEPS:
+        if s in front or s in sweeps or s in phase12 or s in phase13 or s in phase14 or s in pending:
             continue
         if not setting_yaml(s).is_file() or protocol_ok(s):
             continue
@@ -434,9 +572,11 @@ def ensure_queue(state: dict) -> None:
             phase12.append(s)
         elif s in PHASE13_SWEEPS and protocol_ok(PHASE13_BASE):
             phase13.append(s)
+        elif s in PHASE14_SWEEPS and protocol_ok(PHASE14_BASE):
+            phase14.append(s)
 
     # Newest climb phase leads once unlocked.
-    state["queue"] = phase13 + phase12 + front + sweeps + pending
+    state["queue"] = phase14 + phase13 + phase12 + front + sweeps + pending
 
 
 def launcher_out_path(setting: str) -> Path:
