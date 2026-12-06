@@ -193,7 +193,7 @@ climb-plan：至少两个 one-lever 在 `protocol=sthgcn` 下超过 `all-early` 
 |---|---|---|
 | Per-GPU cap | `scripts/run_all.py` `MAX_SURD_JOBS_PER_GPU = 3` | 每张物理 GPU 最多 3 个 SURD 作业（prepare/train/evaluate/worker）。 |
 | City launch log | `logs/<city>-launch.log` via `append_city_launch_log` | 一行：`[Asia/Tokyo ISO setting=<name> gpu=<id>] …`；跨进程 `flock` 追加。`run_all` 与队列调度器都写这里。 |
-| Tokyo queue | `scripts/tokyo_queue_scheduler.py` | 轮询 GPU 0–3，把空位填到 cap；状态 `results/tokyo/queue_scheduler_state.json`；停止：`touch results/tokyo/QUEUE_STOP`。仅当 `results/tokyo/<setting>/run.json` 为 `status=ok` **且** `protocol=sthgcn` 才跳过。`PRIORITY_QUEUE`（best-combo 递进）插队；`best-combo` 完成后追加 Phase 11；`best-combo-batch-128` 完成后 **Phase 12 `best128-*` 领跑**。队列空时从 climb-plan 补 setting。 |
+| Tokyo queue | `scripts/tokyo_queue_scheduler.py` | 轮询 GPU 0–3，把空位填到 cap；状态 `results/tokyo/queue_scheduler_state.json`；停止：`touch results/tokyo/QUEUE_STOP`。仅当 `results/tokyo/<setting>/run.json` 为 `status=ok` **且** `protocol=sthgcn` 才跳过。`PRIORITY_QUEUE` → Phase 11 → Phase 12；`best128-ffn-256` 完成后 **Phase 13 `ffn256-*` 领跑**。队列空时从 climb-plan 补 setting。 |
 | Manual run | `python3 scripts/run_all.py --cities tokyo --setting <setting> --gpus <gpu>` | 读 `configs/tokyo/<setting>.yaml`，写 `results/tokyo/<setting>/`。 |
 
 ### Phase 9 — training hyperparameters on `all-early`
@@ -282,7 +282,40 @@ Each file = full **`best-combo-batch-128` stack** + one lever. Scheduler unlocks
 | `best128-batch-160` | `batch_size: 160` |
 | `best128-batch-192` | `batch_size: 192` |
 
-Not config keys (still): weight decay, dropout, LR warmup — see `climb-plan.md` Phase 9 / Phase 12. Epochs / patience stay global.
+### Phase 13 — overlays / winner merges on `best128-ffn-256`
+
+Base: `best128-ffn-256` = batch-128 stack + `ffn_dim: 256` (Acc@1/Acc@5/NDCG@5 **0.2537/0.4376/0.3500**, STHGCN cleared). Scheduler unlocks after that base is `protocol=sthgcn` + `status=ok`.
+
+| Setting | Override(s) on ffn-256 |
+|---|---|
+| `ffn256-attn8` | `attention_heads: 8` |
+| `ffn256-kappa-n-5` | `kappa_n: 5.0` |
+| `ffn256-session` | `use_session: true` |
+| `ffn256-lambda-0.2` | `lambda_surd: 0.2` |
+| `ffn256-distance-km-10` | `distance_km: 10.0` |
+| `ffn256-interaction-16` | `interaction_dim: 16` |
+| `ffn256-attn8-kappa` | attn8 + kappa-n-5 |
+| `ffn256-attn8-session` | attn8 + session |
+| `ffn256-kappa-session` | kappa-n-5 + session |
+| `ffn256-attn8-lambda02` | attn8 + λ=0.2 |
+| `ffn256-combo3` | attn8 + kappa-n-5 + session |
+| `ffn256-combo3-lambda02` | combo3 + λ=0.2 |
+| `ffn256-combo3-dist10` | combo3 + distance_km 10 |
+| `ffn256-combo4` | combo3 + λ=0.2 + distance_km 10 |
+| `ffn256-batch-192` | `batch_size: 192` |
+| `ffn256-transition-decay` | `use_transition_decay: true` |
+| `ffn256-layers-5` | `encoder_layers: 5` |
+| `ffn256-ffn-384` | `ffn_dim: 384` |
+| `ffn256-lr-0.0025` | `lr: 0.0025` |
+| `ffn256-lr-0.0035` | `lr: 0.0035` |
+| `ffn256-lr-0.004` | `lr: 0.004` |
+| `ffn256-lambda-0.05` | `lambda_surd: 0.05` |
+| `ffn256-lambda-0.15` | `lambda_surd: 0.15` |
+| `ffn256-lambda-0.25` | `lambda_surd: 0.25` |
+| `ffn256-batch-96` | `batch_size: 96` |
+| `ffn256-batch-160` | `batch_size: 160` |
+
+Not config keys (still): weight decay, dropout, LR warmup — see `climb-plan.md`. Epochs / patience stay global.
 
 ---
 

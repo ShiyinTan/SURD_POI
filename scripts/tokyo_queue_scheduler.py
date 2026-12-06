@@ -135,6 +135,40 @@ PHASE12_SWEEPS = [
     "best128-batch-192",
 ]
 
+# Phase 13 — unlocked after best128-ffn-256 is protocol=sthgcn ok.
+PHASE13_BASE = "best128-ffn-256"
+PHASE13_SWEEPS = [
+    # Merge Phase-12 winners onto ffn-256 (priority)
+    "ffn256-attn8",
+    "ffn256-kappa-n-5",
+    "ffn256-session",
+    "ffn256-lambda-0.2",
+    "ffn256-distance-km-10",
+    "ffn256-interaction-16",
+    "ffn256-attn8-kappa",
+    "ffn256-attn8-session",
+    "ffn256-kappa-session",
+    "ffn256-combo3",
+    "ffn256-combo3-lambda02",
+    "ffn256-combo3-dist10",
+    "ffn256-combo4",
+    "ffn256-attn8-lambda02",
+    # Capacity / remaining singles
+    "ffn256-batch-192",
+    "ffn256-transition-decay",
+    "ffn256-layers-5",
+    "ffn256-ffn-384",
+    # Fine hparam grid
+    "ffn256-lr-0.0025",
+    "ffn256-lr-0.0035",
+    "ffn256-lr-0.004",
+    "ffn256-lambda-0.05",
+    "ffn256-lambda-0.15",
+    "ffn256-lambda-0.25",
+    "ffn256-batch-96",
+    "ffn256-batch-160",
+]
+
 
 def tokyo_now() -> str:
     return datetime.now(TOKYO).isoformat(timespec="seconds")
@@ -358,7 +392,7 @@ def ensure_queue(state: dict) -> None:
             log(f"best-combo ok; unlocking {len(sweeps)} Phase 11 sweeps")
             state["_best_combo_sweeps_logged"] = True
 
-    # Phase 12: single-factor overlays on best-combo-batch-128 (new climb base).
+    # Phase 12: single-factor overlays on best-combo-batch-128.
     phase12: list[str] = []
     if protocol_ok(PHASE12_BASE):
         for s in PHASE12_SWEEPS:
@@ -372,9 +406,23 @@ def ensure_queue(state: dict) -> None:
             log(f"{PHASE12_BASE} ok; unlocking {len(phase12)} Phase 12 best128 sweeps")
             state["_phase12_sweeps_logged"] = True
 
+    # Phase 13: overlays/combos on best128-ffn-256 (STHGCN-cleared base).
+    phase13: list[str] = []
+    if protocol_ok(PHASE13_BASE):
+        for s in PHASE13_SWEEPS:
+            if not setting_yaml(s).is_file() or protocol_ok(s):
+                continue
+            if s in pending:
+                pending.remove(s)
+            if s not in front and s not in sweeps and s not in phase12 and s not in phase13:
+                phase13.append(s)
+        if phase13 and not state.get("_phase13_sweeps_logged"):
+            log(f"{PHASE13_BASE} ok; unlocking {len(phase13)} Phase 13 ffn256 sweeps")
+            state["_phase13_sweeps_logged"] = True
+
     # Keep any not-yet-started priority/sweep seeds visible even on a fresh state.
-    for s in PRIORITY_QUEUE + BEST_COMBO_SWEEPS + PHASE12_SWEEPS:
-        if s in front or s in sweeps or s in phase12 or s in pending:
+    for s in PRIORITY_QUEUE + BEST_COMBO_SWEEPS + PHASE12_SWEEPS + PHASE13_SWEEPS:
+        if s in front or s in sweeps or s in phase12 or s in phase13 or s in pending:
             continue
         if not setting_yaml(s).is_file() or protocol_ok(s):
             continue
@@ -384,9 +432,11 @@ def ensure_queue(state: dict) -> None:
             sweeps.append(s)
         elif s in PHASE12_SWEEPS and protocol_ok(PHASE12_BASE):
             phase12.append(s)
+        elif s in PHASE13_SWEEPS and protocol_ok(PHASE13_BASE):
+            phase13.append(s)
 
-    # Phase 12 leads once unlocked (Phase 10/11 already done or residual).
-    state["queue"] = phase12 + front + sweeps + pending
+    # Newest climb phase leads once unlocked.
+    state["queue"] = phase13 + phase12 + front + sweeps + pending
 
 
 def launcher_out_path(setting: str) -> Path:
