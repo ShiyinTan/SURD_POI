@@ -301,7 +301,7 @@ def _launcher_out_tail(path: Path, max_chars: int = 1200) -> str:
 
 
 def finalize_launcher_out(setting: str, gpu: int | None, exit_code: int | None = None) -> bool:
-    """If job failed, note it in tokyo-launch.log; always delete launcher.out (+ pid)."""
+    """If job failed, note it in tokyo-launch.log; always delete launcher.out and launcher.pid."""
     out = launcher_out_path(setting)
     pid_path = launcher_pid_path(setting)
     status, report = _read_run_status(setting)
@@ -330,27 +330,47 @@ def finalize_launcher_out(setting: str, gpu: int | None, exit_code: int | None =
     if pid_path.is_file():
         try:
             pid_path.unlink()
-        except OSError:
-            pass
+            removed = True
+        except OSError as exc:
+            log(f"failed to delete {pid_path.name}: {exc!r}")
     return removed
 
 
+def _launcher_pid_alive(setting: str) -> bool:
+    pid_path = launcher_pid_path(setting)
+    if not pid_path.is_file():
+        return False
+    raw = pid_path.read_text(encoding="utf-8").strip()
+    return bool(raw.isdigit() and _cmdline(int(raw)))
+
+
 def cleanup_finished_launcher_outs() -> list[str]:
-    """Delete launcher.out for settings whose process is gone and run.json exists."""
+    """Delete launcher.out/.pid when the process is gone (finished or crashed)."""
     running = running_settings()
+    settings: set[str] = set()
+    for path in RESULTS.glob("*.launcher.out"):
+        settings.add(path.name[: -len(".launcher.out")])
+    for path in RESULTS.glob("*.launcher.pid"):
+        settings.add(path.name[: -len(".launcher.pid")])
     deleted: list[str] = []
-    for path in sorted(RESULTS.glob("*.launcher.out")):
-        setting = path.name[: -len(".launcher.out")]
+    for setting in sorted(settings):
         if setting in running:
             continue
-        pid_path = launcher_pid_path(setting)
-        if pid_path.is_file():
-            raw = pid_path.read_text(encoding="utf-8").strip()
-            if raw.isdigit() and _cmdline(int(raw)):
-                # Stale pid file name but process still alive — leave alone.
-                continue
+        if _launcher_pid_alive(setting):
+            # Pid file still points at a live process — leave alone.
+            continue
         status, _report = _read_run_status(setting)
-        if status is None:
+        out = launcher_out_path(setting)
+        pid_path = launcher_pid_path(setting)
+        # Finished runs (run.json present) or orphan artifacts after a dead process.
+        if status is None and not out.is_file() and not pid_path.is_file():
+            continue
+        if status is None and not out.is_file() and pid_path.is_file():
+            try:
+                pid_path.unlink()
+                deleted.append(setting)
+            except OSError as exc:
+                log(f"failed to delete {pid_path.name}: {exc!r}")
             continue
         gpu = running.get(setting)
         if finalize_launcher_out(setting, gpu if isinstance(gpu, int) else -1):
@@ -359,7 +379,7 @@ def cleanup_finished_launcher_outs() -> list[str]:
 
 
 def run_one(setting: str, gpu: int) -> int:
-    """Foreground wrapper: run run_all, then delete launcher.out (log failures first)."""
+    """Foreground wrapper: run run_all, then delete launcher.out/.pid (log failures first)."""
     RESULTS.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     out = launcher_out_path(setting)
@@ -374,24 +394,28 @@ def run_one(setting: str, gpu: int) -> int:
         str(gpu),
         "--reprepare",
     ]
-    with open(out, "a", encoding="utf-8") as handle:
-        handle.write(f"\n===== {tokyo_now()} gpu={gpu} =====\n")
-        handle.flush()
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(ROOT),
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
-        )
-        launcher_pid_path(setting).write_text(str(proc.pid) + "\n", encoding="utf-8")
-        code = proc.wait()
-    finalize_launcher_out(setting, gpu, exit_code=code)
+    code = 1
+    try:
+        with open(out, "a", encoding="utf-8") as handle:
+            handle.write(f"\n===== {tokyo_now()} gpu={gpu} =====\n")
+            handle.flush()
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(ROOT),
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            )
+            launcher_pid_path(setting).write_text(str(proc.pid) + "\n", encoding="utf-8")
+            code = proc.wait()
+    finally:
+        # Always drop out/pid, including exceptions after the child exits.
+        finalize_launcher_out(setting, gpu, exit_code=code)
     return code
 
 
 def launch(setting: str, gpu: int) -> int:
-    """Spawn run_one wrapper in its own session; it deletes launcher.out on exit."""
+    """Spawn run_one wrapper in its own session; it deletes launcher.out/.pid on exit."""
     RESULTS.mkdir(parents=True, exist_ok=True)
     log(f"LAUNCH tokyo/{setting} gpu={gpu}")
     proc = subprocess.Popen(
@@ -411,7 +435,7 @@ def fill_once(state: dict) -> None:
     ensure_queue(state)
     deleted = cleanup_finished_launcher_outs()
     if deleted:
-        log(f"deleted finished launcher.out: {', '.join(deleted)}")
+        log(f"deleted finished launcher.out/pid: {', '.join(deleted)}")
     running = running_settings()
     counts = gpu_job_counts()
     log(f"seats {counts} running={sorted(running)}")
