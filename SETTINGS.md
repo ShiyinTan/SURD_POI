@@ -82,6 +82,7 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | `use_cat_multihop_norm` | 原则化 cat→cat k 跳（因果 `ctr_*`），再广播到目的品类 POI。 | 同上共享 knobs | no |
 | `use_loc_multihop_norm` | 原则化 loc-cell→loc-cell k 跳（因果 `lr_*`），再映射到格内 POI。 | 同上共享 knobs | no |
 | `use_user_cf_multihop` | 用户 CF 双分图游走 user→POI→user→POI（3 步）；度归一化抑制热门 POI/用户，`gamma` 衰减，排除自身，因果 `as_of`。 | `multihop_norm_gamma` 0.5 | no |
+| `use_user_graph_embed` | 将 as_of 因果 user–user 邻居（共访余弦 top-k，min_shared，排除自身）混入 **lookup 用户嵌入**：`own + scale·γ·mean(neigh)`；冷启动回退为自身。非 logit 偏置；需 `user_mode: lookup`。 | `user_graph_embed_topk` 8, `user_graph_embed_min_shared` 2, `user_graph_embed_gamma` 1.0 | no |
 | `use_user_transition` | 该用户从上一 POI 出发的个人一跳转移。 | — | no（`all` / `habits` / `probe` 有） |
 | `use_user_recency` | 距用户上次访问各 POI 的步数衰减 `decay**steps`（再 log1p）。 | `repeat_decay` 0.5 | no（`all` / `habits` / `probe` 有） |
 | `use_collab` | 与当前用户共享 ≥N 个 POI 的其他用户的访问合计（不含本人）。 | `collab_min_overlap` 1 | no |
@@ -354,8 +355,9 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 | `p14-l02d10-batch160-mh-norm-cat` | = `p14-l02d10-batch160` + **仅** `use_cat_multihop_norm` + `test_context: train` | 原则化 cat 多跳单变量。结果待跑。 |
 | `p14-l02d10-batch160-mh-norm-loc` | = `p14-l02d10-batch160` + **仅** `use_loc_multihop_norm` + `test_context: train` | 原则化 loc 多跳单变量。结果待跑。 |
 | `p14-l02d10-batch160-mh-norm-ucf` | = `p14-l02d10-batch160` + **仅** `use_user_cf_multihop` + `test_context: train` | 用户 CF 双分图游走单变量。结果待跑。 |
+| `p14-l02d10-batch160-user-graph-embed` | = `p14-l02d10-batch160` + **仅** `use_user_graph_embed` + `test_context: train` | 邻居混入 lookup 用户嵌入；与 logit 侧 ucf 分立。结果待跑。 |
 
-**Principled multi-hop design (defaults OFF globally):** row-normalize adjacency to transition probs (stops raw count products dwarfing 1-hop); per-hop decay `gamma` (longer paths shrink); keep 1-hop / k-hop / legacy raw multihop as **separate** signals; `as_of`-causal like existing counts; hops capped at 2–3; hubs damped by row-norm + dangling mass death (no PPR teleport). **User CF multihop** walks user→POI→user→POI (3 steps on the bipartite graph); degree-normalized on both sides (damps hub POIs and high-activity users); self-excluded; gamma^3 per walk.
+**Principled multi-hop design (defaults OFF globally):** row-normalize adjacency to transition probs (stops raw count products dwarfing 1-hop); per-hop decay `gamma` (longer paths shrink); keep 1-hop / k-hop / legacy raw multihop as **separate** signals; `as_of`-causal like existing counts; hops capped at 2–3; hubs damped by row-norm + dangling mass death (no PPR teleport). **User CF multihop** walks user→POI→user→POI (3 steps on the bipartite graph); degree-normalized on both sides (damps hub POIs and high-activity users); self-excluded; gamma^3 per walk. **User graph embed** mixes as_of-causal top-k co-visit neighbors into the lookup user embedding with a learnable scale (LightGCN-style one hop); cold users fall back to own embedding.
 
 ---
 

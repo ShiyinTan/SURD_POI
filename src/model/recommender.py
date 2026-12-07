@@ -16,9 +16,10 @@ from src.model.blocks import (
     history_widths,
     l2_normalize,
 )
-from src.data.signals import signals_enabled
+from src.data.signals import signals_enabled, user_graph_embed_enabled
 from src.model.embed_fusion import build_embed_fusion
 from src.model.signals import CandidateSignals
+from src.model.user_graph_embed import UserGraphEmbed
 from src.model.users import LookupUserProvider, NullUserProvider, SnapshotUserProvider
 
 
@@ -63,6 +64,12 @@ class Recommender(nn.Module):
             int(cfg["encoder_dim"]),
             int(cfg["interaction_dim"]),
         )
+        if user_graph_embed_enabled(cfg):
+            if not isinstance(user_provider, LookupUserProvider):
+                raise ValueError("use_user_graph_embed requires user_mode lookup")
+            self.user_graph_embed = UserGraphEmbed(cfg)
+        else:
+            self.user_graph_embed = None
         self._signal_index = None
 
     def encode_query(self, batch):
@@ -76,13 +83,25 @@ class Recommender(nn.Module):
         hidden = self.encoder(batch, token_deltas=token_deltas)
         trajectory, history = self.blocks(hidden, synergy_add=synergy)
         embedding, available = self.user_provider(batch)
+        if self.user_graph_embed is not None:
+            if self._signal_index is None:
+                raise RuntimeError("user graph embed is on; attach a signal index before scoring")
+            embedding = self.user_graph_embed(
+                batch, embedding, self.user_provider.table, self._signal_index
+            )
         gate = 2.0 * torch.sigmoid(self.user_gate(torch.cat([history, embedding], dim=-1)))
         user = available * gate * l2_normalize(embedding)
         return torch.cat([trajectory, user], dim=-1)
 
     def attach_signals(self, index):
-        if self.candidate_signals is None and self.embed_fusion is None:
-            raise RuntimeError("this config has no candidate signals or embed fusion")
+        if (
+            self.candidate_signals is None
+            and self.embed_fusion is None
+            and self.user_graph_embed is None
+        ):
+            raise RuntimeError(
+                "this config has no candidate signals, embed fusion, or user graph embed"
+            )
         self._signal_index = index
 
     def extra_logits(self, batch):

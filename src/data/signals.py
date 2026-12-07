@@ -74,8 +74,12 @@ def embed_fusion_enabled(cfg):
     return any(bool(cfg.get(flag, False)) for flag in EMBED_FUSION_FLAGS)
 
 
+def user_graph_embed_enabled(cfg):
+    return bool(cfg.get("use_user_graph_embed", False))
+
+
 def signal_index_needed(cfg):
-    return signals_enabled(cfg) or embed_fusion_enabled(cfg)
+    return signals_enabled(cfg) or embed_fusion_enabled(cfg) or user_graph_embed_enabled(cfg)
 
 
 def active_signal_names(cfg):
@@ -213,6 +217,8 @@ class SignalIndex:
         self._cat_adj = {}
         self._loc_adj = {}
         self._collab_cache = {}
+        self._poi_users = {}
+        self._user_poi_sets = {}
 
     def _memo(self, key, build):
         hit = self._cache.get(key)
@@ -539,6 +545,97 @@ class SignalIndex:
             return feat
 
         return self._memo(("ucfmh", int(uid), int(as_of), float(gamma)), build)
+
+    def _asof_poi_users(self, as_of):
+        """Inverted index: for each POI, users who visited it with time <= as_of."""
+        key = int(as_of)
+        hit = self._poi_users.get(key)
+        if hit is not None:
+            return hit
+        buckets = [[] for _ in range(self.n_poi)]
+        for other in range(1, self.n_users):
+            ostart, ostop = self._user_stop(other, as_of)
+            if ostart == ostop:
+                continue
+            for poi in np.unique(self.user_poi[ostart:ostop]).tolist():
+                buckets[int(poi)].append(other)
+        rows = [np.asarray(users, dtype=np.int64) for users in buckets]
+        if len(self._poi_users) > 8:
+            self._poi_users.clear()
+            self._user_poi_sets.clear()
+        self._poi_users[key] = rows
+        return rows
+
+    def _asof_user_poi_set(self, uid, as_of):
+        """Unique POIs visited by uid with time <= as_of (set of ints)."""
+        key = (int(uid), int(as_of))
+        hit = self._user_poi_sets.get(key)
+        if hit is not None:
+            return hit
+        start, stop = self._user_stop(uid, as_of)
+        if start == stop:
+            pois = frozenset()
+        else:
+            pois = frozenset(int(p) for p in np.unique(self.user_poi[start:stop]).tolist())
+        if len(self._user_poi_sets) > 4096:
+            self._user_poi_sets.clear()
+        self._user_poi_sets[key] = pois
+        return pois
+
+    def user_cf_neighbors(self, uid, as_of, top_k=8, min_shared=2):
+        """Top-k similar users via causal co-visit cosine; self excluded.
+
+        Weight = |P_i ∩ P_j| / sqrt(|P_i|·|P_j|) (same form as train-only user_gnn).
+        Keep only neighbors with |∩| >= min_shared. Weights are L1-normalized.
+        Returns (ids [k], weights [k]); empty arrays when cold / unknown.
+        Cached per (uid, as_of, top_k, min_shared).
+        """
+
+        def build():
+            empty = (np.zeros(0, np.int64), np.zeros(0, np.float32))
+            uid_int = int(uid)
+            k = int(top_k)
+            need = int(min_shared)
+            if uid_int <= 0 or uid_int >= self.n_users or k < 1 or need < 1:
+                return empty
+            mine = self._asof_user_poi_set(uid_int, as_of)
+            if not mine:
+                return empty
+            mine_size = float(len(mine))
+            candidates = {}
+            poi_users = self._asof_poi_users(as_of)
+            for poi in mine:
+                for other in poi_users[int(poi)].tolist():
+                    if other == uid_int:
+                        continue
+                    candidates[int(other)] = candidates.get(int(other), 0) + 1
+            scored = []
+            for other, inter in candidates.items():
+                if inter < need:
+                    continue
+                other_set = self._asof_user_poi_set(other, as_of)
+                if not other_set:
+                    continue
+                # Recompute exact intersection (candidate count is upper bound).
+                exact = len(mine & other_set)
+                if exact < need:
+                    continue
+                weight = exact / float(np.sqrt(mine_size * len(other_set)))
+                if weight <= 0.0:
+                    continue
+                scored.append((weight, int(other)))
+            if not scored:
+                return empty
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            scored = scored[:k]
+            ids = np.asarray([other for _w, other in scored], dtype=np.int64)
+            weights = np.asarray([w for w, _other in scored], dtype=np.float32)
+            total = float(weights.sum())
+            if total <= 0.0:
+                return empty
+            return ids, (weights / total).astype(np.float32)
+
+        return self._memo(("ucfnb", int(uid), int(as_of), int(top_k), int(min_shared)), build)
 
     def user_pair_counts(self, uid, as_of, src2, src1):
         """How often this user arrived at each POI after the ordered pair (src2, src1).

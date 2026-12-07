@@ -115,6 +115,22 @@ def load_config(path):
     for flag in EMBED_FUSION_FLAGS:
         if flag in cfg and not isinstance(cfg[flag], bool):
             raise ValueError(f"{flag} must be true or false")
+    if "use_user_graph_embed" in cfg and not isinstance(cfg["use_user_graph_embed"], bool):
+        raise ValueError("use_user_graph_embed must be true or false")
+    if cfg.get("use_user_graph_embed") and cfg.get("user_mode", "lookup") != "lookup":
+        raise ValueError("use_user_graph_embed requires user_mode lookup")
+    if "user_graph_embed_topk" in cfg:
+        topk = cfg["user_graph_embed_topk"]
+        if isinstance(topk, bool) or int(topk) < 1:
+            raise ValueError("user_graph_embed_topk must be an integer >= 1")
+    if "user_graph_embed_min_shared" in cfg:
+        shared = cfg["user_graph_embed_min_shared"]
+        if isinstance(shared, bool) or int(shared) < 1:
+            raise ValueError("user_graph_embed_min_shared must be an integer >= 1")
+    if "user_graph_embed_gamma" in cfg:
+        gamma = float(cfg["user_graph_embed_gamma"])
+        if not 0.0 < gamma <= 1.0:
+            raise ValueError("user_graph_embed_gamma must be in (0, 1]")
     if "embed_topk" in cfg:
         topk = cfg["embed_topk"]
         if isinstance(topk, bool) or int(topk) < 1:

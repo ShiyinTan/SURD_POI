@@ -546,6 +546,110 @@ class TestPrincipledMultihop(unittest.TestCase):
         self.assertIs(ucf["use_multihop_norm"], False)
         self.assertEqual(ucf["batch_size"], 160)
 
+    def test_user_cf_neighbors_causality_self_cold_and_norm(self):
+        # User1: POIs 10,11 early. User2 shares both after hour 20. User3 shares none.
+        # User4 visits only unique POI → cold (no neighbor with min_shared=2).
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 10, source=1),
+            row(2, 10, 20, trail="u2", source=0),
+            row(2, 11, 30, trail="u2", source=1),
+            row(2, 12, 40, trail="u2", source=2),
+            row(3, 13, 50, trail="u3", source=0),
+            row(4, 14, 60, trail="u4", source=0),
+        ]
+        config = cfg()
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        t_mid = to_unix(rows[1]["time"], config["utc_offset_hours"])
+        t_end = to_unix(rows[-1]["time"], config["utc_offset_hours"])
+        uid1 = vocab.uid(1)
+        uid2 = vocab.uid(2)
+        uid4 = vocab.uid(4)
+
+        # Causality: before user2 shares visits, no neighbor.
+        ids_early, w_early = index.user_cf_neighbors(uid1, t_mid, top_k=8, min_shared=2)
+        self.assertEqual(ids_early.size, 0)
+        self.assertEqual(w_early.size, 0)
+
+        ids, weights = index.user_cf_neighbors(uid1, t_end, top_k=8, min_shared=2)
+        self.assertEqual(ids.tolist(), [uid2])
+        self.assertAlmostEqual(float(weights.sum()), 1.0, places=5)
+        self.assertNotIn(uid1, ids.tolist())
+
+        # Cold user: unique POI only → empty.
+        cold_ids, cold_w = index.user_cf_neighbors(uid4, t_end, top_k=8, min_shared=2)
+        self.assertEqual(cold_ids.size, 0)
+        self.assertEqual(cold_w.size, 0)
+
+        # Defaults / tokyo setting.
+        base = cfg()
+        self.assertIs(base["use_user_graph_embed"], False)
+        self.assertEqual(base["user_graph_embed_topk"], 8)
+        self.assertEqual(base["user_graph_embed_min_shared"], 2)
+        uge = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-user-graph-embed.yaml")
+        self.assertIs(uge["use_user_graph_embed"], True)
+        self.assertEqual(uge["test_context"], "train")
+        self.assertEqual(uge["user_mode"], "lookup")
+        self.assertIs(uge["use_user_cf_multihop"], False)
+        self.assertEqual(uge["batch_size"], 160)
+
+
+class TestUserGraphEmbed(unittest.TestCase):
+    def test_cold_user_fallback_and_scale_mix(self):
+        from src.model.recommender import build_recommender
+        from src.data.signals import user_graph_embed_enabled
+
+        self.assertFalse(user_graph_embed_enabled(cfg()))
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 10, source=1),
+            row(2, 10, 20, trail="u2", source=0),
+            row(2, 11, 30, trail="u2", source=1),
+            row(2, 12, 40, trail="u2", source=2),
+            row(1, 16, 60, source=2),
+            row(1, 17, 70, source=3),
+            row(4, 14, 50, trail="u4", source=0),
+            row(4, 15, 80, trail="u4", source=1),
+        ]
+        config = dict(cfg())
+        config["use_user_graph_embed"] = True
+        config["user_mode"] = "lookup"
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        model = build_recommender(config, vocab)
+        self.assertIsNotNone(model.user_graph_embed)
+        model.attach_signals(index)
+        dim = int(config["user_dim"])
+
+        with torch.no_grad():
+            model.user_provider.table.weight.zero_()
+            model.user_provider.table.weight[vocab.uid(1)] = torch.ones(dim)
+            model.user_provider.table.weight[vocab.uid(2)] = torch.full((dim,), 2.0)
+            model.user_provider.table.weight[vocab.uid(4)] = torch.full((dim,), 3.0)
+            model.user_graph_embed.scale.fill_(1.0)
+
+        examples, _stats = build_all_examples({"train": rows}, vocab, config)
+        # User1's last-prefix as_of is after user2's shared visits (target at hour 70).
+        batch_u1 = None
+        batch_u4 = None
+        for ex in examples["train"]:
+            if int(ex["uid"]) == vocab.uid(1):
+                batch_u1 = collate_prefixes([ex], "tokyo")
+            if int(ex["uid"]) == vocab.uid(4):
+                batch_u4 = collate_prefixes([ex], "tokyo")
+        self.assertIsNotNone(batch_u1)
+        self.assertIsNotNone(batch_u4)
+
+        own1, _m = model.user_provider(batch_u1)
+        mixed1 = model.user_graph_embed(batch_u1, own1, model.user_provider.table, index)
+        # own=1s, neighbor uid2=2s, scale=1, gamma=1 → 1 + 2 = 3
+        self.assertTrue(torch.allclose(mixed1, torch.full_like(mixed1, 3.0), atol=1e-5))
+
+        own4, _m4 = model.user_provider(batch_u4)
+        mixed4 = model.user_graph_embed(batch_u4, own4, model.user_provider.table, index)
+        self.assertTrue(torch.allclose(mixed4, own4, atol=1e-5))
+
 
 class TestModelSignals(unittest.TestCase):
     def test_off_flags_do_not_change_the_logit(self):
