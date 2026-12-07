@@ -345,6 +345,7 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 | `p14-l02d10-batch160-testctx-trainval` | = `p14-l02d10-batch160` + **仅** `test_context: train_val` | 单变量：隔离 train_val 上下文对基线的影响。 |
 | `p14-l02d10-batch160-embed-edges-train` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train` | 单变量：embed 融合在 fair `train` 上下文下。 |
 | `p14-l02d10-batch160-catcat` | = `p14-l02d10-batch160` + **仅** `use_cat_cat_transition: true` + `test_context: train` | 单变量：cat→cat logits 在 fair `train` 上下文下。 |
+| `p14-l02d10-batch160-wd-1e-5` | = `p14-l02d10-batch160` + `weight_decay: 1e-5` | 叠 Acc@1 最佳 batch160 与 NDCG@5/Acc@5 强项 wd（来自 `p14-l02d10-wd-1e-5`）；队首单跑。 |
 
 ---
 
