@@ -57,6 +57,10 @@ SWEEPS = [
     "tt-session",
     "tt-seed1",
     "tt-seed2",
+    # Wave2 — Beijing-observed winners combined (not a blind Tokyo expand).
+    "tt-l015-batch128",
+    "tt-l015-distance5",
+    "tt-l015-batch128-d5",
 ]
 
 
