@@ -703,6 +703,8 @@ def run_one(setting: str, gpu: int) -> int:
         "--gpus",
         str(gpu),
         "--reprepare",
+        # Tokyo climb: keep best.pt only when Acc@1/Acc@5/NDCG@5 beats climb_history.
+        "--keep-ckpt-on-breakthrough",
     ]
     code = 1
     try:

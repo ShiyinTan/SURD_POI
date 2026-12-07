@@ -289,7 +289,7 @@ def resolve_city_config(city_name, setting, template_path):
     return None
 
 
-def materialize_city_config(city, setting, template_path, dest, topk):
+def materialize_city_config(city, setting, template_path, dest, topk, keep_ckpt_on_breakthrough=None):
     from src.config import load_config
 
     dest = Path(dest)
@@ -298,11 +298,18 @@ def materialize_city_config(city, setting, template_path, dest, topk):
     if path is None:
         with open(template_path, encoding="utf-8") as handle:
             base = yaml.safe_load(handle)
-        return write_city_config(base, city, dest, topk)
-    cfg = load_config(path)
-    if str(cfg.get("city")) != city.name:
-        raise SystemExit(f"{path} is city {cfg.get('city')}, not {city.name}")
-    cfg["topk"] = list(topk)
+        cfg = write_city_config(base, city, dest, topk)
+    else:
+        cfg = load_config(path)
+        if str(cfg.get("city")) != city.name:
+            raise SystemExit(f"{path} is city {cfg.get('city')}, not {city.name}")
+        cfg["topk"] = list(topk)
+    if keep_ckpt_on_breakthrough is True:
+        cfg["keep_ckpt_on_breakthrough"] = True
+    elif keep_ckpt_on_breakthrough is False:
+        cfg["keep_ckpt_on_breakthrough"] = False
+    elif os.environ.get("SURD_KEEP_CKPT_ON_BREAKTHROUGH", "").strip() in ("1", "true", "True", "yes"):
+        cfg["keep_ckpt_on_breakthrough"] = True
     with open(dest, "w", encoding="utf-8") as handle:
         yaml.safe_dump(cfg, handle, sort_keys=False)
     return cfg
@@ -654,8 +661,26 @@ def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None,
         report["memory"]["vm_hwm_mb"] = _mb_from_kb(hwm_kb)
         report["memory"]["vm_rss_mb"] = _mb_from_kb(rss_kb)
         report["finished_at_tokyo"] = tokyo_now()
+        # Snapshot historical bests before this row is appended.
+        prior_bests = None
+        if bool(cfg.get("keep_ckpt_on_breakthrough", False)):
+            prior_bests = climb_history_metric_bests(
+                out_dir.parent,
+                protocol=str(report.get("protocol") or cfg.get("protocol") or "sthgcn"),
+            )
         _write_json(out_dir / "run.json", report)
         append_climb_history(out_dir.parent, report)
+        try:
+            ckpt_decision = maybe_drop_non_breakthrough_ckpt(
+                prepared, cfg, report, out_dir.parent, prior_bests=prior_bests
+            )
+            report["checkpoint_kept"] = ckpt_decision.get("kept")
+            report["checkpoint_keep_reason"] = ckpt_decision.get("reason")
+            _write_json(out_dir / "run.json", report)
+        except Exception as exc:  # noqa: BLE001 — never fail the run over ckpt cleanup
+            report["checkpoint_kept"] = None
+            report["checkpoint_keep_reason"] = f"error:{exc}"
+            _write_json(out_dir / "run.json", report)
     return 0 if report["status"] == "ok" else 1
 
 
@@ -690,7 +715,20 @@ def _open_worker(city_name, config_path, city_dir, gpu, synthetic, epochs, max_s
     return proc
 
 
-def _run_bucket(gpu, cities, out_dir, template_path, setting, topk, synthetic, epochs, max_steps, reprepare, resume):
+def _run_bucket(
+    gpu,
+    cities,
+    out_dir,
+    template_path,
+    setting,
+    topk,
+    synthetic,
+    epochs,
+    max_steps,
+    reprepare,
+    resume,
+    keep_ckpt_on_breakthrough=None,
+):
     """Up to MAX_SURD_JOBS_PER_GPU cities on this GPU at once. Each job takes one seat."""
     pending = list(cities)
     lock = threading.Lock()
@@ -718,7 +756,14 @@ def _run_bucket(gpu, cities, out_dir, template_path, setting, topk, synthetic, e
                     continue
             city_dir.mkdir(parents=True, exist_ok=True)
             config_path = city_dir / "config.yaml"
-            materialize_city_config(city, setting, template_path, config_path, topk)
+            materialize_city_config(
+                city,
+                setting,
+                template_path,
+                config_path,
+                topk,
+                keep_ckpt_on_breakthrough=keep_ckpt_on_breakthrough,
+            )
             city_log(city.name, setting, gpu, f"gpu {gpu} start {city.name}")
 
             def start(city_dir=city_dir, config_path=config_path, city=city):
@@ -923,6 +968,101 @@ def normalize_climb_history_csv(path):
         for row in body:
             writer.writerow(row)
     return path, True
+
+
+def _float_or_none(value):
+    try:
+        if value is None or value == "":
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def climb_history_metric_bests(city_root, protocol="sthgcn", exclude_setting=None):
+    """Max test Acc@1 / Acc@5 / NDCG@5 among ok + protocol rows in climb_history.csv."""
+    path = Path(city_root) / "climb_history.csv"
+    bests = {"acc@1": None, "acc@5": None, "ndcg@5": None}
+    if not path.is_file() or path.stat().st_size == 0:
+        return bests
+    with open(path, encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            if (row.get("status") or "") != "ok":
+                continue
+            if protocol and (row.get("protocol") or "") != protocol:
+                continue
+            if exclude_setting and (row.get("setting") or "") == exclude_setting:
+                continue
+            a1 = _float_or_none(row.get("test_acc@1"))
+            a5 = _float_or_none(row.get("test_acc@5"))
+            n5 = _float_or_none(row.get("test_ndcg@5"))
+            if a1 is not None and (bests["acc@1"] is None or a1 > bests["acc@1"]):
+                bests["acc@1"] = a1
+            if a5 is not None and (bests["acc@5"] is None or a5 > bests["acc@5"]):
+                bests["acc@5"] = a5
+            if n5 is not None and (bests["ndcg@5"] is None or n5 > bests["ndcg@5"]):
+                bests["ndcg@5"] = n5
+    return bests
+
+
+def report_test_climb_metrics(report):
+    """Pull test Acc@1 / Acc@5 / NDCG@5 from a finished run report."""
+    flat = flat_row(report)
+    return {
+        "acc@1": _float_or_none(flat.get("test_acc@1")),
+        "acc@5": _float_or_none(flat.get("test_acc@5")),
+        "ndcg@5": _float_or_none(flat.get("test_ndcg@5")),
+    }
+
+
+def is_climb_metric_breakthrough(report, bests):
+    """True if this ok run strictly raises any of Acc@1 / Acc@5 / NDCG@5 vs bests."""
+    if (report.get("status") or "") != "ok":
+        return False
+    metrics = report_test_climb_metrics(report)
+    for key in ("acc@1", "acc@5", "ndcg@5"):
+        value = metrics.get(key)
+        if value is None:
+            continue
+        prev = bests.get(key)
+        if prev is None or value > prev:
+            return True
+    return False
+
+
+def maybe_drop_non_breakthrough_ckpt(prepared, cfg, report, city_root, prior_bests=None):
+    """When keep_ckpt_on_breakthrough, delete best.pt unless this run refreshes a historical best.
+
+    Compares against protocol=sthgcn ok rows already in climb_history (pass prior_bests from
+    before appending this run). Keeps run.json / metrics / history rows. No-op when flag off.
+    """
+    if not bool(cfg.get("keep_ckpt_on_breakthrough", False)):
+        return {"kept": True, "reason": "flag_off"}
+    ckpt = Path(prepared) / "checkpoints" / "best.pt"
+    if not ckpt.is_file():
+        return {"kept": False, "reason": "missing"}
+    if (report.get("status") or "") != "ok":
+        ckpt.unlink(missing_ok=True)
+        return {"kept": False, "reason": "status_not_ok"}
+    protocol = str(report.get("protocol") or cfg.get("protocol") or "sthgcn")
+    bests = prior_bests
+    if bests is None:
+        bests = climb_history_metric_bests(city_root, protocol=protocol)
+    if is_climb_metric_breakthrough(report, bests):
+        return {
+            "kept": True,
+            "reason": "breakthrough",
+            "metrics": report_test_climb_metrics(report),
+            "bests": bests,
+        }
+    ckpt.unlink(missing_ok=True)
+    return {
+        "kept": False,
+        "reason": "no_breakthrough",
+        "metrics": report_test_climb_metrics(report),
+        "bests": bests,
+    }
 
 
 def append_climb_history(city_root, report):
@@ -1155,7 +1295,20 @@ def write_summary(out_dir, setting=None):
     return reports
 
 
-def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max_steps=None, reprepare=False, resume=False, topk=None, setting=""):
+def launch(
+    base_config,
+    cities,
+    gpus,
+    out_dir,
+    synthetic=False,
+    epochs=None,
+    max_steps=None,
+    reprepare=False,
+    resume=False,
+    topk=None,
+    setting="",
+    keep_ckpt_on_breakthrough=None,
+):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     topk = list(topk or [1, 5, 10, 20])
@@ -1179,7 +1332,20 @@ def launch(base_config, cities, gpus, out_dir, synthetic=False, epochs=None, max
             continue
         thread = threading.Thread(
             target=_run_bucket,
-            args=(gpu, bucket, out_dir, base_config, setting, topk, synthetic, epochs, max_steps, reprepare, resume),
+            args=(
+                gpu,
+                bucket,
+                out_dir,
+                base_config,
+                setting,
+                topk,
+                synthetic,
+                epochs,
+                max_steps,
+                reprepare,
+                resume,
+                keep_ckpt_on_breakthrough,
+            ),
             daemon=False,
         )
         thread.start()
@@ -1224,6 +1390,11 @@ def parse_args(argv):
     parser.add_argument("--reprepare", action="store_true")
     parser.add_argument("--resume", action="store_true", help="skip a city whose run.json already says ok")
     parser.add_argument("--topk", default="1,5,10,20")
+    parser.add_argument(
+        "--keep-ckpt-on-breakthrough",
+        action="store_true",
+        help="after each ok run, keep checkpoints/best.pt only if test Acc@1/Acc@5/NDCG@5 beats climb_history bests",
+    )
     return parser.parse_args(argv)
 
 
@@ -1256,6 +1427,7 @@ def main(argv=None):
         resume=args.resume,
         topk=parse_topk(args.topk),
         setting=args.setting,
+        keep_ckpt_on_breakthrough=True if args.keep_ckpt_on_breakthrough else None,
     )
     sys.exit(code)
 

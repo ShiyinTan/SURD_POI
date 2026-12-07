@@ -317,6 +317,8 @@ Base: `best128-ffn-256` = batch-128 stack + `ffn_dim: 256` (Acc@1/Acc@5/NDCG@5 *
 
 Optional training knobs (default off in `city.yaml`): `dropout`, `weight_decay` — only setting yamls turn them on (Phase 14 `p14-*`). LR warmup / label smoothing still absent. Epochs / patience stay global.
 
+`keep_ckpt_on_breakthrough` (default `false` in `city.yaml`): after an ok run, keep `prepared/checkpoints/best.pt` only if test Acc@1 / Acc@5 / NDCG@5 strictly beats the best among existing `protocol=sthgcn` ok rows in `results/<city>/climb_history.csv`; otherwise delete the ckpt (run.json / metrics / history row stay). Tokyo climb enables it via `scripts/tokyo_queue_scheduler.py` (`--keep-ckpt-on-breakthrough`) and autogen yamls; already-running jobs and previously kept base/FULL/top ckpts are untouched.
+
 ### Phase 14 — continue climb (`p14-*` / autogen `p14x-*`)
 
 Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo_climb_autogen.py` keeps the Tokyo queue fed. See `climb-plan.md` Phase 14.
