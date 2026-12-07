@@ -706,7 +706,9 @@ Conclusion: `train_val` alone hurts; embed fusion hurts even under fair `train`;
 
 ### Metric-winner stack (batch160 + wd)
 
-`p14-l02d10-batch160-wd-1e-5` keeps the Acc@1-best `p14-l02d10-batch160` stack and adds `weight_decay: 1e-5` (the transferable lever behind best FULL NDCG@5 / strong Acc@5 on `p14-l02d10-wd-1e-5`). Seed-only Acc@5 peaks are not stacked. Queue-head single run; expand only if Acc@1 holds and Acc@5/NDCG@5 rise.
+`p14-l02d10-batch160-wd-1e-5` keeps the Acc@1-best `p14-l02d10-batch160` stack and adds `weight_decay: 1e-5` (the transferable lever behind best FULL NDCG@5 / strong Acc@5 on `p14-l02d10-wd-1e-5`). Seed-only Acc@5 peaks are not stacked.
+
+First run finished FULL but below base on all three metrics: Acc@1/5/NDCG@5 = 0.2569/0.4387/0.3522 (best ep26; % vs STHGCN +2.75/+1.55/+0.63; Δ vs batch160 −0.0031/−0.0021/−0.0018). Acc@5/NDCG did not rise toward standalone `p14-l02d10-wd-1e-5` (0.4482/0.3574). **Do not expand.**
 
 - Config: `configs/tokyo/p14-l02d10-batch160-wd-1e-5.yaml`
 - Results: `results/tokyo/p14-l02d10-batch160-wd-1e-5/`
