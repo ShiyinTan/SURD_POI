@@ -681,7 +681,7 @@ Configs live under `configs/tokyo/p14-*.yaml` and autogen `p14x-*.yaml`. Results
 
 ### Transition→embedding fusion (single-run probe)
 
-`p14-l02d10-batch160-embed-edges` stacks on live best `p14-l02d10-batch160`: keeps its logit-side flags/hparams, enables all five `use_embed_*` fusion flags (default off in `city.yaml`), and sets `test_context: train_val`. Loc-loc / poi-loc cells are new causal stats (signal index v3). Not a fair-protocol lead row until compared under the same `test_context` as the base. Queue one run; expand only if Acc@1/Acc@5/NDCG@5 improve.
+`p14-l02d10-batch160-embed-edges` stacks on live best `p14-l02d10-batch160`: keeps its logit-side flags/hparams, enables all five `use_embed_*` fusion flags (default off in `city.yaml`), and sets `test_context: train_val`. Loc-loc / poi-loc cells are new causal stats (signal index v3). First run finished worse than base (0.2463/0.4323/0.3450 vs 0.2600/0.4408/0.3540; base `test_context=train`, best ep27) → **do not expand sweep**.
 
 - Config: `configs/tokyo/p14-l02d10-batch160-embed-edges.yaml`
 - Results: `results/tokyo/p14-l02d10-batch160-embed-edges/`
