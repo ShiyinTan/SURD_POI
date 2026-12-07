@@ -99,6 +99,8 @@ use_ppr: false
 use_transition_decay: false
 use_cat_walk: false
 use_user_multihop: false
+# Cat→cat (via causal ctr edges), mapped to POIs of the destination category.
+use_cat_cat_transition: false
 # Used only when the matching flag above is true.
 repeat_decay: 0.5
 # Other users must share at least this many POIs. Used only when use_collab is true.

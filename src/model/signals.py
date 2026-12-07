@@ -220,6 +220,12 @@ class CandidateSignals(nn.Module):
                 for stamp, cat in zip(as_of, window["last_cat"])
             ]
             out["use_category_transition"] = _tensor(rows, device)
+        if self.use["use_cat_cat_transition"]:
+            rows = [
+                index.log_cat_cat_transition(int(stamp), int(cat))
+                for stamp, cat in zip(as_of, window["last_cat"])
+            ]
+            out["use_cat_cat_transition"] = _tensor(rows, device)
         if self.use["use_user_category_transition"]:
             rows = []
             for row, stamp, user, cat in zip(range(len(as_of)), as_of, uid, window["last_cat"]):
