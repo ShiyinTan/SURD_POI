@@ -8,7 +8,7 @@ How a run is assembled:
 
 Loader: `src/config.py` `load_config`. Candidate-signal tables: `src/data/signals.py`. Logit terms: `src/model/signals.py` `CandidateSignals` (each enabled flag → one learned `scale_*`, init 1 unless `scale_init` / `freeze_signal_scales`). User–user GNN snapshots: `src/data/user_gnn.py`.
 
-Tokyo (`configs/tokyo/`) is the complete setting catalog. beijing / shanghai / palembang / melbourne also have `popularity`, `signals`, `graph`, `testcontext`, `select_test`. Other cities currently ship only `base.yaml`.
+Tokyo (`configs/tokyo/`) is the complete setting catalog. beijing / shanghai / palembang / melbourne also have `popularity`, `signals`, `graph`, `testcontext`, `select_test`. **Beijing climb (2026-12-07):** `tokyo-transfer` plus `tt-*` lever/seed overlays (Tokyo `p14-l02d10-batch160` lineage); queue via `scripts/beijing_queue_scheduler.py`. Other cities currently ship only `base.yaml`.
 
 ---
 
@@ -35,7 +35,7 @@ From `configs/city.yaml` (climb defaults after #21; still current on main):
 
 Fair climb comparison also keeps `seed: 0`, `test_context: train`. Setting yamls may override selection keys (e.g. `probe` uses `select_by: val`). Do not rank a new STHGCN-protocol run against old val-selected / OOV-POI-only scores.
 
-**Vs STHGCN % in reports:** `% = (ours / target − 1) × 100` with targets Acc@1/Acc@5/NDCG@5 = 0.250/0.432/0.350. Required in climb result tables and agent milestones (`scripts/refresh_tokyo_climb_doc.py`).
+**Vs STHGCN % in reports:** `% = (ours / target − 1) × 100`. Tokyo targets Acc@1/Acc@5/NDCG@5 = 0.250/0.432/0.350. Beijing Massive-STEPS STHGCN targets = 0.453/0.640/0.552 (supplementary Tables 12–14). Required in climb result tables and agent milestones (`scripts/refresh_tokyo_climb_doc.py`; Beijing → store `docs/beijing-climb-results.md`).
 
 ---
 
