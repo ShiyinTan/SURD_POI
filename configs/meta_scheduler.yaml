@@ -54,15 +54,16 @@ datasets:
     state_file: results/beijing/queue_scheduler_state.json
     honor_stop_autogen: true
 
-# Example GPU partition (use with mode: partitioned):
+# Example GPU partition (use with mode: partitioned + idle backfill):
+#   Tokyo owns gpus [0,1,2]; Beijing owns [3]. Empty Beijing seats backfill to Tokyo.
 # datasets:
 #   - name: tokyo
 #     weight: 1
 #     priority: 10
-#     gpus: [0, 1]
+#     gpus: [0, 1, 2]
 #     ...
 #   - name: beijing
 #     weight: 1
 #     priority: 20
-#     gpus: [2, 3]
+#     gpus: [3]
 #     ...

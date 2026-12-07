@@ -119,6 +119,19 @@ SWEEPS = [
     "tt-l015-nomhnout-seed2",
     "tt-l015-l2-seed1",
     "tt-l015-l2-seed2",
+    # Wave6 — core-l2 overfit follow-ups (features OFF in setting yamls; sthgcn protocol)
+    "tt-l015-core-l2-seed1",
+    "tt-l015-core-l2-seed2",
+    "tt-l015-core-l2-l008",
+    "tt-l015-core-l2-l01",
+    "tt-l015-core-l2-l012",
+    "tt-l015-core-l2-wd",
+    "tt-l015-core-l2-drop01",
+    "tt-l015-core-l2-drop01-wd",
+    "tt-l015-core-l1",
+    "tt-l015-core-l2-ffn128",
+    "tt-l015-core-l2-b96",
+    "tt-l015-core-l1-ffn128-b96",
 ]
 
 
@@ -477,8 +490,20 @@ def fill_once(state: dict) -> None:
     counts = gpu_job_counts()
     log(f"seats {counts} running={sorted(running)} q={state.get('queue')}")
     state["queue"] = [s for s in state["queue"] if not protocol_ok(s) and s not in running]
+    # Optional meta-scheduler hook (no-op when configs/meta_scheduler.yaml enabled=false).
+    try:
+        from scripts.meta_scheduler_lib import city_may_launch  # noqa: WPS433
+    except Exception:  # noqa: BLE001
+
+        def city_may_launch(city: str, gpu: int) -> bool:  # type: ignore[misc]
+            return True
+
     for g in GPUS:
+        if not city_may_launch(CITY, g):
+            continue
         while counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU:
+            if not city_may_launch(CITY, g):
+                break
             nxt = None
             for s in state["queue"]:
                 if s in running or protocol_ok(s) or not setting_yaml(s).is_file():
