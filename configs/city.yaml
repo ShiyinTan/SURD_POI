@@ -101,6 +101,14 @@ use_cat_walk: false
 use_user_multihop: false
 # Cat→cat (via causal ctr edges), mapped to POIs of the destination category.
 use_cat_cat_transition: false
+# Transition→embedding fusion (encoder / PC·PL gate). Off unless a setting yaml turns one on.
+use_embed_poi_transition: false
+use_embed_cat_transition: false
+use_embed_loc_transition: false
+use_embed_poi_cat_synergy: false
+use_embed_poi_loc_synergy: false
+embed_topk: 8
+loc_cell_deg: 0.05
 # Used only when the matching flag above is true.
 repeat_decay: 0.5
 # Other users must share at least this many POIs. Used only when use_collab is true.

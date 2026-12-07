@@ -17,7 +17,7 @@ import numpy as np
 from src.data.features import _finite_pair, to_unix
 from src.data.massive_steps import ordered_trails
 
-SIGNAL_VERSION = "v2"
+SIGNAL_VERSION = "v3"
 SIGNAL_FLAGS = (
     "use_popularity",
     "use_user_popularity",
@@ -46,13 +46,51 @@ SIGNAL_FLAGS = (
     "use_cat_cat_transition",
 )
 
+# Optional transition→embedding fusion (encoder / gate path). Default off; not logit biases.
+EMBED_FUSION_FLAGS = (
+    "use_embed_poi_transition",   # poi→poi into P input embeds
+    "use_embed_cat_transition",   # cat→cat into C input embeds
+    "use_embed_loc_transition",   # loc→loc into L input embeds
+    "use_embed_poi_cat_synergy",  # poi→cat→… into PC gate block
+    "use_embed_poi_loc_synergy",  # poi→loc→… into PL gate block
+)
+
+LOC_CELL_MOD = 4096
+DEFAULT_LOC_CELL_DEG = 0.05
+DEFAULT_EMBED_TOPK = 8
+
 
 def signals_enabled(cfg):
     return any(bool(cfg.get(flag, False)) for flag in SIGNAL_FLAGS)
 
 
+def embed_fusion_enabled(cfg):
+    return any(bool(cfg.get(flag, False)) for flag in EMBED_FUSION_FLAGS)
+
+
+def signal_index_needed(cfg):
+    return signals_enabled(cfg) or embed_fusion_enabled(cfg)
+
+
 def active_signal_names(cfg):
     return [flag[len("use_") :] for flag in SIGNAL_FLAGS if bool(cfg.get(flag, False))]
+
+
+def loc_cell_id(lat, lon, deg=DEFAULT_LOC_CELL_DEG, mod=LOC_CELL_MOD):
+    """Hash a lat/lon into a fixed cell id in [0, mod), or -1 if missing."""
+    import math
+
+    if lat is None or lon is None:
+        return -1
+    lat = float(lat)
+    lon = float(lon)
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return -1
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return -1
+    i = int(math.floor((lat + 90.0) / float(deg)))
+    j = int(math.floor((lon + 180.0) / float(deg)))
+    return int((i * 1000003 + j) % int(mod))
 
 
 def civil_hour(as_of, offset_hours):
@@ -118,6 +156,11 @@ class SignalIndex:
         tr_time,
         tr_src,
         tr_dst,
+        poi_cell=None,
+        lr_time=None,
+        lr_src=None,
+        lr_dst=None,
+        loc_cell_deg=DEFAULT_LOC_CELL_DEG,
         kind="train",
     ):
         self.n_poi = int(n_poi)
@@ -140,10 +183,25 @@ class SignalIndex:
         self.tr_time = np.asarray(tr_time, dtype=np.int64)
         self.tr_src = np.asarray(tr_src, dtype=np.int64)
         self.tr_dst = np.asarray(tr_dst, dtype=np.int64)
+        self.loc_cell_deg = float(loc_cell_deg)
         self.kind = kind
         self.poi_lat_rad = np.radians(self.poi_lat)
         self.poi_lon_rad = np.radians(self.poi_lon)
         self.poi_coord_ok = np.isfinite(self.poi_lat) & np.isfinite(self.poi_lon)
+        if poi_cell is None:
+            poi_cell = np.full(self.n_poi, -1, np.int64)
+            for poi_id in range(self.n_poi):
+                if self.poi_coord_ok[poi_id]:
+                    poi_cell[poi_id] = loc_cell_id(
+                        self.poi_lat[poi_id], self.poi_lon[poi_id], deg=self.loc_cell_deg
+                    )
+        self.poi_cell = np.asarray(poi_cell, dtype=np.int64)
+        if lr_time is None:
+            lr_time, lr_src, lr_dst = _empty_int(), _empty_int(), _empty_int()
+        self.lr_time = np.asarray(lr_time, dtype=np.int64)
+        self.lr_src = np.asarray(lr_src, dtype=np.int64)
+        self.lr_dst = np.asarray(lr_dst, dtype=np.int64)
+        self.n_cells = LOC_CELL_MOD
         self._cache = {}
         self._adj = {}
         self._collab_cache = {}
@@ -434,6 +492,109 @@ class SignalIndex:
             return feat
 
         return self._memo(("tr", int(as_of), int(source)), build)
+
+    def _topk_ids(self, counts, k):
+        """Return (ids, probs) for the top-k positive counts. Empty if none."""
+        counts = np.asarray(counts, dtype=np.float64)
+        k = int(k)
+        if k <= 0 or counts.size == 0:
+            return np.zeros(0, np.int64), np.zeros(0, np.float32)
+        positive = np.flatnonzero(counts > 0)
+        if positive.size == 0:
+            return np.zeros(0, np.int64), np.zeros(0, np.float32)
+        if positive.size > k:
+            part = np.argpartition(counts[positive], -k)[-k:]
+            positive = positive[part]
+        order = np.argsort(-counts[positive])
+        ids = positive[order].astype(np.int64, copy=False)
+        weights = counts[ids].astype(np.float32, copy=False)
+        total = float(weights.sum())
+        if total <= 0.0:
+            return np.zeros(0, np.int64), np.zeros(0, np.float32)
+        return ids, (weights / total).astype(np.float32, copy=False)
+
+    def topk_poi_transition(self, as_of, source, k=DEFAULT_EMBED_TOPK):
+        return self._topk_ids(self.transition_counts(as_of, source), k)
+
+    def cat_cat_counts(self, as_of, category):
+        def build():
+            feat = np.zeros(self.n_categories, np.float32)
+            if int(category) < 0 or self.n_categories == 0:
+                return feat
+            k = self._prefix(self.ctr_time, as_of)
+            mask = self.ctr_cat[:k] == int(category)
+            if not np.any(mask):
+                return feat
+            dst = self.ctr_poi[:k][mask]
+            dst_cat = self.poi_category[dst]
+            ok = dst_cat >= 0
+            if not np.any(ok):
+                return feat
+            return np.bincount(dst_cat[ok], minlength=self.n_categories).astype(np.float32)
+
+        return self._memo(("ccat", int(as_of), int(category)), build)
+
+    def topk_cat_cat(self, as_of, category, k=DEFAULT_EMBED_TOPK):
+        return self._topk_ids(self.cat_cat_counts(as_of, category), k)
+
+    def loc_transition_counts(self, as_of, cell):
+        def build():
+            feat = np.zeros(self.n_cells, np.float32)
+            if int(cell) < 0:
+                return feat
+            k = self._prefix(self.lr_time, as_of)
+            mask = self.lr_src[:k] == int(cell)
+            if np.any(mask):
+                counts = np.bincount(self.lr_dst[:k][mask], minlength=self.n_cells)
+                feat = counts.astype(np.float32)
+            return feat
+
+        return self._memo(("lr", int(as_of), int(cell)), build)
+
+    def topk_loc_loc(self, as_of, cell, k=DEFAULT_EMBED_TOPK):
+        return self._topk_ids(self.loc_transition_counts(as_of, cell), k)
+
+    def poi_cat_counts(self, as_of, source):
+        def build():
+            feat = np.zeros(self.n_categories, np.float32)
+            if int(source) < 0 or self.n_categories == 0:
+                return feat
+            k = self._prefix(self.tr_time, as_of)
+            mask = self.tr_src[:k] == int(source)
+            if not np.any(mask):
+                return feat
+            dst = self.tr_dst[:k][mask]
+            dst_cat = self.poi_category[dst]
+            ok = dst_cat >= 0
+            if not np.any(ok):
+                return feat
+            return np.bincount(dst_cat[ok], minlength=self.n_categories).astype(np.float32)
+
+        return self._memo(("pcat", int(as_of), int(source)), build)
+
+    def topk_poi_cat(self, as_of, source, k=DEFAULT_EMBED_TOPK):
+        return self._topk_ids(self.poi_cat_counts(as_of, source), k)
+
+    def poi_loc_counts(self, as_of, source):
+        def build():
+            feat = np.zeros(self.n_cells, np.float32)
+            if int(source) < 0:
+                return feat
+            k = self._prefix(self.tr_time, as_of)
+            mask = self.tr_src[:k] == int(source)
+            if not np.any(mask):
+                return feat
+            dst = self.tr_dst[:k][mask]
+            cells = self.poi_cell[dst]
+            ok = cells >= 0
+            if not np.any(ok):
+                return feat
+            return np.bincount(cells[ok], minlength=self.n_cells).astype(np.float32)
+
+        return self._memo(("ploc", int(as_of), int(source)), build)
+
+    def topk_poi_loc(self, as_of, source, k=DEFAULT_EMBED_TOPK):
+        return self._topk_ids(self.poi_loc_counts(as_of, source), k)
 
     def _adjacency(self, as_of):
         key = int(as_of)
@@ -764,6 +925,26 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
         poi_category = into["cat_votes"].argmax(axis=1).astype(np.int64)
         poi_category[totals == 0] = -1
 
+    cell_deg = float(DEFAULT_LOC_CELL_DEG)
+    poi_cell = np.full(vocab.n_poi, -1, np.int64)
+    for poi_id in range(vocab.n_poi):
+        if ok[poi_id]:
+            poi_cell[poi_id] = loc_cell_id(poi_lat[poi_id], poi_lon[poi_id], deg=cell_deg)
+    lr_times = []
+    lr_srcs = []
+    lr_dsts = []
+    if tr_time.size:
+        for stamp, src, dst in zip(tr_time.tolist(), tr_src.tolist(), tr_dst.tolist()):
+            src_cell = int(poi_cell[int(src)])
+            dst_cell = int(poi_cell[int(dst)])
+            if src_cell >= 0 and dst_cell >= 0:
+                lr_times.append(int(stamp))
+                lr_srcs.append(src_cell)
+                lr_dsts.append(dst_cell)
+    lr_time, lr_src, lr_dst = _sorted_edges(lr_times, lr_srcs, lr_dsts)
+    lr_src = lr_src.astype(np.int64, copy=False) if lr_time.size else _empty_int()
+    lr_dst = lr_dst.astype(np.int64, copy=False) if lr_time.size else _empty_int()
+
     return SignalIndex(
         vocab.n_poi,
         vocab.n_users,
@@ -785,6 +966,11 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
         tr_time.astype(np.int64, copy=False),
         tr_src,
         tr_dst,
+        poi_cell=poi_cell,
+        lr_time=lr_time.astype(np.int64, copy=False),
+        lr_src=lr_src,
+        lr_dst=lr_dst,
+        loc_cell_deg=cell_deg,
         kind=kind,
     )
 
@@ -813,6 +999,11 @@ def save_signal_index(path, index):
         tr_time=index.tr_time,
         tr_src=index.tr_src,
         tr_dst=index.tr_dst,
+        poi_cell=index.poi_cell,
+        lr_time=index.lr_time,
+        lr_src=index.lr_src,
+        lr_dst=index.lr_dst,
+        loc_cell_deg=np.asarray([float(index.loc_cell_deg)]),
     )
 
 
@@ -823,6 +1014,7 @@ def load_signal_index(path, kind=None):
         raise ValueError(f"signal version {version} != {SIGNAL_VERSION}; run prepare.py again")
     if kind is None:
         kind = "train_val" if "train_val" in Path(path).name else "train"
+    loc_cell_deg = float(blob["loc_cell_deg"][0]) if "loc_cell_deg" in blob.files else DEFAULT_LOC_CELL_DEG
     return SignalIndex(
         int(blob["n_poi"]),
         int(blob["n_users"]),
@@ -844,5 +1036,10 @@ def load_signal_index(path, kind=None):
         blob["tr_time"],
         blob["tr_src"],
         blob["tr_dst"],
+        poi_cell=blob["poi_cell"] if "poi_cell" in blob.files else None,
+        lr_time=blob["lr_time"] if "lr_time" in blob.files else None,
+        lr_src=blob["lr_src"] if "lr_src" in blob.files else None,
+        lr_dst=blob["lr_dst"] if "lr_dst" in blob.files else None,
+        loc_cell_deg=loc_cell_deg,
         kind=kind,
     )

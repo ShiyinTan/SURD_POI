@@ -12,7 +12,7 @@ import numpy as np
 import torch
 import yaml
 
-from src.data.signals import SIGNAL_FLAGS
+from src.data.signals import EMBED_FUSION_FLAGS, SIGNAL_FLAGS
 
 REQUIRED = (
     "dataset_id",
@@ -112,6 +112,15 @@ def load_config(path):
     for flag in SIGNAL_FLAGS:
         if flag in cfg and not isinstance(cfg[flag], bool):
             raise ValueError(f"{flag} must be true or false")
+    for flag in EMBED_FUSION_FLAGS:
+        if flag in cfg and not isinstance(cfg[flag], bool):
+            raise ValueError(f"{flag} must be true or false")
+    if "embed_topk" in cfg:
+        topk = cfg["embed_topk"]
+        if isinstance(topk, bool) or int(topk) < 1:
+            raise ValueError("embed_topk must be an integer >= 1")
+    if "loc_cell_deg" in cfg and float(cfg["loc_cell_deg"]) <= 0.0:
+        raise ValueError("loc_cell_deg must be positive")
     if cfg.get("test_context", "train") not in ("train", "train_val"):
         raise ValueError("test_context must be train or train_val")
     if "remove_unseen_user_poi" in cfg and not isinstance(cfg["remove_unseen_user_poi"], bool):

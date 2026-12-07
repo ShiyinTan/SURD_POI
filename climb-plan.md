@@ -674,10 +674,17 @@ Configs live under `configs/tokyo/p14-*.yaml` and autogen `p14x-*.yaml`. Results
 
 ### Causal edge overlay (single-run probe)
 
-`p14-l02d10-batch160-causal-edges` stacks on the live best `p14-l02d10-batch160`: keeps its flags/hparams, turns on optional `use_cat_cat_transition` (default off in `city.yaml`; poi-poi / category→POI already causal via `as_of`), and sets `test_context: train_val` so test scoring sees train+val history. Val still attaches the train-only signal index. Not a fair-protocol row for lead ranking until compared against the same base under `test_context: train`. Queue one run only; expand only if Acc@1/Acc@5/NDCG@5 improve.
+`p14-l02d10-batch160-causal-edges` stacks on the live best `p14-l02d10-batch160`: keeps its flags/hparams, turns on optional `use_cat_cat_transition` (default off in `city.yaml`; poi-poi / category→POI already causal via `as_of`), and sets `test_context: train_val` so test scoring sees train+val history. Val still attaches the train-only signal index. First run finished worse than base (0.2442/0.4281/0.3428 vs 0.2600/0.4408/0.3540; base `test_context=train`) → **do not expand sweep**.
 
 - Config: `configs/tokyo/p14-l02d10-batch160-causal-edges.yaml`
 - Results: `results/tokyo/p14-l02d10-batch160-causal-edges/`
+
+### Transition→embedding fusion (single-run probe)
+
+`p14-l02d10-batch160-embed-edges` stacks on live best `p14-l02d10-batch160`: keeps its logit-side flags/hparams, enables all five `use_embed_*` fusion flags (default off in `city.yaml`), and sets `test_context: train_val`. Loc-loc / poi-loc cells are new causal stats (signal index v3). Not a fair-protocol lead row until compared under the same `test_context` as the base. Queue one run; expand only if Acc@1/Acc@5/NDCG@5 improve.
+
+- Config: `configs/tokyo/p14-l02d10-batch160-embed-edges.yaml`
+- Results: `results/tokyo/p14-l02d10-batch160-embed-edges/`
 
 ## Not in this climb
 

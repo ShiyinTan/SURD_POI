@@ -159,7 +159,7 @@ class SourceEncoder(nn.Module):
             }
         )
 
-    def forward(self, batch, return_states=False):
+    def forward(self, batch, return_states=False, token_deltas=None):
         length = batch.poi.shape[1]
         if length > self.max_history:
             raise ValueError(f"prefix length {length} exceeds max_history {self.max_history}")
@@ -170,6 +170,10 @@ class SourceEncoder(nn.Module):
             "T": self.time_proj(batch.time) + pos,
             "L": self.loc_proj(batch.loc) + pos,
         }
+        if token_deltas:
+            for name, delta in token_deltas.items():
+                if name in tokens and delta is not None:
+                    tokens[name] = tokens[name] + delta
         # True = ignore. Right-padding, so the last valid step is the readout.
         padding = ~batch.valid
         last = last_valid_index(batch.valid)
@@ -209,7 +213,7 @@ class InteractionBlocks(nn.Module):
             nn.init.zeros_(gate.bias)
             self.gate.append(gate)
 
-    def forward(self, hidden):
+    def forward(self, hidden, synergy_add=None):
         packed = torch.cat([hidden[name] for name in SOURCES], dim=-1)
         low = {name: torch.tanh(self.to_interaction[name](hidden[name])) for name in SOURCES}
         pieces = []
@@ -220,6 +224,8 @@ class InteractionBlocks(nn.Module):
                 raw = low[name[0]]
                 for source in name[1:]:
                     raw = raw * low[source]
+                if synergy_add and name in synergy_add:
+                    raw = raw + synergy_add[name]
                 raw = proj(raw)
             scale = 2.0 * torch.sigmoid(gate(raw))
             pieces.append(scale * l2_normalize(raw))
