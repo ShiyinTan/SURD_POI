@@ -807,8 +807,20 @@ def fill_once(state: dict) -> None:
     log(f"seats {counts} running={sorted(running)}")
     # Remove finished protocol-ok heads from queue.
     state["queue"] = [s for s in state["queue"] if not protocol_ok(s) and s not in running]
+    # Optional meta-scheduler hook (no-op when configs/meta_scheduler.yaml enabled=false).
+    try:
+        from scripts.meta_scheduler_lib import city_may_launch  # noqa: WPS433
+    except Exception:  # noqa: BLE001
+
+        def city_may_launch(city: str, gpu: int) -> bool:  # type: ignore[misc]
+            return True
+
     for g in GPUS:
+        if not city_may_launch(CITY, g):
+            continue
         while counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU:
+            if not city_may_launch(CITY, g):
+                break
             # next pending not running
             nxt = None
             for s in state["queue"]:
