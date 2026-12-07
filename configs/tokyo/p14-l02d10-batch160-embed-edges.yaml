@@ -1,0 +1,33 @@
+# tokyo, setting p14-l02d10-batch160-embed-edges.
+# Overlay on current best p14-l02d10-batch160: keep its logit-side signals/hparams,
+# and turn on causal transition→embedding fusion (P/C/L input + PC/PL synergy).
+# Global embed flags stay false in city.yaml. test_context=train_val so test stats
+# use train+val history (val still attaches train-only index).
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+use_user_transition: true
+use_user_recency: true
+use_embed_poi_transition: true
+use_embed_cat_transition: true
+use_embed_loc_transition: true
+use_embed_poi_cat_synergy: true
+use_embed_poi_loc_synergy: true
+embed_topk: 8
+loc_cell_deg: 0.05
+encoder_layers: 4
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
+lr: 0.003
+batch_size: 160
+ffn_dim: 256
+lambda_surd: 0.2
+distance_km: 10.0
+test_context: train_val

@@ -17,6 +17,7 @@ from src.model.blocks import (
     l2_normalize,
 )
 from src.data.signals import signals_enabled
+from src.model.embed_fusion import build_embed_fusion
 from src.model.signals import CandidateSignals
 from src.model.users import LookupUserProvider, NullUserProvider, SnapshotUserProvider
 
@@ -55,19 +56,33 @@ class Recommender(nn.Module):
         nn.init.normal_(self.W, std=0.02)
         # None keeps the logit equal to q · W + b. Scales exist only for flags that are on.
         self.candidate_signals = CandidateSignals(cfg) if signals_enabled(cfg) else None
+        self.embed_fusion = build_embed_fusion(
+            cfg,
+            n_poi_in,
+            n_category_in,
+            int(cfg["encoder_dim"]),
+            int(cfg["interaction_dim"]),
+        )
         self._signal_index = None
 
     def encode_query(self, batch):
-        hidden = self.encoder(batch)
-        trajectory, history = self.blocks(hidden)
+        token_deltas = None
+        synergy = None
+        if self.embed_fusion is not None:
+            if self._signal_index is None:
+                raise RuntimeError("embed fusion is on; attach a signal index before scoring")
+            token_deltas = self.embed_fusion.token_deltas(batch, self.encoder, self._signal_index)
+            synergy = self.embed_fusion.synergy_deltas(batch, self.encoder, self._signal_index)
+        hidden = self.encoder(batch, token_deltas=token_deltas)
+        trajectory, history = self.blocks(hidden, synergy_add=synergy)
         embedding, available = self.user_provider(batch)
         gate = 2.0 * torch.sigmoid(self.user_gate(torch.cat([history, embedding], dim=-1)))
         user = available * gate * l2_normalize(embedding)
         return torch.cat([trajectory, user], dim=-1)
 
     def attach_signals(self, index):
-        if self.candidate_signals is None:
-            raise RuntimeError("this config has no candidate signals")
+        if self.candidate_signals is None and self.embed_fusion is None:
+            raise RuntimeError("this config has no candidate signals or embed fusion")
         self._signal_index = index
 
     def extra_logits(self, batch):

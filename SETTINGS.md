@@ -61,7 +61,7 @@ Code: `src/data/user_gnn.py`, built by `scripts/prepare.py` / `scripts/run_all.p
 
 ## Candidate signal flags
 
-All default **false** in `configs/city.yaml`. Feature is raw count / kernel / mass; model multiplies by a learned scale. Counts use check-ins with unix time `≤ as_of`. Authority: `SIGNAL_FLAGS` in `src/data/signals.py` (24 flags).
+All default **false** in `configs/city.yaml`. Feature is raw count / kernel / mass; model multiplies by a learned scale. Counts use check-ins with unix time `≤ as_of`. Authority: `SIGNAL_FLAGS` in `src/data/signals.py` (24 logit flags). Separate **embed fusion** flags (`EMBED_FUSION_FLAGS`) inject causal transition mass into encoder inputs / PC·PL gate blocks — also default false; see below.
 
 | Flag | 含义（中文） | Key hyperparams (defaults) | In `all-early`? |
 |---|---|---|---|
@@ -91,6 +91,18 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | `use_user_multihop` | 在**用户自己的**轨迹转移图上从上一 POI 多跳游走。 | `user_multihop_hops` 2 | no |
 
 `all-early` = `signals` 的 7 个旗标 + `use_transition` + `use_multihop`（共 9 个）。**故意关掉** `use_user_transition`、`use_user_recency`、`use_collab`、`use_pair`，以及一切 phase-4/5 旗标。`user_mode` 仍为 `lookup`。
+
+### Transition → embedding fusion (`EMBED_FUSION_FLAGS`)
+
+Not logit biases. Each flag is independent; defaults false in `city.yaml`. Stats are causal (`≤ as_of`); loc-loc / poi-loc use hashed geo cells (`loc_cell_deg`, `embed_topk`). Signal index version **v3** adds `poi_cell` + loc-loc edges (reprepare required).
+
+| Flag | 落点 | 含义 |
+|---|---|---|
+| `use_embed_poi_transition` | P 流输入嵌入 | 从当前位置 POI 的因果 poi→poi top-k 后继，加权聚合 POI 嵌入后投影相加 |
+| `use_embed_cat_transition` | C 流输入嵌入 | 因果 cat→cat top-k，加权聚合品类嵌入 |
+| `use_embed_loc_transition` | L 流输入嵌入 | 因果 loc→loc（网格）top-k，加权聚合 cell 嵌入 |
+| `use_embed_poi_cat_synergy` | PC gate 块 | 从当前 POI 的因果到达品类分布，加到 PC 交互输入 |
+| `use_embed_poi_loc_synergy` | PL gate 块 | 从当前 POI 的因果到达 loc 分布，加到 PL 交互输入 |
 
 ---
 
@@ -326,7 +338,8 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 
 | Setting | Override | 说明 |
 |---|---|---|
-| `p14-l02d10-batch160-causal-edges` | = `p14-l02d10-batch160` + `use_cat_cat_transition: true` + `test_context: train_val` | 可选 cat→cat；test 统计用 train+val 截止。非 fair-protocol 对照（`test_context` 偏离默认 `train`）；先单跑再决定是否扩 sweep。 |
+| `p14-l02d10-batch160-causal-edges` | = `p14-l02d10-batch160` + `use_cat_cat_transition: true` + `test_context: train_val` | 可选 cat→cat；test 统计用 train+val 截止。首跑 Acc@1/5/NDCG@5 = 0.2442/0.4281/0.3428 vs base 0.2600/0.4408/0.3540（base 为 `test_context=train`）→ **不扩 sweep**。 |
+| `p14-l02d10-batch160-embed-edges` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train_val` | 转移融入嵌入/PC·PL；先单跑对比，再决定是否拆 flag sweep。 |
 
 ---
 
@@ -334,6 +347,6 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 
 - 合并顺序：`city.yaml` ← `configs/<city>/base.yaml` ← `<setting>.yaml`。未写出的键保留上层默认。
 - 候选信号在 17 个 SURD 块之外，加在全词表 logits 上；`explain_one` 不含这些项。
-- `SIGNAL_FLAGS` 权威列表：`src/data/signals.py`。新旗标必须默认 false，并只在 setting yaml 打开。
+- `SIGNAL_FLAGS` / `EMBED_FUSION_FLAGS` 权威列表：`src/data/signals.py`。新旗标必须默认 false，并只在 setting yaml 打开。
 - Dim / GNN 杠杆同理：只在 setting yaml 打开；全局与 city base 保持 lookup + 默认维宽。
 - 代码索引与更广的超参见 `docs/README.md`；东京实验叙事与 combo 优先级见 `climb-plan.md`。

@@ -17,7 +17,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS
-from src.data.signals import SIGNAL_VERSION, load_signal_index, signal_index_path, signals_enabled
+from src.data.signals import (
+    SIGNAL_VERSION,
+    load_signal_index,
+    signal_index_needed,
+    signal_index_path,
+)
 from src.data.massive_steps import load_examples, load_vocab
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS, history_widths, block_signature
@@ -42,7 +47,7 @@ def load_for_eval(data_dir, ckpt_path):
         raise ValueError("checkpoint block layout does not match its config")
     if ckpt["user_mode"] != cfg["user_mode"]:
         raise ValueError("checkpoint user_mode does not match its config")
-    if signals_enabled(cfg) and ckpt.get("signal_version") != SIGNAL_VERSION:
+    if signal_index_needed(cfg) and ckpt.get("signal_version") != SIGNAL_VERSION:
         raise ValueError("checkpoint signal version does not match this code; retrain")
     examples = load_examples(data_dir / "examples.pt", vocab.fingerprint())
     with open(data_dir / "manifest.json", encoding="utf-8") as handle:
@@ -64,7 +69,7 @@ def load_for_eval(data_dir, ckpt_path):
 
 
 def _attach_for_split(model, data_dir, cfg, split):
-    if not signals_enabled(cfg):
+    if not signal_index_needed(cfg):
         return None
     kind = "train"
     if split == "test" and cfg.get("test_context", "train") == "train_val":

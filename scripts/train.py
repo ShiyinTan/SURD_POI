@@ -23,7 +23,12 @@ if str(ROOT) not in sys.path:
 from src.config import load_config, set_seed
 from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS, iter_batches
 from src.data.massive_steps import load_examples, load_vocab
-from src.data.signals import SIGNAL_VERSION, load_signal_index, signal_index_path, signals_enabled
+from src.data.signals import (
+    SIGNAL_VERSION,
+    load_signal_index,
+    signal_index_needed,
+    signal_index_path,
+)
 from src.data.surd import load_prior, torch_prior
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS
@@ -56,7 +61,7 @@ def _signal_getter(data_dir):
 
 
 def _attach_signals(model, cfg, get_index, split):
-    if not signals_enabled(cfg):
+    if not signal_index_needed(cfg):
         return None
     kind = "train"
     if split == "test" and cfg.get("test_context", "train") == "train_val":
@@ -183,7 +188,7 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             "user_mode": cfg["user_mode"],
             "snapshot_manifest": snapshot_text,
             "prior_cutoff": prior.cutoff,
-            "signal_version": SIGNAL_VERSION if signals_enabled(cfg) else None,
+            "signal_version": SIGNAL_VERSION if signal_index_needed(cfg) else None,
             "epoch": epoch,
             "protocol": protocol,
             "select_by": select_by,

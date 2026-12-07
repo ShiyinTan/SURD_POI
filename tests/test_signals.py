@@ -21,6 +21,7 @@ from src.config import load_config
 from src.data.features import collate_prefixes, to_unix
 from src.data.massive_steps import build_all_examples, fit_city_vocab
 from src.data.signals import (
+    EMBED_FUSION_FLAGS,
     SIGNAL_FLAGS,
     build_signal_index,
     civil_hour,
@@ -56,6 +57,8 @@ class TestDefaults(unittest.TestCase):
         base = cfg()
         for flag in SIGNAL_FLAGS:
             self.assertIs(base[flag], False)
+        for flag in EMBED_FUSION_FLAGS:
+            self.assertIs(base[flag], False)
         self.assertEqual(base["test_context"], "train")
         self.assertIs(base["remove_unseen_user_poi"], True)
         self.assertEqual(base["protocol"], "sthgcn")
@@ -68,6 +71,8 @@ class TestDefaults(unittest.TestCase):
             city = load_config(ROOT / "configs" / name / "base.yaml")
             self.assertEqual(city["city"], name)
             for flag in SIGNAL_FLAGS:
+                self.assertIs(city[flag], False, name)
+            for flag in EMBED_FUSION_FLAGS:
                 self.assertIs(city[flag], False, name)
             self.assertEqual(city["test_context"], "train")
             self.assertIs(city["remove_unseen_user_poi"], True)
@@ -127,6 +132,17 @@ class TestDefaults(unittest.TestCase):
         self.assertEqual(setting["batch_size"], 160)
         self.assertEqual(setting["distance_km"], 10.0)
         self.assertIs(cfg()["use_cat_cat_transition"], False)
+
+    def test_embed_edges_setting_enables_fusion_flags(self):
+        setting = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-embed-edges.yaml")
+        self.assertEqual(setting["city"], "tokyo")
+        for flag in EMBED_FUSION_FLAGS:
+            self.assertIs(setting[flag], True, flag)
+        self.assertEqual(setting["test_context"], "train_val")
+        self.assertEqual(setting["batch_size"], 160)
+        self.assertEqual(setting["embed_topk"], 8)
+        for flag in EMBED_FUSION_FLAGS:
+            self.assertIs(cfg()[flag], False)
 
     def test_next_tokyo_settings_enable_one_lever(self):
         collab = load_config(ROOT / "configs" / "tokyo" / "collab.yaml")
@@ -260,6 +276,11 @@ class TestCausalCounts(unittest.TestCase):
         self.assertGreaterEqual(float(index.log_cat_cat_transition(t2, shop)[poi12]), 0.0)
         self.assertEqual(float(index.transition_counts(t0, poi10)[poi11]), 0.0)
         self.assertEqual(float(index.transition_counts(t1, poi10)[poi11]), 1.0)
+        ids, weights = index.topk_poi_transition(t1, poi10, k=3)
+        self.assertEqual(int(ids[0]), poi11)
+        self.assertAlmostEqual(float(weights[0]), 1.0, places=5)
+        self.assertGreaterEqual(int(index.poi_cell[poi10]), -1)
+        self.assertEqual(index.lr_time.shape[0], index.lr_src.shape[0])
         self.assertEqual(float(index.user_transition_counts(uid1, t0, poi10)[poi11]), 0.0)
         self.assertEqual(float(index.user_transition_counts(uid1, t1, poi10)[poi11]), 1.0)
         self.assertEqual(float(index.user_transition_counts(uid2, t1, poi10)[poi11]), 0.0)
