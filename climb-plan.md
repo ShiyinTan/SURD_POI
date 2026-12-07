@@ -691,15 +691,18 @@ Configs live under `configs/tokyo/p14-*.yaml` and autogen `p14x-*.yaml`. Results
 
 ### Context / edge ablations (disentangle `test_context`)
 
-causal-edges and embed-edges both flipped `test_context` to `train_val`, so regressions are confounded. Queue-head single-factor overlays on `p14-l02d10-batch160` (defaults untouched in `city.yaml`):
+causal-edges and embed-edges both flipped `test_context` to `train_val`, so regressions were confounded. Single-factor overlays on `p14-l02d10-batch160` finished:
 
-| Setting | Single change vs batch160 |
-|---|---|
-| `p14-l02d10-batch160-testctx-trainval` | only `test_context: train_val` |
-| `p14-l02d10-batch160-embed-edges-train` | five `use_embed_*` on; keep `test_context: train` |
-| `p14-l02d10-batch160-catcat` | only `use_cat_cat_transition`; keep `test_context: train` |
+| Setting | Acc@1/5/NDCG@5 | % vs STHGCN | Δ vs batch160 | Note |
+|---|---|---|---|---|
+| `p14-l02d10-batch160` (base) | 0.2600/0.4408/0.3540 | +4.02/+2.04/+1.15 | — | fair `train` |
+| `…-testctx-trainval` | 0.2505/0.4345/0.3479 | +0.21/+0.57/−0.61 | −0.0095/−0.0063/−0.0062 | only `test_context` |
+| `…-embed-edges-train` | 0.2452/0.4323/0.3451 | −1.90/+0.08/−1.39 | −0.0148/−0.0085/−0.0089 | five embed flags; fair `train` |
+| `…-catcat` | 0.2579/0.4334/0.3500 | +3.17/+0.32/−0.01 | −0.0021/−0.0074/−0.0040 | only cat→cat; fair `train` |
+| `…-causal-edges` (prior) | 0.2442/0.4281/0.3428 | −2.33/−0.90/−2.06 | −0.0159/−0.0127/−0.0112 | cat→cat + `train_val` |
+| `…-embed-edges` (prior) | 0.2463/0.4323/0.3450 | −1.48/+0.08/−1.43 | −0.0137/−0.0085/−0.0090 | embed + `train_val` |
 
-Compare Acc@1/Acc@5/NDCG@5 to base `p14-l02d10-batch160` (0.2600/0.4408/0.3540). Configs under `configs/tokyo/`; results under `results/tokyo/<setting>/`. Prefixed into `PHASE14_SWEEPS` so they lead the live queue.
+Conclusion: `train_val` alone hurts; embed fusion hurts even under fair `train`; cat→cat alone is near-base but still below batch160 Acc@1/Acc@5. **Do not expand** these sweeps. Configs under `configs/tokyo/`; results under `results/tokyo/<setting>/`.
 
 ### Metric-winner stack (batch160 + wd)
 

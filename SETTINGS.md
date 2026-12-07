@@ -342,9 +342,9 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 |---|---|---|
 | `p14-l02d10-batch160-causal-edges` | = `p14-l02d10-batch160` + `use_cat_cat_transition: true` + `test_context: train_val` | 可选 cat→cat；test 统计用 train+val 截止。首跑 Acc@1/5/NDCG@5 = 0.2442/0.4281/0.3428 vs base 0.2600/0.4408/0.3540（base 为 `test_context=train`）→ **不扩 sweep**。混杂 `test_context`，见下方单变量对照。 |
 | `p14-l02d10-batch160-embed-edges` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train_val` | 转移融入嵌入/PC·PL。首跑 Acc@1/5/NDCG@5 = 0.2463/0.4323/0.3450 vs base 0.2600/0.4408/0.3540（base `test_context=train`）→ **不扩 sweep**。混杂 `test_context`，见下方单变量对照。 |
-| `p14-l02d10-batch160-testctx-trainval` | = `p14-l02d10-batch160` + **仅** `test_context: train_val` | 单变量：隔离 train_val 上下文对基线的影响。 |
-| `p14-l02d10-batch160-embed-edges-train` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train` | 单变量：embed 融合在 fair `train` 上下文下。 |
-| `p14-l02d10-batch160-catcat` | = `p14-l02d10-batch160` + **仅** `use_cat_cat_transition: true` + `test_context: train` | 单变量：cat→cat logits 在 fair `train` 上下文下。 |
+| `p14-l02d10-batch160-testctx-trainval` | = `p14-l02d10-batch160` + **仅** `test_context: train_val` | 单变量。首跑 0.2505/0.4345/0.3479（%S +0.21/+0.57/−0.61；ΔB −0.0095/−0.0063/−0.0062）→ train_val  alone 即伤 Acc@1/NDCG。 |
+| `p14-l02d10-batch160-embed-edges-train` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train` | 单变量。首跑 0.2452/0.4323/0.3451（%S −1.90/+0.08/−1.39；ΔB −0.0148/−0.0085/−0.0089）→ **不扩**。 |
+| `p14-l02d10-batch160-catcat` | = `p14-l02d10-batch160` + **仅** `use_cat_cat_transition: true` + `test_context: train` | 单变量。首跑 0.2579/0.4334/0.3500（%S +3.17/+0.32/−0.01；ΔB −0.0021/−0.0074/−0.0040）→ 弱于 batch160，**不扩**。 |
 | `p14-l02d10-batch160-wd-1e-5` | = `p14-l02d10-batch160` + `weight_decay: 1e-5` | 叠 Acc@1 最佳 batch160 与 NDCG@5/Acc@5 强项 wd（来自 `p14-l02d10-wd-1e-5`）；队首单跑。 |
 
 ---
