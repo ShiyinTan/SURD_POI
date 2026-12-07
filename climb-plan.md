@@ -701,6 +701,13 @@ causal-edges and embed-edges both flipped `test_context` to `train_val`, so regr
 
 Compare Acc@1/Acc@5/NDCG@5 to base `p14-l02d10-batch160` (0.2600/0.4408/0.3540). Configs under `configs/tokyo/`; results under `results/tokyo/<setting>/`. Prefixed into `PHASE14_SWEEPS` so they lead the live queue.
 
+### Metric-winner stack (batch160 + wd)
+
+`p14-l02d10-batch160-wd-1e-5` keeps the Acc@1-best `p14-l02d10-batch160` stack and adds `weight_decay: 1e-5` (the transferable lever behind best FULL NDCG@5 / strong Acc@5 on `p14-l02d10-wd-1e-5`). Seed-only Acc@5 peaks are not stacked. Queue-head single run; expand only if Acc@1 holds and Acc@5/NDCG@5 rise.
+
+- Config: `configs/tokyo/p14-l02d10-batch160-wd-1e-5.yaml`
+- Results: `results/tokyo/p14-l02d10-batch160-wd-1e-5/`
+
 ## Not in this climb
 
 - A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–13 settings are one yaml each (Phase 13 allows small explicit winner merges, not a free combinatorial search).

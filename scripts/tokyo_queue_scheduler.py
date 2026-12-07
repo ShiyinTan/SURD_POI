@@ -171,6 +171,8 @@ PHASE13_SWEEPS = [
 
 PHASE14_BASE = "ffn256-lambda-0.2"
 PHASE14_SWEEPS = [
+    # Metric-winner stack: Acc@1-best batch160 + NDCG@5/Acc@5-strong wd=1e-5.
+    "p14-l02d10-batch160-wd-1e-5",
     # Diagnostic ablations (queue head): isolate test_context vs cat-cat vs embed fusion.
     "p14-l02d10-batch160-testctx-trainval",
     "p14-l02d10-batch160-embed-edges-train",
