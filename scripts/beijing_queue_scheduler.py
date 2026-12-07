@@ -61,6 +61,9 @@ SWEEPS = [
     "tt-l015-batch128",
     "tt-l015-distance5",
     "tt-l015-batch128-d5",
+    # Wave3 — seeds on wave1 Acc@1 winner (tt-lambda-0.15).
+    "tt-l015-seed1",
+    "tt-l015-seed2",
 ]
 
 
