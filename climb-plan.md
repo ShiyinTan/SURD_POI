@@ -734,15 +734,15 @@ Legacy `use_multihop` is raw unnormalized 2-hop count products (hubs dominate; p
 
 Single-variable overlays on Acc@1-best `p14-l02d10-batch160` under fair `test_context: train`. Queue head in `PHASE14_SWEEPS`. **Combo only if singles help.** Logit-side ucf and embed-side graph fusion stay **separate** ablations.
 
-| Setting | Lever | Status |
-|---|---|---|
-| `p14-l02d10-batch160-mh-norm-poi` | `use_multihop_norm` (hops=2, gamma=0.5) | queued |
-| `p14-l02d10-batch160-mh-norm-cat` | `use_cat_multihop_norm` | queued |
-| `p14-l02d10-batch160-mh-norm-loc` | `use_loc_multihop_norm` | queued |
-| `p14-l02d10-batch160-mh-norm-ucf` | `use_user_cf_multihop` (gamma=0.5) | queued |
-| `p14-l02d10-batch160-user-graph-embed` | `use_user_graph_embed` (topk=8, min_shared=2) | queued |
+| Setting | Lever | Acc@1/5/NDCG@5 | % vs STHGCN | Δ vs batch160 | Status |
+|---|---|---|---|---|---|
+| `p14-l02d10-batch160-mh-norm-poi` | `use_multihop_norm` | 0.2569/0.4387/0.3531 | +2.75/+1.55/+0.90 | −0.0031/−0.0021/−0.0009 | FULL; **do not expand** |
+| `p14-l02d10-batch160-mh-norm-cat` | `use_cat_multihop_norm` | 0.2579/0.4239/0.3459 | +3.17/−1.88/−1.16 | −0.0021/−0.0169/−0.0081 | FULL; Acc@5/NDCG drop; **do not expand** |
+| `p14-l02d10-batch160-mh-norm-loc` | `use_loc_multihop_norm` | 0.2537/0.4366/0.3511 | +1.48/+1.06/+0.31 | −0.0063/−0.0042/−0.0029 | FULL; **do not expand** |
+| `p14-l02d10-batch160-mh-norm-ucf` | `use_user_cf_multihop` | 0.2558/0.4387/0.3527 | +2.33/+1.55/+0.76 | −0.0042/−0.0021/−0.0013 | FULL; **do not expand** |
+| `p14-l02d10-batch160-user-graph-embed` | `use_user_graph_embed` | — | — | — | running |
 
-Configs: `configs/tokyo/p14-l02d10-batch160-mh-norm-{poi,cat,loc,ucf}.yaml`, `…-user-graph-embed.yaml`. Results: `results/tokyo/<setting>/`. Report Acc@1/5/NDCG@5 with % vs STHGCN (0.250/0.432/0.350).
+All four finished singles are below batch160 Acc@1 (and none raise NDCG@5 vs base). **No combo yaml.** Configs under `configs/tokyo/`; results under `results/tokyo/<setting>/`.
 
 ## Not in this climb
 

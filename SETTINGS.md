@@ -351,11 +351,11 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 | `p14-l02d10-batch160-embed-edges-train` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train` | 单变量。首跑 0.2452/0.4323/0.3451（%S −1.90/+0.08/−1.39；ΔB −0.0148/−0.0085/−0.0089）→ **不扩**。 |
 | `p14-l02d10-batch160-catcat` | = `p14-l02d10-batch160` + **仅** `use_cat_cat_transition: true` + `test_context: train` | 单变量。首跑 0.2579/0.4334/0.3500（%S +3.17/+0.32/−0.01；ΔB −0.0021/−0.0074/−0.0040）→ 弱于 batch160，**不扩**。 |
 | `p14-l02d10-batch160-wd-1e-5` | = `p14-l02d10-batch160` + `weight_decay: 1e-5` | 叠 Acc@1 最佳 batch160 与 NDCG@5/Acc@5 强项 wd。首跑 0.2569/0.4387/0.3522（%S +2.75/+1.55/+0.63；ΔB −0.0031/−0.0021/−0.0018；best ep26）→ FULL 但三项均弱于 batch160 → **不扩**。 |
-| `p14-l02d10-batch160-mh-norm-poi` | = `p14-l02d10-batch160` + **仅** `use_multihop_norm` + `test_context: train` | 原则化 POI 多跳单变量；legacy `use_multihop` 保留。结果待跑。 |
-| `p14-l02d10-batch160-mh-norm-cat` | = `p14-l02d10-batch160` + **仅** `use_cat_multihop_norm` + `test_context: train` | 原则化 cat 多跳单变量。结果待跑。 |
-| `p14-l02d10-batch160-mh-norm-loc` | = `p14-l02d10-batch160` + **仅** `use_loc_multihop_norm` + `test_context: train` | 原则化 loc 多跳单变量。结果待跑。 |
-| `p14-l02d10-batch160-mh-norm-ucf` | = `p14-l02d10-batch160` + **仅** `use_user_cf_multihop` + `test_context: train` | 用户 CF 双分图游走单变量。结果待跑。 |
-| `p14-l02d10-batch160-user-graph-embed` | = `p14-l02d10-batch160` + **仅** `use_user_graph_embed` + `test_context: train` | 邻居混入 lookup 用户嵌入；与 logit 侧 ucf 分立。结果待跑。 |
+| `p14-l02d10-batch160-mh-norm-poi` | = `p14-l02d10-batch160` + **仅** `use_multihop_norm` + `test_context: train` | 首跑 0.2569/0.4387/0.3531（%S +2.75/+1.55/+0.90；ΔB −0.0031/−0.0021/−0.0009；ep32）→ 弱于 batch160，**不扩**。 |
+| `p14-l02d10-batch160-mh-norm-cat` | = `p14-l02d10-batch160` + **仅** `use_cat_multihop_norm` + `test_context: train` | 首跑 0.2579/0.4239/0.3459（%S +3.17/−1.88/−1.16；ΔB −0.0021/−0.0169/−0.0081；ep60）→ Acc@5/NDCG 明显退，**不扩**。 |
+| `p14-l02d10-batch160-mh-norm-loc` | = `p14-l02d10-batch160` + **仅** `use_loc_multihop_norm` + `test_context: train` | 首跑 0.2537/0.4366/0.3511（%S +1.48/+1.06/+0.31；ΔB −0.0063/−0.0042/−0.0029；ep31）→ **不扩**。 |
+| `p14-l02d10-batch160-mh-norm-ucf` | = `p14-l02d10-batch160` + **仅** `use_user_cf_multihop` + `test_context: train` | 首跑 0.2558/0.4387/0.3527（%S +2.33/+1.55/+0.76；ΔB −0.0042/−0.0021/−0.0013；ep34）→ **不扩**。 |
+| `p14-l02d10-batch160-user-graph-embed` | = `p14-l02d10-batch160` + **仅** `use_user_graph_embed` + `test_context: train` | 邻居混入 lookup 用户嵌入；与 logit 侧 ucf 分立。**在跑**。 |
 
 **Principled multi-hop design (defaults OFF globally):** row-normalize adjacency to transition probs (stops raw count products dwarfing 1-hop); per-hop decay `gamma` (longer paths shrink); keep 1-hop / k-hop / legacy raw multihop as **separate** signals; `as_of`-causal like existing counts; hops capped at 2–3; hubs damped by row-norm + dangling mass death (no PPR teleport). **User CF multihop** walks user→POI→user→POI (3 steps on the bipartite graph); degree-normalized on both sides (damps hub POIs and high-activity users); self-excluded; gamma^3 per walk. **User graph embed** mixes as_of-causal top-k co-visit neighbors into the lookup user embedding with a learnable scale (LightGCN-style one hop); cold users fall back to own embedding.
 
