@@ -35,6 +35,8 @@ From `configs/city.yaml` (climb defaults after #21; still current on main):
 
 Fair climb comparison also keeps `seed: 0`, `test_context: train`. Setting yamls may override selection keys (e.g. `probe` uses `select_by: val`). Do not rank a new STHGCN-protocol run against old val-selected / OOV-POI-only scores.
 
+**Vs STHGCN % in reports:** `% = (ours / target − 1) × 100` with targets Acc@1/Acc@5/NDCG@5 = 0.250/0.432/0.350. Required in climb result tables and agent milestones (`scripts/refresh_tokyo_climb_doc.py`).
+
 ---
 
 ## Sequence encoder and user embedding

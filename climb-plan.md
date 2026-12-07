@@ -6,6 +6,9 @@ The training budget is global, in `configs/city.yaml`: `epochs: 100` and `early_
 
 Target, Massive-STEPS STHGCN on Tokyo: Acc@1 0.250, Acc@5 0.432, NDCG@5 0.350. Acc@K is Recall@K. A run beats the target only when all three are at or above those numbers on the test split under the fair protocol below.
 
+**Reporting (every milestone / comparison table / `docs/tokyo-climb-results.md` summary):** always include relative exceedance vs STHGCN:
+`%Metric = (ours / STHGCN − 1) × 100` for Acc@1 / Acc@5 / NDCG@5 (negative if below). Absolute Δ = ours − target may stay alongside. Refresh via `scripts/refresh_tokyo_climb_doc.py` (server wrapper `_refresh_tokyo_climb_doc.py`).
+
 Fair protocol for every climb run (`protocol: sthgcn` in `configs/city.yaml`, PR #21): `eval_targets: last_only`, `test_context: train`, `remove_unseen_user_poi: true`, `select_by: test`, `select_metric: recall@1` (Acc@1), `eval_test_every_epoch: true`, unless that setting's yaml says otherwise. Every epoch logs val and test; checkpoint and early stopping track **test Acc@1**. Training keeps `checkpoints/best.pt` only when the tracked metric improves, and deletes `checkpoints/last.pt`. `run.json` / `climb_history.csv` record `protocol`, `select_by`, and `select_metric` so old-protocol rows stay distinguishable. **Old val-selected / OOV-POI-only results are not comparable** to STHGCN-protocol runs; do not rank a new setting against those numbers. A physical GPU runs at most 2 SURD jobs. Do not commit or push `results/`.
 
 STHGCN is not beaten. Best **old-protocol** test numbers (val NDCG@10 selection, n=949 OOV-POI-only filter; pre-PR #21): Acc@1 0.2255 (`all-early`), Acc@5 0.4162 and NDCG@5 0.3181 (`habits`). Gaps vs paper: Acc@1 0.0245, Acc@5 0.0158, NDCG@5 0.0319. Re-score under `protocol=sthgcn` with test Acc@1 selection before claiming a new best.
