@@ -46,6 +46,7 @@ LEAD = "tokyo-transfer"
 # then secondary session, then seeds. Skip Tokyo flats/hurts (catcat, embed, mh-norm, testctx,
 # wd, dropout) — those yamls are intentionally not in this queue.
 SWEEPS = [
+    # Wave1 (Tokyo-informed)
     "tt-batch128",
     "tt-batch192",
     "tt-lambda-0.15",
@@ -57,13 +58,55 @@ SWEEPS = [
     "tt-session",
     "tt-seed1",
     "tt-seed2",
-    # Wave2 — Beijing-observed winners combined (not a blind Tokyo expand).
+    # Wave2 combos
     "tt-l015-batch128",
     "tt-l015-distance5",
     "tt-l015-batch128-d5",
-    # Wave3 — seeds on wave1 Acc@1 winner (tt-lambda-0.15).
+    # Wave3 seeds on λ0.15
     "tt-l015-seed1",
     "tt-l015-seed2",
+    # Wave4 — Beijing-specific, prioritized by expected gain
+    # 4a lower lambda
+    "tt-lambda-0.05",
+    "tt-lambda-0.08",
+    "tt-lambda-0.1",
+    "tt-lambda-0.12",
+    # 4b λ × batch128 / d5
+    "tt-l005-b128",
+    "tt-l005-d5",
+    "tt-l005-b128-d5",
+    "tt-l008-b128",
+    "tt-l008-d5",
+    "tt-l008-b128-d5",
+    "tt-l01-b128",
+    "tt-l01-d5",
+    "tt-l01-b128-d5",
+    "tt-l012-b128",
+    "tt-l012-d5",
+    "tt-l012-b128-d5",
+    # 4c regularization (small-data hypothesis)
+    "tt-l015-drop-0.1",
+    "tt-l015-drop-0.2",
+    "tt-l015-wd-1e-5",
+    "tt-l015-drop01-wd",
+    # 4d lr / patience
+    "tt-l015-lr-0.002",
+    "tt-l015-lr-0.005",
+    "tt-l015-pat50",
+    "tt-l015-ep150-pat50",
+    # 4e model size
+    "tt-l015-layers2",
+    "tt-l015-layers3",
+    "tt-l015-layers6",
+    "tt-l015-ffn128",
+    "tt-l015-ffn512",
+    "tt-l015-user16",
+    "tt-l015-user64",
+    # 4f signal ablations
+    "tt-l015-nomh",
+    "tt-l015-nout",
+    "tt-l015-norec",
+    "tt-l015-nomh-nout",
 ]
 
 
