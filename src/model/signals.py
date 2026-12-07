@@ -273,6 +273,13 @@ class CandidateSignals(nn.Module):
                 cell = int(index.poi_cell[int(src)]) if int(src) >= 0 else -1
                 rows.append(np.log1p(index.loc_multihop_norm_mass(int(stamp), cell, hops, gamma)))
             out["use_loc_multihop_norm"] = _tensor(rows, device)
+        if self.use["use_user_cf_multihop"]:
+            gamma = self.multihop_norm_gamma
+            rows = [
+                np.log1p(index.user_cf_multihop(int(user), int(stamp), gamma))
+                for stamp, user in zip(as_of, uid)
+            ]
+            out["use_user_cf_multihop"] = _tensor(rows, device)
         if self.use["use_collab"]:
             rows = [
                 np.log1p(index.collab_counts(int(user), int(stamp), self.collab_min_overlap))

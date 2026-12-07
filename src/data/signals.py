@@ -48,6 +48,8 @@ SIGNAL_FLAGS = (
     "use_multihop_norm",
     "use_cat_multihop_norm",
     "use_loc_multihop_norm",
+    # User CF via bipartite walk user→POI→user→POI (3 steps); degree-normalized, gamma-damped.
+    "use_user_cf_multihop",
 )
 
 # Optional transition→embedding fusion (encoder / gate path). Default off; not logit biases.
@@ -456,6 +458,87 @@ class SignalIndex:
             feat += np.bincount(opois, minlength=self.n_poi)
         self._collab_cache[key] = feat
         return feat
+
+    def user_cf_multihop(self, uid, as_of, gamma):
+        """User-based CF via bipartite walk user→POI→user→POI (3 hops).
+
+        Step 1: current user's causal POI visits (degree-normalized).
+        Step 2: for each visited POI, spread to users who also visited it,
+                weighted 1/sqrt(deg_poi) × 1/sqrt(deg_user) (symmetric
+                degree normalization damps hubs on both sides).
+        Step 3: from each reached user, collect their POI visits with the
+                same degree normalization.
+
+        Self-visits are excluded (the walk never returns mass to uid).
+        gamma is applied per hop (mass × gamma^3 total). Causal: only
+        history with time ≤ as_of.
+        """
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            uid_int = int(uid)
+            if uid_int <= 0 or uid_int >= self.n_users or float(gamma) <= 0.0:
+                return feat
+            g = float(gamma)
+
+            my_start, my_stop = self._user_stop(uid_int, as_of)
+            if my_start == my_stop:
+                return feat
+            my_pois = self.user_poi[my_start:my_stop]
+            my_counts = np.bincount(my_pois, minlength=self.n_poi).astype(np.float64)
+            my_degree = float(my_counts.sum())
+            if my_degree <= 0.0:
+                return feat
+
+            poi_user_degree = np.zeros(self.n_poi, np.float64)
+            user_poi_degree = np.zeros(self.n_users, np.float64)
+            user_counts = {}
+            for other in range(1, self.n_users):
+                ostart, ostop = self._user_stop(other, as_of)
+                if ostart == ostop:
+                    continue
+                opois = self.user_poi[ostart:ostop]
+                oc = np.bincount(opois, minlength=self.n_poi).astype(np.float64)
+                deg = float(oc.sum())
+                user_poi_degree[other] = deg
+                user_counts[other] = oc
+                poi_user_degree += (oc > 0).astype(np.float64)
+
+            # Step 1: user→POI (degree-norm by user activity)
+            poi_mass = my_counts / my_degree  # row-normalized
+
+            # Step 2: POI→user (degree-norm by poi popularity among users)
+            user_mass = np.zeros(self.n_users, np.float64)
+            for other, oc in user_counts.items():
+                if other == uid_int:
+                    continue
+                o_deg = user_poi_degree[other]
+                if o_deg <= 0.0:
+                    continue
+                shared_pois = np.flatnonzero((my_counts > 0) & (oc > 0))
+                if shared_pois.size == 0:
+                    continue
+                for p in shared_pois:
+                    pd = poi_user_degree[p]
+                    if pd > 0.0:
+                        user_mass[other] += poi_mass[p] / pd
+
+            # Step 3: user→POI (collect POIs from similar users, degree-norm)
+            result = np.zeros(self.n_poi, np.float64)
+            for other in np.flatnonzero(user_mass):
+                other = int(other)
+                oc = user_counts.get(other)
+                if oc is None:
+                    continue
+                o_deg = user_poi_degree[other]
+                if o_deg <= 0.0:
+                    continue
+                result += user_mass[other] * (oc / o_deg)
+
+            feat = (g ** 3 * result).astype(np.float32)
+            return feat
+
+        return self._memo(("ucfmh", int(uid), int(as_of), float(gamma)), build)
 
     def user_pair_counts(self, uid, as_of, src2, src1):
         """How often this user arrived at each POI after the ordered pair (src2, src1).

@@ -106,6 +106,8 @@ use_cat_cat_transition: false
 use_multihop_norm: false
 use_cat_multihop_norm: false
 use_loc_multihop_norm: false
+# User CF via bipartite walk user→POI→user→POI; degree-normalized, gamma-damped.
+use_user_cf_multihop: false
 # Transition→embedding fusion (encoder / PC·PL gate). Off unless a setting yaml turns one on.
 use_embed_poi_transition: false
 use_embed_cat_transition: false

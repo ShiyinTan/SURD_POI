@@ -184,6 +184,7 @@ PHASE14_SWEEPS = [
     "p14-l02d10-batch160-mh-norm-poi",
     "p14-l02d10-batch160-mh-norm-cat",
     "p14-l02d10-batch160-mh-norm-loc",
+    "p14-l02d10-batch160-mh-norm-ucf",
     "p14-l02-d10",
     "p14-l02-session",
     "p14-l02-attn8",

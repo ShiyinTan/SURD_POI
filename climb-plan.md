@@ -728,7 +728,8 @@ Legacy `use_multihop` is raw unnormalized 2-hop count products (hubs dominate; p
 | POI→POI (`use_multihop_norm`) | Primary graph; clear last-POI entity |
 | cat→cat (`use_cat_multihop_norm`) | Reuses causal cat-cat edges; broadcast to destination-category POIs |
 | loc-cell→loc-cell (`use_loc_multihop_norm`) | Reuses geo-cell edges (signal index v3 / PR #39); map cell mass onto POIs in cell |
-| **Skip user→user hop** | No last-user entity at score time for candidate logits; collab / user-GNN / personal `use_user_multihop` already cover adjacent ideas |
+| User CF bipartite walk (`use_user_cf_multihop`) | user→POI→user→POI 3 steps; degree-norm both sides damps hubs; self-excluded; gamma^3 per walk |
+| **Skip direct user→user hop** | No last-user entity at score time for candidate logits; CF bipartite walk reaches similar users through shared POIs instead |
 
 Single-variable overlays on Acc@1-best `p14-l02d10-batch160` under fair `test_context: train`. Queue head in `PHASE14_SWEEPS`. **Combo only if singles help.**
 
@@ -737,8 +738,9 @@ Single-variable overlays on Acc@1-best `p14-l02d10-batch160` under fair `test_co
 | `p14-l02d10-batch160-mh-norm-poi` | `use_multihop_norm` (hops=2, gamma=0.5) | queued |
 | `p14-l02d10-batch160-mh-norm-cat` | `use_cat_multihop_norm` | queued |
 | `p14-l02d10-batch160-mh-norm-loc` | `use_loc_multihop_norm` | queued |
+| `p14-l02d10-batch160-mh-norm-ucf` | `use_user_cf_multihop` (gamma=0.5) | queued |
 
-Configs: `configs/tokyo/p14-l02d10-batch160-mh-norm-{poi,cat,loc}.yaml`. Results: `results/tokyo/<setting>/`. Report Acc@1/5/NDCG@5 with % vs STHGCN (0.250/0.432/0.350).
+Configs: `configs/tokyo/p14-l02d10-batch160-mh-norm-{poi,cat,loc,ucf}.yaml`. Results: `results/tokyo/<setting>/`. Report Acc@1/5/NDCG@5 with % vs STHGCN (0.250/0.432/0.350).
 
 ## Not in this climb
 

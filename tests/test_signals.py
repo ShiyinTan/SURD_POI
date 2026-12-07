@@ -486,6 +486,66 @@ class TestPrincipledMultihop(unittest.TestCase):
             places=5,
         )
 
+    def test_user_cf_multihop_causality_no_self_normalization(self):
+        """User CF bipartite walk: causality, no self-leak, bounded mass."""
+        # User 1 visits POI 10, 11. User 2 visits POI 11, 12. User 3 visits POI 13 only.
+        # Walk from user 1: shared with user 2 via POI 11 → user 2's POIs (11, 12).
+        # POI 12 should get mass; POI 13 should not (no overlap with user 3).
+        # User 1's own POIs should NOT contribute via self-loop.
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 10, source=1),
+            row(2, 11, 20, trail="u2", source=0),
+            row(2, 12, 30, trail="u2", source=1),
+            row(3, 13, 40, trail="u3", source=0),
+        ]
+        config = cfg()
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        t0 = to_unix(rows[0]["time"], config["utc_offset_hours"])
+        t_mid = to_unix(rows[1]["time"], config["utc_offset_hours"])
+        t_end = to_unix(rows[-1]["time"], config["utc_offset_hours"])
+        uid1 = vocab.uid(1)
+        uid2 = vocab.uid(2)
+        poi10 = vocab.output_id(10)
+        poi11 = vocab.output_id(11)
+        poi12 = vocab.output_id(12)
+        poi13 = vocab.output_id(13)
+
+        # Causality: before user 2 visits POI 11, no overlap → zero mass.
+        early = index.user_cf_multihop(uid1, t_mid, 1.0)
+        self.assertEqual(float(early[poi12]), 0.0)
+
+        # After all visits, POI 12 reachable via shared POI 11 with user 2.
+        late = index.user_cf_multihop(uid1, t_end, 1.0)
+        self.assertGreater(float(late[poi12]), 0.0)
+        # POI 13 (user 3 only, no overlap with user 1) gets zero mass.
+        self.assertEqual(float(late[poi13]), 0.0)
+
+        # No self-leak: the mass does not come from user 1 looping back to itself.
+        # (collab_counts would include self indirectly; CF walk excludes uid.)
+        # Mass is bounded (degree-normalized, gamma=1).
+        self.assertLessEqual(float(late.sum()), 10.0)
+
+        # Gamma decay: gamma=0.5 → mass × 0.125 (gamma^3).
+        half = index.user_cf_multihop(uid1, t_end, 0.5)
+        self.assertAlmostEqual(float(half[poi12]), 0.125 * float(late[poi12]), places=5)
+
+        # User 2 also reaches POI 10 via shared POI 11 with user 1.
+        u2_late = index.user_cf_multihop(uid2, t_end, 1.0)
+        self.assertGreater(float(u2_late[poi10]), 0.0)
+        self.assertEqual(float(u2_late[poi13]), 0.0)
+
+        # Default OFF and tokyo setting.
+        base = cfg()
+        self.assertIs(base["use_user_cf_multihop"], False)
+        ucf = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-mh-norm-ucf.yaml")
+        self.assertIs(ucf["use_user_cf_multihop"], True)
+        self.assertEqual(ucf["test_context"], "train")
+        self.assertIs(ucf["use_multihop"], True)
+        self.assertIs(ucf["use_multihop_norm"], False)
+        self.assertEqual(ucf["batch_size"], 160)
+
 
 class TestModelSignals(unittest.TestCase):
     def test_off_flags_do_not_change_the_logit(self):

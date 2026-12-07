@@ -81,6 +81,7 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | `use_multihop_norm` | 原则化 POI→POI k 跳：行归一化转移概率 × 每跳衰减 `gamma`，与一跳 `use_transition` / legacy `use_multihop` 分立。 | `multihop_norm_hops` 2（上限 3）, `multihop_norm_gamma` 0.5 | no |
 | `use_cat_multihop_norm` | 原则化 cat→cat k 跳（因果 `ctr_*`），再广播到目的品类 POI。 | 同上共享 knobs | no |
 | `use_loc_multihop_norm` | 原则化 loc-cell→loc-cell k 跳（因果 `lr_*`），再映射到格内 POI。 | 同上共享 knobs | no |
+| `use_user_cf_multihop` | 用户 CF 双分图游走 user→POI→user→POI（3 步）；度归一化抑制热门 POI/用户，`gamma` 衰减，排除自身，因果 `as_of`。 | `multihop_norm_gamma` 0.5 | no |
 | `use_user_transition` | 该用户从上一 POI 出发的个人一跳转移。 | — | no（`all` / `habits` / `probe` 有） |
 | `use_user_recency` | 距用户上次访问各 POI 的步数衰减 `decay**steps`（再 log1p）。 | `repeat_decay` 0.5 | no（`all` / `habits` / `probe` 有） |
 | `use_collab` | 与当前用户共享 ≥N 个 POI 的其他用户的访问合计（不含本人）。 | `collab_min_overlap` 1 | no |
@@ -352,8 +353,9 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 | `p14-l02d10-batch160-mh-norm-poi` | = `p14-l02d10-batch160` + **仅** `use_multihop_norm` + `test_context: train` | 原则化 POI 多跳单变量；legacy `use_multihop` 保留。结果待跑。 |
 | `p14-l02d10-batch160-mh-norm-cat` | = `p14-l02d10-batch160` + **仅** `use_cat_multihop_norm` + `test_context: train` | 原则化 cat 多跳单变量。结果待跑。 |
 | `p14-l02d10-batch160-mh-norm-loc` | = `p14-l02d10-batch160` + **仅** `use_loc_multihop_norm` + `test_context: train` | 原则化 loc 多跳单变量。结果待跑。 |
+| `p14-l02d10-batch160-mh-norm-ucf` | = `p14-l02d10-batch160` + **仅** `use_user_cf_multihop` + `test_context: train` | 用户 CF 双分图游走单变量。结果待跑。 |
 
-**Principled multi-hop design (defaults OFF globally):** row-normalize adjacency to transition probs (stops raw count products dwarfing 1-hop); per-hop decay `gamma` (longer paths shrink); keep 1-hop / k-hop / legacy raw multihop as **separate** signals; `as_of`-causal like existing counts; hops capped at 2–3; hubs damped by row-norm + dangling mass death (no PPR teleport). **User→user hops skipped** — no last-user entity for candidate logits; collab / user-GNN / `use_user_multihop` already cover related ideas.
+**Principled multi-hop design (defaults OFF globally):** row-normalize adjacency to transition probs (stops raw count products dwarfing 1-hop); per-hop decay `gamma` (longer paths shrink); keep 1-hop / k-hop / legacy raw multihop as **separate** signals; `as_of`-causal like existing counts; hops capped at 2–3; hubs damped by row-norm + dangling mass death (no PPR teleport). **User CF multihop** walks user→POI→user→POI (3 steps on the bipartite graph); degree-normalized on both sides (damps hub POIs and high-activity users); self-excluded; gamma^3 per walk.
 
 ---
 
