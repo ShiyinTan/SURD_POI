@@ -713,6 +713,37 @@ First run finished FULL but below base on all three metrics: Acc@1/5/NDCG@5 = 0.
 - Config: `configs/tokyo/p14-l02d10-batch160-wd-1e-5.yaml`
 - Results: `results/tokyo/p14-l02d10-batch160-wd-1e-5/`
 
+### Principled multi-hop ablations (norm + gamma)
+
+Legacy `use_multihop` is raw unnormalized 2-hop count products (hubs dominate; products dwarf 1-hop). New flags stay **default OFF** in `city.yaml` and only turn on in dedicated Tokyo settings. Design choices:
+
+| Choice | Why |
+|---|---|
+| Row-normalize adjacency → transition probs | Products of counts no longer explode vs 1-hop; matches the stochastic matrix used by PPR |
+| Per-hop decay `gamma` (default 0.5) | Longer paths shrink exponentially; soft hop prior without mixing into 1-hop |
+| Keep 1-hop / k-hop / legacy raw as separate signals | No overwrite; scales stay independently learnable |
+| `as_of`-causal edges | Same prefix discipline as `transition_counts` / `ctr_*` / `lr_*` |
+| Cap hops at 2–3 | Beyond that mass is tiny under gamma and denser/noisier |
+| Hub / sparsity | Row-norm damps high out-degree sources; dangling rows drop mass (no teleport) |
+| POI→POI (`use_multihop_norm`) | Primary graph; clear last-POI entity |
+| cat→cat (`use_cat_multihop_norm`) | Reuses causal cat-cat edges; broadcast to destination-category POIs |
+| loc-cell→loc-cell (`use_loc_multihop_norm`) | Reuses geo-cell edges (signal index v3 / PR #39); map cell mass onto POIs in cell |
+| User CF bipartite walk (`use_user_cf_multihop`) | user→POI→user→POI 3 steps; degree-norm both sides damps hubs; self-excluded; gamma^3 per walk |
+| User graph embed (`use_user_graph_embed`) | as_of-causal co-visit cosine top-k neighbors mixed into **lookup** user embedding: `own + scale·γ·mean(neigh)`; min_shared≥2; cold → own only |
+| **Skip direct user→user hop as a logit** | No last-user entity for candidate logits; CF bipartite / graph-embed reach similar users through shared POIs instead |
+
+Single-variable overlays on Acc@1-best `p14-l02d10-batch160` under fair `test_context: train`. Queue head in `PHASE14_SWEEPS`. **Combo only if singles help.** Logit-side ucf and embed-side graph fusion stay **separate** ablations.
+
+| Setting | Lever | Acc@1/5/NDCG@5 | % vs STHGCN | Δ vs batch160 | Status |
+|---|---|---|---|---|---|
+| `p14-l02d10-batch160-mh-norm-poi` | `use_multihop_norm` | 0.2569/0.4387/0.3531 | +2.75/+1.55/+0.90 | −0.0031/−0.0021/−0.0009 | FULL; **do not expand** |
+| `p14-l02d10-batch160-mh-norm-cat` | `use_cat_multihop_norm` | 0.2579/0.4239/0.3459 | +3.17/−1.88/−1.16 | −0.0021/−0.0169/−0.0081 | FULL; Acc@5/NDCG drop; **do not expand** |
+| `p14-l02d10-batch160-mh-norm-loc` | `use_loc_multihop_norm` | 0.2537/0.4366/0.3511 | +1.48/+1.06/+0.31 | −0.0063/−0.0042/−0.0029 | FULL; **do not expand** |
+| `p14-l02d10-batch160-mh-norm-ucf` | `use_user_cf_multihop` | 0.2558/0.4387/0.3527 | +2.33/+1.55/+0.76 | −0.0042/−0.0021/−0.0013 | FULL; **do not expand** |
+| `p14-l02d10-batch160-user-graph-embed` | `use_user_graph_embed` | 0.2558/0.4376/0.3519 | +2.33/+1.30/+0.56 | −0.0042/−0.0032/−0.0021 | FULL; below batch160; **do not expand / no combo** |
+
+All four finished singles are below batch160 Acc@1 (and none raise NDCG@5 vs base). **No combo yaml.** Configs under `configs/tokyo/`; results under `results/tokyo/<setting>/`.
+
 ## Not in this climb
 
 - A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–13 settings are one yaml each (Phase 13 allows small explicit winner merges, not a free combinatorial search).

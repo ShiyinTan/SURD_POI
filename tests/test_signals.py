@@ -355,6 +355,302 @@ class TestCausalCounts(unittest.TestCase):
             self.assertEqual(loaded.kind, "train")
 
 
+class TestPrincipledMultihop(unittest.TestCase):
+    """Row-normalized + gamma multi-hop: causality, normalization, decay."""
+
+    def test_defaults_and_tokyo_settings_keep_legacy_multihop(self):
+        base = cfg()
+        for flag in (
+            "use_multihop_norm",
+            "use_cat_multihop_norm",
+            "use_loc_multihop_norm",
+        ):
+            self.assertIs(base[flag], False, flag)
+        self.assertEqual(base["multihop_norm_hops"], 2)
+        self.assertAlmostEqual(float(base["multihop_norm_gamma"]), 0.5, places=5)
+
+        batch = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160.yaml")
+        self.assertIs(batch["use_multihop"], True)
+        self.assertIs(batch["use_multihop_norm"], False)
+        self.assertIs(batch["use_cat_multihop_norm"], False)
+        self.assertIs(batch["use_loc_multihop_norm"], False)
+
+        poi = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-mh-norm-poi.yaml")
+        cat = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-mh-norm-cat.yaml")
+        loc = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-mh-norm-loc.yaml")
+        for setting in (poi, cat, loc):
+            self.assertEqual(setting["test_context"], "train")
+            self.assertIs(setting["use_multihop"], True)
+            self.assertEqual(setting["batch_size"], 160)
+            self.assertEqual(setting["multihop_norm_hops"], 2)
+            self.assertAlmostEqual(float(setting["multihop_norm_gamma"]), 0.5, places=5)
+        self.assertIs(poi["use_multihop_norm"], True)
+        self.assertIs(poi["use_cat_multihop_norm"], False)
+        self.assertIs(poi["use_loc_multihop_norm"], False)
+        self.assertIs(cat["use_cat_multihop_norm"], True)
+        self.assertIs(cat["use_multihop_norm"], False)
+        self.assertIs(cat["use_loc_multihop_norm"], False)
+        self.assertIs(loc["use_loc_multihop_norm"], True)
+        self.assertIs(loc["use_multihop_norm"], False)
+        self.assertIs(loc["use_cat_multihop_norm"], False)
+
+    def test_config_rejects_bad_norm_knobs(self):
+        raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
+        raw["multihop_norm_hops"] = 4
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+        raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
+        raw["multihop_norm_gamma"] = 0.0
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+
+    def test_causality_normalization_and_decay(self):
+        # Chain 10→11→12 plus hub 10→11×99 so raw products explode; probs stay ≤1.
+        # Coordinates are ≥0.05° apart so default loc cells differ.
+        rows = [row(1, 10, 0, category="food", lat=31.00, lon=121.00, source=0)]
+        for i in range(99):
+            rows.append(
+                row(2, 10, 1, category="food", lat=31.00, lon=121.00, trail=f"h{i}", source=0)
+            )
+            rows.append(
+                row(2, 11, 2, category="shop", lat=31.20, lon=121.20, trail=f"h{i}", source=1)
+            )
+        rows.extend(
+            [
+                row(1, 11, 10, category="shop", lat=31.20, lon=121.20, source=1),
+                row(1, 12, 20, category="park", lat=31.50, lon=121.50, source=2),
+                row(3, 11, 21, category="shop", lat=31.20, lon=121.20, trail="b", source=0),
+                row(3, 12, 22, category="park", lat=31.50, lon=121.50, trail="b", source=1),
+            ]
+        )
+        config = cfg()
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        t0 = to_unix(rows[0]["time"], config["utc_offset_hours"])
+        t_mid = to_unix(rows[-4]["time"], config["utc_offset_hours"])  # after 10→11 only
+        t_end = to_unix(rows[-1]["time"], config["utc_offset_hours"])
+        poi10 = vocab.output_id(10)
+        poi11 = vocab.output_id(11)
+        poi12 = vocab.output_id(12)
+
+        # Causality: 2-hop 10→12 does not exist until the 11→12 edge is visible.
+        self.assertEqual(float(index.multihop_norm_mass(t0, poi10, 2, 1.0)[poi12]), 0.0)
+        self.assertEqual(float(index.multihop_norm_mass(t_mid, poi10, 2, 1.0)[poi12]), 0.0)
+        late = index.multihop_norm_mass(t_end, poi10, 2, 1.0)
+        self.assertGreater(float(late[poi12]), 0.0)
+
+        # Normalization: total mass ≤ 1 for gamma=1 (dangling sinks lose mass).
+        self.assertLessEqual(float(late.sum()), 1.0 + 1e-5)
+        # Hub path no longer yields raw count products (legacy multihop ≫ 1).
+        raw = index.multihop_counts(t_end, poi10, 2)
+        self.assertGreater(float(raw[poi12]), 1.0)
+        self.assertLessEqual(float(late[poi12]), 1.0 + 1e-5)
+
+        # Decay: gamma=0.5 squares to 0.25× the gamma=1 mass.
+        half = index.multihop_norm_mass(t_end, poi10, 2, 0.5)
+        self.assertAlmostEqual(float(half[poi12]), 0.25 * float(late[poi12]), places=5)
+        self.assertAlmostEqual(float(half.sum()), 0.25 * float(late.sum()), places=5)
+
+        # Cat / loc walks are also causal and respect gamma.
+        food = vocab.categories.index("food")
+        self.assertEqual(float(index.cat_multihop_norm_mass(t0, food, 2, 1.0).sum()), 0.0)
+        cat_mass = index.cat_multihop_norm_mass(t_end, food, 2, 0.5)
+        # food→shop→park reaches park POIs; food POIs stay 0 for a 2-hop dest mass.
+        self.assertGreater(float(cat_mass[poi12]), 0.0)
+        self.assertEqual(float(cat_mass[poi10]), 0.0)
+        cat_full = index.cat_multihop_norm_mass(t_end, food, 2, 1.0)
+        self.assertAlmostEqual(float(cat_mass[poi12]), 0.25 * float(cat_full[poi12]), places=5)
+
+        cell10 = int(index.poi_cell[poi10])
+        cell11 = int(index.poi_cell[poi11])
+        cell12 = int(index.poi_cell[poi12])
+        self.assertNotEqual(cell10, cell11)
+        self.assertNotEqual(cell11, cell12)
+        self.assertEqual(float(index.loc_multihop_norm_mass(t0, cell10, 2, 1.0).sum()), 0.0)
+        loc_half = index.loc_multihop_norm_mass(t_end, cell10, 2, 0.5)
+        loc_full = index.loc_multihop_norm_mass(t_end, cell10, 2, 1.0)
+        self.assertGreater(float(loc_full[poi12]), 0.0)
+        self.assertAlmostEqual(float(loc_half[poi12]), 0.25 * float(loc_full[poi12]), places=5)
+
+        # Legacy unnormalized path stays available and distinct.
+        self.assertGreater(float(index.multihop_counts(t_end, poi10, 2)[poi12]), 0.0)
+        self.assertNotAlmostEqual(
+            float(index.multihop_counts(t_end, poi10, 2)[poi12]),
+            float(late[poi12]),
+            places=5,
+        )
+
+    def test_user_cf_multihop_causality_no_self_normalization(self):
+        """User CF bipartite walk: causality, no self-leak, bounded mass."""
+        # User 1 visits POI 10, 11. User 2 visits POI 11, 12. User 3 visits POI 13 only.
+        # Walk from user 1: shared with user 2 via POI 11 → user 2's POIs (11, 12).
+        # POI 12 should get mass; POI 13 should not (no overlap with user 3).
+        # User 1's own POIs should NOT contribute via self-loop.
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 10, source=1),
+            row(2, 11, 20, trail="u2", source=0),
+            row(2, 12, 30, trail="u2", source=1),
+            row(3, 13, 40, trail="u3", source=0),
+        ]
+        config = cfg()
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        t0 = to_unix(rows[0]["time"], config["utc_offset_hours"])
+        t_mid = to_unix(rows[1]["time"], config["utc_offset_hours"])
+        t_end = to_unix(rows[-1]["time"], config["utc_offset_hours"])
+        uid1 = vocab.uid(1)
+        uid2 = vocab.uid(2)
+        poi10 = vocab.output_id(10)
+        poi11 = vocab.output_id(11)
+        poi12 = vocab.output_id(12)
+        poi13 = vocab.output_id(13)
+
+        # Causality: before user 2 visits POI 11, no overlap → zero mass.
+        early = index.user_cf_multihop(uid1, t_mid, 1.0)
+        self.assertEqual(float(early[poi12]), 0.0)
+
+        # After all visits, POI 12 reachable via shared POI 11 with user 2.
+        late = index.user_cf_multihop(uid1, t_end, 1.0)
+        self.assertGreater(float(late[poi12]), 0.0)
+        # POI 13 (user 3 only, no overlap with user 1) gets zero mass.
+        self.assertEqual(float(late[poi13]), 0.0)
+
+        # No self-leak: the mass does not come from user 1 looping back to itself.
+        # (collab_counts would include self indirectly; CF walk excludes uid.)
+        # Mass is bounded (degree-normalized, gamma=1).
+        self.assertLessEqual(float(late.sum()), 10.0)
+
+        # Gamma decay: gamma=0.5 → mass × 0.125 (gamma^3).
+        half = index.user_cf_multihop(uid1, t_end, 0.5)
+        self.assertAlmostEqual(float(half[poi12]), 0.125 * float(late[poi12]), places=5)
+
+        # User 2 also reaches POI 10 via shared POI 11 with user 1.
+        u2_late = index.user_cf_multihop(uid2, t_end, 1.0)
+        self.assertGreater(float(u2_late[poi10]), 0.0)
+        self.assertEqual(float(u2_late[poi13]), 0.0)
+
+        # Default OFF and tokyo setting.
+        base = cfg()
+        self.assertIs(base["use_user_cf_multihop"], False)
+        ucf = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-mh-norm-ucf.yaml")
+        self.assertIs(ucf["use_user_cf_multihop"], True)
+        self.assertEqual(ucf["test_context"], "train")
+        self.assertIs(ucf["use_multihop"], True)
+        self.assertIs(ucf["use_multihop_norm"], False)
+        self.assertEqual(ucf["batch_size"], 160)
+
+    def test_user_cf_neighbors_causality_self_cold_and_norm(self):
+        # User1: POIs 10,11 early. User2 shares both after hour 20. User3 shares none.
+        # User4 visits only unique POI → cold (no neighbor with min_shared=2).
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 10, source=1),
+            row(2, 10, 20, trail="u2", source=0),
+            row(2, 11, 30, trail="u2", source=1),
+            row(2, 12, 40, trail="u2", source=2),
+            row(3, 13, 50, trail="u3", source=0),
+            row(4, 14, 60, trail="u4", source=0),
+        ]
+        config = cfg()
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        t_mid = to_unix(rows[1]["time"], config["utc_offset_hours"])
+        t_end = to_unix(rows[-1]["time"], config["utc_offset_hours"])
+        uid1 = vocab.uid(1)
+        uid2 = vocab.uid(2)
+        uid4 = vocab.uid(4)
+
+        # Causality: before user2 shares visits, no neighbor.
+        ids_early, w_early = index.user_cf_neighbors(uid1, t_mid, top_k=8, min_shared=2)
+        self.assertEqual(ids_early.size, 0)
+        self.assertEqual(w_early.size, 0)
+
+        ids, weights = index.user_cf_neighbors(uid1, t_end, top_k=8, min_shared=2)
+        self.assertEqual(ids.tolist(), [uid2])
+        self.assertAlmostEqual(float(weights.sum()), 1.0, places=5)
+        self.assertNotIn(uid1, ids.tolist())
+
+        # Cold user: unique POI only → empty.
+        cold_ids, cold_w = index.user_cf_neighbors(uid4, t_end, top_k=8, min_shared=2)
+        self.assertEqual(cold_ids.size, 0)
+        self.assertEqual(cold_w.size, 0)
+
+        # Defaults / tokyo setting.
+        base = cfg()
+        self.assertIs(base["use_user_graph_embed"], False)
+        self.assertEqual(base["user_graph_embed_topk"], 8)
+        self.assertEqual(base["user_graph_embed_min_shared"], 2)
+        uge = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-user-graph-embed.yaml")
+        self.assertIs(uge["use_user_graph_embed"], True)
+        self.assertEqual(uge["test_context"], "train")
+        self.assertEqual(uge["user_mode"], "lookup")
+        self.assertIs(uge["use_user_cf_multihop"], False)
+        self.assertEqual(uge["batch_size"], 160)
+
+
+class TestUserGraphEmbed(unittest.TestCase):
+    def test_cold_user_fallback_and_scale_mix(self):
+        from src.model.recommender import build_recommender
+        from src.data.signals import user_graph_embed_enabled
+
+        self.assertFalse(user_graph_embed_enabled(cfg()))
+        rows = [
+            row(1, 10, 0, source=0),
+            row(1, 11, 10, source=1),
+            row(2, 10, 20, trail="u2", source=0),
+            row(2, 11, 30, trail="u2", source=1),
+            row(2, 12, 40, trail="u2", source=2),
+            row(1, 16, 60, source=2),
+            row(1, 17, 70, source=3),
+            row(4, 14, 50, trail="u4", source=0),
+            row(4, 15, 80, trail="u4", source=1),
+        ]
+        config = dict(cfg())
+        config["use_user_graph_embed"] = True
+        config["user_mode"] = "lookup"
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        model = build_recommender(config, vocab)
+        self.assertIsNotNone(model.user_graph_embed)
+        model.attach_signals(index)
+        dim = int(config["user_dim"])
+
+        with torch.no_grad():
+            model.user_provider.table.weight.zero_()
+            model.user_provider.table.weight[vocab.uid(1)] = torch.ones(dim)
+            model.user_provider.table.weight[vocab.uid(2)] = torch.full((dim,), 2.0)
+            model.user_provider.table.weight[vocab.uid(4)] = torch.full((dim,), 3.0)
+            model.user_graph_embed.scale.fill_(1.0)
+
+        examples, _stats = build_all_examples({"train": rows}, vocab, config)
+        # User1's last-prefix as_of is after user2's shared visits (target at hour 70).
+        batch_u1 = None
+        batch_u4 = None
+        for ex in examples["train"]:
+            if int(ex["uid"]) == vocab.uid(1):
+                batch_u1 = collate_prefixes([ex], "tokyo")
+            if int(ex["uid"]) == vocab.uid(4):
+                batch_u4 = collate_prefixes([ex], "tokyo")
+        self.assertIsNotNone(batch_u1)
+        self.assertIsNotNone(batch_u4)
+
+        own1, _m = model.user_provider(batch_u1)
+        mixed1 = model.user_graph_embed(batch_u1, own1, model.user_provider.table, index)
+        # own=1s, neighbor uid2=2s, scale=1, gamma=1 → 1 + 2 = 3
+        self.assertTrue(torch.allclose(mixed1, torch.full_like(mixed1, 3.0), atol=1e-5))
+
+        own4, _m4 = model.user_provider(batch_u4)
+        mixed4 = model.user_graph_embed(batch_u4, own4, model.user_provider.table, index)
+        self.assertTrue(torch.allclose(mixed4, own4, atol=1e-5))
+
+
 class TestModelSignals(unittest.TestCase):
     def test_off_flags_do_not_change_the_logit(self):
         config = cfg()

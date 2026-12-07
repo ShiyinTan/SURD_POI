@@ -147,6 +147,8 @@ class CandidateSignals(nn.Module):
         self.repeat_decay = float(cfg.get("repeat_decay", 0.5))
         self.distance_km = float(cfg.get("distance_km", 5.0))
         self.multihop_hops = int(cfg.get("multihop_hops", 2))
+        self.multihop_norm_hops = int(cfg.get("multihop_norm_hops", 2))
+        self.multihop_norm_gamma = float(cfg.get("multihop_norm_gamma", 0.5))
         self.collab_min_overlap = int(cfg.get("collab_min_overlap", 1))
         self.session_gap_hours = float(cfg.get("session_gap_hours", 6))
         self.knn_m = int(cfg.get("knn_m", 20))
@@ -247,6 +249,37 @@ class CandidateSignals(nn.Module):
                 for stamp, src in zip(as_of, window["last_poi"])
             ]
             out["use_multihop"] = _tensor(rows, device)
+        if self.use["use_multihop_norm"]:
+            hops = self.multihop_norm_hops
+            gamma = self.multihop_norm_gamma
+            rows = [
+                np.log1p(index.multihop_norm_mass(int(stamp), int(src), hops, gamma))
+                for stamp, src in zip(as_of, window["last_poi"])
+            ]
+            out["use_multihop_norm"] = _tensor(rows, device)
+        if self.use["use_cat_multihop_norm"]:
+            hops = self.multihop_norm_hops
+            gamma = self.multihop_norm_gamma
+            rows = [
+                np.log1p(index.cat_multihop_norm_mass(int(stamp), int(cat), hops, gamma))
+                for stamp, cat in zip(as_of, window["last_cat"])
+            ]
+            out["use_cat_multihop_norm"] = _tensor(rows, device)
+        if self.use["use_loc_multihop_norm"]:
+            hops = self.multihop_norm_hops
+            gamma = self.multihop_norm_gamma
+            rows = []
+            for stamp, src in zip(as_of, window["last_poi"]):
+                cell = int(index.poi_cell[int(src)]) if int(src) >= 0 else -1
+                rows.append(np.log1p(index.loc_multihop_norm_mass(int(stamp), cell, hops, gamma)))
+            out["use_loc_multihop_norm"] = _tensor(rows, device)
+        if self.use["use_user_cf_multihop"]:
+            gamma = self.multihop_norm_gamma
+            rows = [
+                np.log1p(index.user_cf_multihop(int(user), int(stamp), gamma))
+                for stamp, user in zip(as_of, uid)
+            ]
+            out["use_user_cf_multihop"] = _tensor(rows, device)
         if self.use["use_collab"]:
             rows = [
                 np.log1p(index.collab_counts(int(user), int(stamp), self.collab_min_overlap))

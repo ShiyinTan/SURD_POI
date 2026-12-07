@@ -44,6 +44,12 @@ SIGNAL_FLAGS = (
     "use_user_multihop",
     # Cat→cat then map to POIs of the destination category (causal on ctr edges / as_of).
     "use_cat_cat_transition",
+    # Principled k-hop (row-normalized + per-hop gamma). Separate from 1-hop and legacy use_multihop.
+    "use_multihop_norm",
+    "use_cat_multihop_norm",
+    "use_loc_multihop_norm",
+    # User CF via bipartite walk user→POI→user→POI (3 steps); degree-normalized, gamma-damped.
+    "use_user_cf_multihop",
 )
 
 # Optional transition→embedding fusion (encoder / gate path). Default off; not logit biases.
@@ -68,8 +74,12 @@ def embed_fusion_enabled(cfg):
     return any(bool(cfg.get(flag, False)) for flag in EMBED_FUSION_FLAGS)
 
 
+def user_graph_embed_enabled(cfg):
+    return bool(cfg.get("use_user_graph_embed", False))
+
+
 def signal_index_needed(cfg):
-    return signals_enabled(cfg) or embed_fusion_enabled(cfg)
+    return signals_enabled(cfg) or embed_fusion_enabled(cfg) or user_graph_embed_enabled(cfg)
 
 
 def active_signal_names(cfg):
@@ -204,7 +214,11 @@ class SignalIndex:
         self.n_cells = LOC_CELL_MOD
         self._cache = {}
         self._adj = {}
+        self._cat_adj = {}
+        self._loc_adj = {}
         self._collab_cache = {}
+        self._poi_users = {}
+        self._user_poi_sets = {}
 
     def _memo(self, key, build):
         hit = self._cache.get(key)
@@ -451,6 +465,178 @@ class SignalIndex:
         self._collab_cache[key] = feat
         return feat
 
+    def user_cf_multihop(self, uid, as_of, gamma):
+        """User-based CF via bipartite walk user→POI→user→POI (3 hops).
+
+        Step 1: current user's causal POI visits (degree-normalized).
+        Step 2: for each visited POI, spread to users who also visited it,
+                weighted 1/sqrt(deg_poi) × 1/sqrt(deg_user) (symmetric
+                degree normalization damps hubs on both sides).
+        Step 3: from each reached user, collect their POI visits with the
+                same degree normalization.
+
+        Self-visits are excluded (the walk never returns mass to uid).
+        gamma is applied per hop (mass × gamma^3 total). Causal: only
+        history with time ≤ as_of.
+        """
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            uid_int = int(uid)
+            if uid_int <= 0 or uid_int >= self.n_users or float(gamma) <= 0.0:
+                return feat
+            g = float(gamma)
+
+            my_start, my_stop = self._user_stop(uid_int, as_of)
+            if my_start == my_stop:
+                return feat
+            my_pois = self.user_poi[my_start:my_stop]
+            my_counts = np.bincount(my_pois, minlength=self.n_poi).astype(np.float64)
+            my_degree = float(my_counts.sum())
+            if my_degree <= 0.0:
+                return feat
+
+            poi_user_degree = np.zeros(self.n_poi, np.float64)
+            user_poi_degree = np.zeros(self.n_users, np.float64)
+            user_counts = {}
+            for other in range(1, self.n_users):
+                ostart, ostop = self._user_stop(other, as_of)
+                if ostart == ostop:
+                    continue
+                opois = self.user_poi[ostart:ostop]
+                oc = np.bincount(opois, minlength=self.n_poi).astype(np.float64)
+                deg = float(oc.sum())
+                user_poi_degree[other] = deg
+                user_counts[other] = oc
+                poi_user_degree += (oc > 0).astype(np.float64)
+
+            # Step 1: user→POI (degree-norm by user activity)
+            poi_mass = my_counts / my_degree  # row-normalized
+
+            # Step 2: POI→user (degree-norm by poi popularity among users)
+            user_mass = np.zeros(self.n_users, np.float64)
+            for other, oc in user_counts.items():
+                if other == uid_int:
+                    continue
+                o_deg = user_poi_degree[other]
+                if o_deg <= 0.0:
+                    continue
+                shared_pois = np.flatnonzero((my_counts > 0) & (oc > 0))
+                if shared_pois.size == 0:
+                    continue
+                for p in shared_pois:
+                    pd = poi_user_degree[p]
+                    if pd > 0.0:
+                        user_mass[other] += poi_mass[p] / pd
+
+            # Step 3: user→POI (collect POIs from similar users, degree-norm)
+            result = np.zeros(self.n_poi, np.float64)
+            for other in np.flatnonzero(user_mass):
+                other = int(other)
+                oc = user_counts.get(other)
+                if oc is None:
+                    continue
+                o_deg = user_poi_degree[other]
+                if o_deg <= 0.0:
+                    continue
+                result += user_mass[other] * (oc / o_deg)
+
+            feat = (g ** 3 * result).astype(np.float32)
+            return feat
+
+        return self._memo(("ucfmh", int(uid), int(as_of), float(gamma)), build)
+
+    def _asof_poi_users(self, as_of):
+        """Inverted index: for each POI, users who visited it with time <= as_of."""
+        key = int(as_of)
+        hit = self._poi_users.get(key)
+        if hit is not None:
+            return hit
+        buckets = [[] for _ in range(self.n_poi)]
+        for other in range(1, self.n_users):
+            ostart, ostop = self._user_stop(other, as_of)
+            if ostart == ostop:
+                continue
+            for poi in np.unique(self.user_poi[ostart:ostop]).tolist():
+                buckets[int(poi)].append(other)
+        rows = [np.asarray(users, dtype=np.int64) for users in buckets]
+        if len(self._poi_users) > 8:
+            self._poi_users.clear()
+            self._user_poi_sets.clear()
+        self._poi_users[key] = rows
+        return rows
+
+    def _asof_user_poi_set(self, uid, as_of):
+        """Unique POIs visited by uid with time <= as_of (set of ints)."""
+        key = (int(uid), int(as_of))
+        hit = self._user_poi_sets.get(key)
+        if hit is not None:
+            return hit
+        start, stop = self._user_stop(uid, as_of)
+        if start == stop:
+            pois = frozenset()
+        else:
+            pois = frozenset(int(p) for p in np.unique(self.user_poi[start:stop]).tolist())
+        if len(self._user_poi_sets) > 4096:
+            self._user_poi_sets.clear()
+        self._user_poi_sets[key] = pois
+        return pois
+
+    def user_cf_neighbors(self, uid, as_of, top_k=8, min_shared=2):
+        """Top-k similar users via causal co-visit cosine; self excluded.
+
+        Weight = |P_i ∩ P_j| / sqrt(|P_i|·|P_j|) (same form as train-only user_gnn).
+        Keep only neighbors with |∩| >= min_shared. Weights are L1-normalized.
+        Returns (ids [k], weights [k]); empty arrays when cold / unknown.
+        Cached per (uid, as_of, top_k, min_shared).
+        """
+
+        def build():
+            empty = (np.zeros(0, np.int64), np.zeros(0, np.float32))
+            uid_int = int(uid)
+            k = int(top_k)
+            need = int(min_shared)
+            if uid_int <= 0 or uid_int >= self.n_users or k < 1 or need < 1:
+                return empty
+            mine = self._asof_user_poi_set(uid_int, as_of)
+            if not mine:
+                return empty
+            mine_size = float(len(mine))
+            candidates = {}
+            poi_users = self._asof_poi_users(as_of)
+            for poi in mine:
+                for other in poi_users[int(poi)].tolist():
+                    if other == uid_int:
+                        continue
+                    candidates[int(other)] = candidates.get(int(other), 0) + 1
+            scored = []
+            for other, inter in candidates.items():
+                if inter < need:
+                    continue
+                other_set = self._asof_user_poi_set(other, as_of)
+                if not other_set:
+                    continue
+                # Recompute exact intersection (candidate count is upper bound).
+                exact = len(mine & other_set)
+                if exact < need:
+                    continue
+                weight = exact / float(np.sqrt(mine_size * len(other_set)))
+                if weight <= 0.0:
+                    continue
+                scored.append((weight, int(other)))
+            if not scored:
+                return empty
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            scored = scored[:k]
+            ids = np.asarray([other for _w, other in scored], dtype=np.int64)
+            weights = np.asarray([w for w, _other in scored], dtype=np.float32)
+            total = float(weights.sum())
+            if total <= 0.0:
+                return empty
+            return ids, (weights / total).astype(np.float32)
+
+        return self._memo(("ucfnb", int(uid), int(as_of), int(top_k), int(min_shared)), build)
+
     def user_pair_counts(self, uid, as_of, src2, src1):
         """How often this user arrived at each POI after the ordered pair (src2, src1).
 
@@ -636,7 +822,10 @@ class SignalIndex:
         return mass
 
     def _row_normalized_adjacency(self, as_of):
-        rows = self._adjacency(as_of)
+        return self._normalize_rows(self._adjacency(as_of))
+
+    @staticmethod
+    def _normalize_rows(rows):
         out = []
         for dest, weight in rows:
             if dest.size == 0:
@@ -648,6 +837,115 @@ class SignalIndex:
             else:
                 out.append((dest, (weight / total).astype(np.float32)))
         return out
+
+    @staticmethod
+    def _walk_mass(adj, n, source, hops, gamma):
+        """k-hop mass on a row-stochastic sparse adj: gamma^h * P^h e_source (h=hops)."""
+        feat = np.zeros(int(n), np.float32)
+        if int(source) < 0 or int(hops) < 1 or int(source) >= int(n):
+            return feat
+        g = float(gamma)
+        if g <= 0.0:
+            return feat
+        mass = np.zeros(int(n), np.float32)
+        mass[int(source)] = 1.0
+        for _step in range(int(hops)):
+            nxt = np.zeros(int(n), np.float32)
+            for row in np.flatnonzero(mass):
+                dest, weight = adj[int(row)]
+                if dest.size == 0:
+                    continue
+                nxt[dest] += mass[int(row)] * weight
+            mass = (g * nxt).astype(np.float32, copy=False)
+        return mass
+
+    def _cat_adjacency(self, as_of):
+        """Sparse cat→cat count rows from causal ctr edges (src cat → dst majority cat)."""
+        key = int(as_of)
+        hit = self._cat_adj.get(key)
+        if hit is not None:
+            return hit
+        empty = (np.zeros(0, np.int64), np.zeros(0, np.float32))
+        rows = [empty] * self.n_categories
+        if self.n_categories == 0:
+            self._cat_adj[key] = rows
+            return rows
+        k = self._prefix(self.ctr_time, as_of)
+        weights = defaultdict(lambda: defaultdict(float))
+        for src_cat, dst_poi in zip(self.ctr_cat[:k].tolist(), self.ctr_poi[:k].tolist()):
+            src_cat = int(src_cat)
+            dst_cat = int(self.poi_category[int(dst_poi)])
+            if src_cat < 0 or dst_cat < 0:
+                continue
+            weights[src_cat][dst_cat] += 1.0
+        for src, dests in weights.items():
+            items = sorted(dests.items())
+            rows[src] = (
+                np.asarray([dst for dst, _weight in items], dtype=np.int64),
+                np.asarray([weight for _dst, weight in items], dtype=np.float32),
+            )
+        if len(self._cat_adj) > 32:
+            self._cat_adj.clear()
+        self._cat_adj[key] = rows
+        return rows
+
+    def _loc_adjacency(self, as_of):
+        """Sparse loc-cell→loc-cell count rows from causal lr_* edges."""
+        key = int(as_of)
+        hit = self._loc_adj.get(key)
+        if hit is not None:
+            return hit
+        empty = (np.zeros(0, np.int64), np.zeros(0, np.float32))
+        rows = [empty] * self.n_cells
+        k = self._prefix(self.lr_time, as_of)
+        weights = defaultdict(lambda: defaultdict(float))
+        for src, dst in zip(self.lr_src[:k].tolist(), self.lr_dst[:k].tolist()):
+            src = int(src)
+            dst = int(dst)
+            if src < 0 or dst < 0:
+                continue
+            weights[src][dst] += 1.0
+        for src, dests in weights.items():
+            items = sorted(dests.items())
+            rows[src] = (
+                np.asarray([dst for dst, _weight in items], dtype=np.int64),
+                np.asarray([weight for _dst, weight in items], dtype=np.float32),
+            )
+        if len(self._loc_adj) > 32:
+            self._loc_adj.clear()
+        self._loc_adj[key] = rows
+        return rows
+
+    def multihop_norm_mass(self, as_of, source, hops, gamma):
+        """POI→POI k-hop mass: row-normalized transition probs × per-hop gamma.
+
+        Separate from 1-hop `transition_counts` and from raw `multihop_counts`.
+        After `hops` steps the mass is gamma^hops * P^hops e_source (no 1-hop mix-in).
+        """
+        adj = self._row_normalized_adjacency(as_of)
+        return self._walk_mass(adj, self.n_poi, source, hops, gamma)
+
+    def cat_multihop_norm_mass(self, as_of, category, hops, gamma):
+        """Cat→cat k-hop mass, broadcast onto POIs of each destination category."""
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(category) < 0 or self.n_categories == 0:
+            return feat
+        adj = self._normalize_rows(self._cat_adjacency(as_of))
+        mass = self._walk_mass(adj, self.n_categories, category, hops, gamma)
+        known = self.poi_category >= 0
+        feat[known] = mass[self.poi_category[known]]
+        return feat
+
+    def loc_multihop_norm_mass(self, as_of, cell, hops, gamma):
+        """Loc-cell→loc-cell k-hop mass, mapped onto POIs in each destination cell."""
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(cell) < 0:
+            return feat
+        adj = self._normalize_rows(self._loc_adjacency(as_of))
+        mass = self._walk_mass(adj, self.n_cells, cell, hops, gamma)
+        known = self.poi_cell >= 0
+        feat[known] = mass[self.poi_cell[known]]
+        return feat
 
     def ppr_mass(self, as_of, source, ppr_alpha, ppr_iters):
         """Personalized PageRank mass from `source` on the causal one-hop graph."""

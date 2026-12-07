@@ -179,6 +179,13 @@ PHASE14_BASE = "ffn256-lambda-0.2"
 # Completed sticky probes (batch160-wd / context ablations) stay out of this list once
 # climb_history has protocol=sthgcn ok; protocol_ok() also skips them if re-added by autogen.
 PHASE14_SWEEPS = [
+    # Principled multi-hop single-var ablations vs batch160 (fair test_context=train).
+    # Combo only if singles help — do not auto-add a combo yaml here.
+    "p14-l02d10-batch160-mh-norm-poi",
+    "p14-l02d10-batch160-mh-norm-cat",
+    "p14-l02d10-batch160-mh-norm-loc",
+    "p14-l02d10-batch160-mh-norm-ucf",
+    "p14-l02d10-batch160-user-graph-embed",
     "p14-l02-d10",
     "p14-l02-session",
     "p14-l02-attn8",

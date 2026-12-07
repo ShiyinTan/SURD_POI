@@ -77,7 +77,12 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | `use_cat_cat_transition` | 离开上一品类后，按到达 POI 多数品类聚合的 cat→cat 质量，再广播到同品类 POI（因果 `ctr_*` / as_of）。 | — | no |
 | `use_user_category_transition` | 同上，但只统计**该用户**离开该品类后的到达。 | — | no |
 | `use_transition` | 从上一 POI 出发的全局一跳转移计数 log1p。 | — | yes |
-| `use_multihop` | 在全局一跳图上从上一 POI 走 `hops` 步的质量 log1p。 | `multihop_hops` 2 | yes |
+| `use_multihop` | 在全局一跳图上从上一 POI 走 `hops` 步的**未归一化**计数乘积 log1p（legacy）。 | `multihop_hops` 2 | yes |
+| `use_multihop_norm` | 原则化 POI→POI k 跳：行归一化转移概率 × 每跳衰减 `gamma`，与一跳 `use_transition` / legacy `use_multihop` 分立。 | `multihop_norm_hops` 2（上限 3）, `multihop_norm_gamma` 0.5 | no |
+| `use_cat_multihop_norm` | 原则化 cat→cat k 跳（因果 `ctr_*`），再广播到目的品类 POI。 | 同上共享 knobs | no |
+| `use_loc_multihop_norm` | 原则化 loc-cell→loc-cell k 跳（因果 `lr_*`），再映射到格内 POI。 | 同上共享 knobs | no |
+| `use_user_cf_multihop` | 用户 CF 双分图游走 user→POI→user→POI（3 步）；度归一化抑制热门 POI/用户，`gamma` 衰减，排除自身，因果 `as_of`。 | `multihop_norm_gamma` 0.5 | no |
+| `use_user_graph_embed` | 将 as_of 因果 user–user 邻居（共访余弦 top-k，min_shared，排除自身）混入 **lookup 用户嵌入**：`own + scale·γ·mean(neigh)`；冷启动回退为自身。非 logit 偏置；需 `user_mode: lookup`。 | `user_graph_embed_topk` 8, `user_graph_embed_min_shared` 2, `user_graph_embed_gamma` 1.0 | no |
 | `use_user_transition` | 该用户从上一 POI 出发的个人一跳转移。 | — | no（`all` / `habits` / `probe` 有） |
 | `use_user_recency` | 距用户上次访问各 POI 的步数衰减 `decay**steps`（再 log1p）。 | `repeat_decay` 0.5 | no（`all` / `habits` / `probe` 有） |
 | `use_collab` | 与当前用户共享 ≥N 个 POI 的其他用户的访问合计（不含本人）。 | `collab_min_overlap` 1 | no |
@@ -346,6 +351,13 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 | `p14-l02d10-batch160-embed-edges-train` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train` | 单变量。首跑 0.2452/0.4323/0.3451（%S −1.90/+0.08/−1.39；ΔB −0.0148/−0.0085/−0.0089）→ **不扩**。 |
 | `p14-l02d10-batch160-catcat` | = `p14-l02d10-batch160` + **仅** `use_cat_cat_transition: true` + `test_context: train` | 单变量。首跑 0.2579/0.4334/0.3500（%S +3.17/+0.32/−0.01；ΔB −0.0021/−0.0074/−0.0040）→ 弱于 batch160，**不扩**。 |
 | `p14-l02d10-batch160-wd-1e-5` | = `p14-l02d10-batch160` + `weight_decay: 1e-5` | 叠 Acc@1 最佳 batch160 与 NDCG@5/Acc@5 强项 wd。首跑 0.2569/0.4387/0.3522（%S +2.75/+1.55/+0.63；ΔB −0.0031/−0.0021/−0.0018；best ep26）→ FULL 但三项均弱于 batch160 → **不扩**。 |
+| `p14-l02d10-batch160-mh-norm-poi` | = `p14-l02d10-batch160` + **仅** `use_multihop_norm` + `test_context: train` | 首跑 0.2569/0.4387/0.3531（%S +2.75/+1.55/+0.90；ΔB −0.0031/−0.0021/−0.0009；ep32）→ 弱于 batch160，**不扩**。 |
+| `p14-l02d10-batch160-mh-norm-cat` | = `p14-l02d10-batch160` + **仅** `use_cat_multihop_norm` + `test_context: train` | 首跑 0.2579/0.4239/0.3459（%S +3.17/−1.88/−1.16；ΔB −0.0021/−0.0169/−0.0081；ep60）→ Acc@5/NDCG 明显退，**不扩**。 |
+| `p14-l02d10-batch160-mh-norm-loc` | = `p14-l02d10-batch160` + **仅** `use_loc_multihop_norm` + `test_context: train` | 首跑 0.2537/0.4366/0.3511（%S +1.48/+1.06/+0.31；ΔB −0.0063/−0.0042/−0.0029；ep31）→ **不扩**。 |
+| `p14-l02d10-batch160-mh-norm-ucf` | = `p14-l02d10-batch160` + **仅** `use_user_cf_multihop` + `test_context: train` | 首跑 0.2558/0.4387/0.3527（%S +2.33/+1.55/+0.76；ΔB −0.0042/−0.0021/−0.0013；ep34）→ **不扩**。 |
+| `p14-l02d10-batch160-user-graph-embed` | = `p14-l02d10-batch160` + **仅** `use_user_graph_embed` + `test_context: train` | 首跑 0.2558/0.4376/0.3519（%S +2.33/+1.30/+0.56；ΔB −0.0042/−0.0032/−0.0021；ep36，19:17 JST）→ 低于 batch160，**不扩 / 无 combo**。 |
+
+**Principled multi-hop design (defaults OFF globally):** row-normalize adjacency to transition probs (stops raw count products dwarfing 1-hop); per-hop decay `gamma` (longer paths shrink); keep 1-hop / k-hop / legacy raw multihop as **separate** signals; `as_of`-causal like existing counts; hops capped at 2–3; hubs damped by row-norm + dangling mass death (no PPR teleport). **User CF multihop** walks user→POI→user→POI (3 steps on the bipartite graph); degree-normalized on both sides (damps hub POIs and high-activity users); self-excluded; gamma^3 per walk. **User graph embed** mixes as_of-causal top-k co-visit neighbors into the lookup user embedding with a learnable scale (LightGCN-style one hop); cold users fall back to own embedding.
 
 ---
 
