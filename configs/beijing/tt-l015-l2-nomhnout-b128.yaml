@@ -1,0 +1,21 @@
+# beijing, setting tt-l015-l2-nomhnout-b128. layers2 + nomh-nout + batch128.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: false
+use_user_transition: false
+use_user_recency: true
+encoder_layers: 2
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
+lr: 0.003
+batch_size: 128
+ffn_dim: 256
+lambda_surd: 0.15
+distance_km: 10.0
