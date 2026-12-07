@@ -1,0 +1,68 @@
+# Meta-scheduler ("schedule of schedules") — live-reloaded each poll.
+# Default OFF: existing Tokyo/Beijing schedulers & watchdog behave unchanged.
+#
+# Enable only when you want cross-dataset coordination. Prefer stopping
+# per-city schedulers first if driver=launch; with driver=budgets, city
+# schedulers that call the hook will respect GPU/quota partitions.
+
+enabled: false
+
+# budgets  — write live budgets; city schedulers consult the hook (no kill).
+# launch   — meta itself launches via city --run-one adapters (refuse if a
+#            city scheduler PID is alive, unless override_city_schedulers).
+driver: budgets
+
+# sequential | weighted | partitioned
+mode: weighted
+
+# Global hard cap (must match scripts/run_all.MAX_SURD_JOBS_PER_GPU).
+max_per_gpu: 3
+
+poll_sec: 15
+override_city_schedulers: false
+
+# Path written every tick for hooks / status (relative to repo root).
+budget_path: results/meta_scheduler_budget.json
+
+datasets:
+  - name: tokyo
+    # relative weight for weighted mode (ignored in sequential/partitioned)
+    weight: 2
+    # sequential order (lower = earlier). Only the first active dataset
+    # with pending work gets seats in sequential mode.
+    priority: 10
+    # absolute seat quota across all GPUs (null = uncapped beyond GPU rules)
+    quota: null
+    gpus: [0, 1, 2, 3]
+    # module providing ensure_queue / launch / peek (optional)
+    scheduler: scripts.tokyo_queue_scheduler
+    stop_file: results/tokyo/QUEUE_STOP
+    stop_autogen_file: results/tokyo/STOP_AUTOGEN
+    state_file: results/tokyo/queue_scheduler_state.json
+    # If true and STOP_AUTOGEN is present, still run leftover queue but
+    # do not treat "need refill" as work for backfill priority.
+    honor_stop_autogen: true
+
+  - name: beijing
+    weight: 1
+    priority: 20
+    quota: null
+    gpus: [0, 1, 2, 3]
+    scheduler: scripts.beijing_queue_scheduler
+    stop_file: results/beijing/QUEUE_STOP
+    stop_autogen_file: results/beijing/STOP_AUTOGEN
+    state_file: results/beijing/queue_scheduler_state.json
+    honor_stop_autogen: true
+
+# Example GPU partition (use with mode: partitioned):
+# datasets:
+#   - name: tokyo
+#     weight: 1
+#     priority: 10
+#     gpus: [0, 1]
+#     ...
+#   - name: beijing
+#     weight: 1
+#     priority: 20
+#     gpus: [2, 3]
+#     ...
