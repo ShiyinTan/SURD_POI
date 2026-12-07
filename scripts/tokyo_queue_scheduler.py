@@ -602,8 +602,15 @@ def ensure_queue(state: dict) -> None:
             state["_phase14_sweeps_logged"] = True
 
     # When Phase-14 residual is thin, auto-write more overlays from the current best FULL.
+    # Tonight (Beijing climb): touch results/tokyo/STOP_AUTOGEN to freeze expansion; leftover
+    # Tokyo queue items stay behind Beijing via shared seats + empty/low Tokyo priority.
     remaining14 = [s for s in phase14 if not protocol_ok(s)]
-    if protocol_ok(PHASE14_BASE) and len(remaining14) < 12:
+    stop_autogen = (RESULTS / "STOP_AUTOGEN").is_file() or os.environ.get("TOKYO_STOP_AUTOGEN") == "1"
+    if stop_autogen:
+        if not state.get("_autogen_stopped_logged"):
+            log("STOP_AUTOGEN set; not expanding Tokyo Phase-14 autogen")
+            state["_autogen_stopped_logged"] = True
+    elif protocol_ok(PHASE14_BASE) and len(remaining14) < 12:
         try:
             from scripts.tokyo_climb_autogen import generate_batch  # noqa: WPS433
 

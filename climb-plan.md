@@ -1,6 +1,6 @@
 # Climb plan
 
-One city at a time. Beijing is the active climb: 573 trails and 1470 check-ins, the smallest Massive-STEPS city. Do not start the next city until the user reviews Beijing. Tokyo stays the measured reference above and is not the city being trained. Adoption means the user says a setting may become that city's default. Until then, `configs/city.yaml` and every `configs/<city>/base.yaml` keep new signal flags off. A lever is turned on only in `configs/<city>/<setting>.yaml`.
+One city at a time. **Beijing is the active climb tonight (2026-12-07):** 573 trails and 1470 check-ins, the smallest Massive-STEPS city. Lead setting is `configs/beijing/tokyo-transfer.yaml` (Tokyo `p14-l02d10-batch160` stack under the STHGCN protocol), then short `tt-*` lever sweeps in `scripts/beijing_queue_scheduler.py`. Tokyo stays the measured reference; do not expand Tokyo Phase-14 autogen while `results/tokyo/STOP_AUTOGEN` is present. Adoption means the user says a setting may become that city's default. Until then, `configs/city.yaml` and every `configs/<city>/base.yaml` keep new signal flags off. A lever is turned on only in `configs/<city>/<setting>.yaml`.
 
 The training budget is global, in `configs/city.yaml`: `epochs: 100` and `early_stop_patience: 30`. Patience counts epochs that do not strictly raise the tracked metric. A tie still replaces `checkpoints/best.pt`. `0` would run every epoch. Do not set a different budget in a city or setting yaml.
 
