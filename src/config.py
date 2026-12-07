@@ -174,6 +174,8 @@ def load_config(path):
             raise ValueError("dropout must be in [0, 1)")
     if "weight_decay" in cfg and float(cfg["weight_decay"]) < 0.0:
         raise ValueError("weight_decay must be >= 0")
+    if "keep_ckpt_on_breakthrough" in cfg and not isinstance(cfg["keep_ckpt_on_breakthrough"], bool):
+        raise ValueError("keep_ckpt_on_breakthrough must be true or false")
     return cfg
 
 

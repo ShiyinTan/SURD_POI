@@ -35,6 +35,7 @@ CORE = {
     "lr": "0.003",
     "batch_size": "128",
     "ffn_dim": "256",
+    "keep_ckpt_on_breakthrough": "true",
 }
 ORDER = list(CORE.keys())
 
