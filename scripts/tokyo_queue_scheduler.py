@@ -2,8 +2,9 @@
 """Keep every GPU at MAX_SURD_JOBS_PER_GPU Tokyo SURD jobs from a persistent queue.
 
 Runs from the SURD_POI_sthgcn worktree. Does not touch other checkouts.
-Skips a setting only when results/tokyo/<setting>/run.json is status=ok and protocol=sthgcn.
-Logs to logs/tokyo-launch.log. Stop with: touch results/tokyo/QUEUE_STOP
+Skips a setting when results/tokyo/<setting>/run.json is status=ok and protocol=sthgcn,
+or when climb_history.csv already has a matching protocol=sthgcn ok row (durable even if
+run.json was cleaned). Logs to logs/tokyo-launch.log. Stop with: touch results/tokyo/QUEUE_STOP
 """
 
 from __future__ import annotations
@@ -29,10 +30,15 @@ RESULTS = ROOT / "results" / "tokyo"
 LOGS = ROOT / "logs"
 STOP = RESULTS / "QUEUE_STOP"
 STATE = RESULTS / "queue_scheduler_state.json"
+PID_FILE = RESULTS / "queue_scheduler.pid"
+HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
+CLIMB_HISTORY = RESULTS / "climb_history.csv"
 PYTHON = sys.executable
 CITY = "tokyo"
 GPUS = (0, 1, 2, 3)
 POLL_SEC = 20
+_CLIMB_OK_CACHE: set[str] | None = None
+_CLIMB_OK_MTIME: float | None = None
 
 # Initial queue (user order). Later items are appended from climb-plan when empty.
 SEED_QUEUE = [
@@ -170,13 +176,9 @@ PHASE13_SWEEPS = [
 ]
 
 PHASE14_BASE = "ffn256-lambda-0.2"
+# Completed sticky probes (batch160-wd / context ablations) stay out of this list once
+# climb_history has protocol=sthgcn ok; protocol_ok() also skips them if re-added by autogen.
 PHASE14_SWEEPS = [
-    # Metric-winner stack: Acc@1-best batch160 + NDCG@5/Acc@5-strong wd=1e-5.
-    "p14-l02d10-batch160-wd-1e-5",
-    # Diagnostic ablations (queue head): isolate test_context vs cat-cat vs embed fusion.
-    "p14-l02d10-batch160-testctx-trainval",
-    "p14-l02d10-batch160-embed-edges-train",
-    "p14-l02d10-batch160-catcat",
     "p14-l02-d10",
     "p14-l02-session",
     "p14-l02-attn8",
@@ -289,15 +291,61 @@ def run_json(setting: str) -> Path:
     return RESULTS / setting / "run.json"
 
 
-def protocol_ok(setting: str) -> bool:
-    path = run_json(setting)
+def _climb_history_ok_settings(force: bool = False) -> set[str]:
+    """Settings with a durable protocol=sthgcn ok row in climb_history.csv."""
+    global _CLIMB_OK_CACHE, _CLIMB_OK_MTIME
+    path = CLIMB_HISTORY
     if not path.is_file():
-        return False
+        _CLIMB_OK_CACHE = set()
+        _CLIMB_OK_MTIME = None
+        return _CLIMB_OK_CACHE
     try:
-        report = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return False
-    return report.get("status") == "ok" and report.get("protocol") == "sthgcn"
+        mtime = path.stat().st_mtime
+    except OSError:
+        return _CLIMB_OK_CACHE or set()
+    if (
+        not force
+        and _CLIMB_OK_CACHE is not None
+        and _CLIMB_OK_MTIME is not None
+        and mtime == _CLIMB_OK_MTIME
+    ):
+        return _CLIMB_OK_CACHE
+    import csv
+
+    ok: set[str] = set()
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                if row.get("status") != "ok":
+                    continue
+                protocol = row.get("protocol") or ""
+                if protocol and protocol != "sthgcn":
+                    continue
+                setting = row.get("setting")
+                if setting:
+                    ok.add(setting)
+    except (OSError, csv.Error, ValueError):
+        return _CLIMB_OK_CACHE or set()
+    _CLIMB_OK_CACHE = ok
+    _CLIMB_OK_MTIME = mtime
+    return ok
+
+
+def protocol_ok(setting: str) -> bool:
+    """True when run.json is sthgcn/ok, or climb_history already recorded that win.
+
+    climb_history is the durable source of truth: cleanup may delete result dirs /
+    run.json, but sticky PHASE14 heads must not be relaunched after a finished ok.
+    """
+    path = run_json(setting)
+    if path.is_file():
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            report = {}
+        if report.get("status") == "ok" and report.get("protocol") == "sthgcn":
+            return True
+    return setting in _climb_history_ok_settings()
 
 
 def _cmdline(pid: int) -> str:
@@ -801,8 +849,19 @@ def main(argv: list[str] | None = None) -> int:
     os.chdir(ROOT)
     RESULTS.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
-    log(f"scheduler start root={ROOT} max_per_gpu={MAX_SURD_JOBS_PER_GPU}")
+    PID_FILE.write_text(str(os.getpid()) + "\n", encoding="utf-8")
+    HEARTBEAT.write_text(tokyo_now() + "\n", encoding="utf-8")
+    log(f"scheduler start root={ROOT} max_per_gpu={MAX_SURD_JOBS_PER_GPU} pid={os.getpid()}")
     state = load_state()
+    # Drop sticky / queued names already finished in climb_history (or run.json).
+    dropped = [s for s in (state.get("queue") or []) if isinstance(s, str) and protocol_ok(s)]
+    if dropped:
+        for s in dropped:
+            state.setdefault("done", []).append(
+                {"setting": s, "at": tokyo_now(), "reason": "protocol_ok_or_history"}
+            )
+        state["queue"] = [s for s in (state.get("queue") or []) if isinstance(s, str) and s not in set(dropped)]
+        log(f"dropped {len(dropped)} already-ok queue heads (run.json or climb_history)")
     # Merge seed / priority / (locked) sweep names that are not yet done.
     have = set(s for s in (state.get("queue") or []) if isinstance(s, str))
     for s in list(SEED_QUEUE) + list(PRIORITY_QUEUE) + list(BEST_COMBO_SWEEPS):
@@ -818,6 +877,7 @@ def main(argv: list[str] | None = None) -> int:
             log("QUEUE_STOP present; exiting")
             return 0
         try:
+            HEARTBEAT.write_text(tokyo_now() + "\n", encoding="utf-8")
             fill_once(state)
             save_state(state)
         except Exception as exc:  # noqa: BLE001
