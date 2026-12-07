@@ -713,6 +713,33 @@ First run finished FULL but below base on all three metrics: Acc@1/5/NDCG@5 = 0.
 - Config: `configs/tokyo/p14-l02d10-batch160-wd-1e-5.yaml`
 - Results: `results/tokyo/p14-l02d10-batch160-wd-1e-5/`
 
+### Principled multi-hop ablations (norm + gamma)
+
+Legacy `use_multihop` is raw unnormalized 2-hop count products (hubs dominate; products dwarf 1-hop). New flags stay **default OFF** in `city.yaml` and only turn on in dedicated Tokyo settings. Design choices:
+
+| Choice | Why |
+|---|---|
+| Row-normalize adjacency → transition probs | Products of counts no longer explode vs 1-hop; matches the stochastic matrix used by PPR |
+| Per-hop decay `gamma` (default 0.5) | Longer paths shrink exponentially; soft hop prior without mixing into 1-hop |
+| Keep 1-hop / k-hop / legacy raw as separate signals | No overwrite; scales stay independently learnable |
+| `as_of`-causal edges | Same prefix discipline as `transition_counts` / `ctr_*` / `lr_*` |
+| Cap hops at 2–3 | Beyond that mass is tiny under gamma and denser/noisier |
+| Hub / sparsity | Row-norm damps high out-degree sources; dangling rows drop mass (no teleport) |
+| POI→POI (`use_multihop_norm`) | Primary graph; clear last-POI entity |
+| cat→cat (`use_cat_multihop_norm`) | Reuses causal cat-cat edges; broadcast to destination-category POIs |
+| loc-cell→loc-cell (`use_loc_multihop_norm`) | Reuses geo-cell edges (signal index v3 / PR #39); map cell mass onto POIs in cell |
+| **Skip user→user hop** | No last-user entity at score time for candidate logits; collab / user-GNN / personal `use_user_multihop` already cover adjacent ideas |
+
+Single-variable overlays on Acc@1-best `p14-l02d10-batch160` under fair `test_context: train`. Queue head in `PHASE14_SWEEPS`. **Combo only if singles help.**
+
+| Setting | Lever | Status |
+|---|---|---|
+| `p14-l02d10-batch160-mh-norm-poi` | `use_multihop_norm` (hops=2, gamma=0.5) | queued |
+| `p14-l02d10-batch160-mh-norm-cat` | `use_cat_multihop_norm` | queued |
+| `p14-l02d10-batch160-mh-norm-loc` | `use_loc_multihop_norm` | queued |
+
+Configs: `configs/tokyo/p14-l02d10-batch160-mh-norm-{poi,cat,loc}.yaml`. Results: `results/tokyo/<setting>/`. Report Acc@1/5/NDCG@5 with % vs STHGCN (0.250/0.432/0.350).
+
 ## Not in this climb
 
 - A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–13 settings are one yaml each (Phase 13 allows small explicit winner merges, not a free combinatorial search).

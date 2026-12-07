@@ -101,6 +101,11 @@ use_cat_walk: false
 use_user_multihop: false
 # Cat→cat (via causal ctr edges), mapped to POIs of the destination category.
 use_cat_cat_transition: false
+# Principled multi-hop (row-normalized + per-hop gamma). Separate from legacy use_multihop.
+# User→user hops are intentionally absent: no last-user entity for candidate logits.
+use_multihop_norm: false
+use_cat_multihop_norm: false
+use_loc_multihop_norm: false
 # Transition→embedding fusion (encoder / PC·PL gate). Off unless a setting yaml turns one on.
 use_embed_poi_transition: false
 use_embed_cat_transition: false
@@ -115,6 +120,9 @@ repeat_decay: 0.5
 collab_min_overlap: 1
 distance_km: 5.0
 multihop_hops: 2
+# Shared knobs for use_*_multihop_norm (POI / cat / loc). Cap hops at 2–3.
+multihop_norm_hops: 2
+multihop_norm_gamma: 0.5
 session_gap_hours: 6
 knn_m: 20
 shrink_alpha: 5

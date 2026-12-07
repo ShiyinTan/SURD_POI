@@ -44,6 +44,10 @@ SIGNAL_FLAGS = (
     "use_user_multihop",
     # Cat→cat then map to POIs of the destination category (causal on ctr edges / as_of).
     "use_cat_cat_transition",
+    # Principled k-hop (row-normalized + per-hop gamma). Separate from 1-hop and legacy use_multihop.
+    "use_multihop_norm",
+    "use_cat_multihop_norm",
+    "use_loc_multihop_norm",
 )
 
 # Optional transition→embedding fusion (encoder / gate path). Default off; not logit biases.
@@ -204,6 +208,8 @@ class SignalIndex:
         self.n_cells = LOC_CELL_MOD
         self._cache = {}
         self._adj = {}
+        self._cat_adj = {}
+        self._loc_adj = {}
         self._collab_cache = {}
 
     def _memo(self, key, build):
@@ -636,7 +642,10 @@ class SignalIndex:
         return mass
 
     def _row_normalized_adjacency(self, as_of):
-        rows = self._adjacency(as_of)
+        return self._normalize_rows(self._adjacency(as_of))
+
+    @staticmethod
+    def _normalize_rows(rows):
         out = []
         for dest, weight in rows:
             if dest.size == 0:
@@ -648,6 +657,115 @@ class SignalIndex:
             else:
                 out.append((dest, (weight / total).astype(np.float32)))
         return out
+
+    @staticmethod
+    def _walk_mass(adj, n, source, hops, gamma):
+        """k-hop mass on a row-stochastic sparse adj: gamma^h * P^h e_source (h=hops)."""
+        feat = np.zeros(int(n), np.float32)
+        if int(source) < 0 or int(hops) < 1 or int(source) >= int(n):
+            return feat
+        g = float(gamma)
+        if g <= 0.0:
+            return feat
+        mass = np.zeros(int(n), np.float32)
+        mass[int(source)] = 1.0
+        for _step in range(int(hops)):
+            nxt = np.zeros(int(n), np.float32)
+            for row in np.flatnonzero(mass):
+                dest, weight = adj[int(row)]
+                if dest.size == 0:
+                    continue
+                nxt[dest] += mass[int(row)] * weight
+            mass = (g * nxt).astype(np.float32, copy=False)
+        return mass
+
+    def _cat_adjacency(self, as_of):
+        """Sparse cat→cat count rows from causal ctr edges (src cat → dst majority cat)."""
+        key = int(as_of)
+        hit = self._cat_adj.get(key)
+        if hit is not None:
+            return hit
+        empty = (np.zeros(0, np.int64), np.zeros(0, np.float32))
+        rows = [empty] * self.n_categories
+        if self.n_categories == 0:
+            self._cat_adj[key] = rows
+            return rows
+        k = self._prefix(self.ctr_time, as_of)
+        weights = defaultdict(lambda: defaultdict(float))
+        for src_cat, dst_poi in zip(self.ctr_cat[:k].tolist(), self.ctr_poi[:k].tolist()):
+            src_cat = int(src_cat)
+            dst_cat = int(self.poi_category[int(dst_poi)])
+            if src_cat < 0 or dst_cat < 0:
+                continue
+            weights[src_cat][dst_cat] += 1.0
+        for src, dests in weights.items():
+            items = sorted(dests.items())
+            rows[src] = (
+                np.asarray([dst for dst, _weight in items], dtype=np.int64),
+                np.asarray([weight for _dst, weight in items], dtype=np.float32),
+            )
+        if len(self._cat_adj) > 32:
+            self._cat_adj.clear()
+        self._cat_adj[key] = rows
+        return rows
+
+    def _loc_adjacency(self, as_of):
+        """Sparse loc-cell→loc-cell count rows from causal lr_* edges."""
+        key = int(as_of)
+        hit = self._loc_adj.get(key)
+        if hit is not None:
+            return hit
+        empty = (np.zeros(0, np.int64), np.zeros(0, np.float32))
+        rows = [empty] * self.n_cells
+        k = self._prefix(self.lr_time, as_of)
+        weights = defaultdict(lambda: defaultdict(float))
+        for src, dst in zip(self.lr_src[:k].tolist(), self.lr_dst[:k].tolist()):
+            src = int(src)
+            dst = int(dst)
+            if src < 0 or dst < 0:
+                continue
+            weights[src][dst] += 1.0
+        for src, dests in weights.items():
+            items = sorted(dests.items())
+            rows[src] = (
+                np.asarray([dst for dst, _weight in items], dtype=np.int64),
+                np.asarray([weight for _dst, weight in items], dtype=np.float32),
+            )
+        if len(self._loc_adj) > 32:
+            self._loc_adj.clear()
+        self._loc_adj[key] = rows
+        return rows
+
+    def multihop_norm_mass(self, as_of, source, hops, gamma):
+        """POI→POI k-hop mass: row-normalized transition probs × per-hop gamma.
+
+        Separate from 1-hop `transition_counts` and from raw `multihop_counts`.
+        After `hops` steps the mass is gamma^hops * P^hops e_source (no 1-hop mix-in).
+        """
+        adj = self._row_normalized_adjacency(as_of)
+        return self._walk_mass(adj, self.n_poi, source, hops, gamma)
+
+    def cat_multihop_norm_mass(self, as_of, category, hops, gamma):
+        """Cat→cat k-hop mass, broadcast onto POIs of each destination category."""
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(category) < 0 or self.n_categories == 0:
+            return feat
+        adj = self._normalize_rows(self._cat_adjacency(as_of))
+        mass = self._walk_mass(adj, self.n_categories, category, hops, gamma)
+        known = self.poi_category >= 0
+        feat[known] = mass[self.poi_category[known]]
+        return feat
+
+    def loc_multihop_norm_mass(self, as_of, cell, hops, gamma):
+        """Loc-cell→loc-cell k-hop mass, mapped onto POIs in each destination cell."""
+        feat = np.zeros(self.n_poi, np.float32)
+        if int(cell) < 0:
+            return feat
+        adj = self._normalize_rows(self._loc_adjacency(as_of))
+        mass = self._walk_mass(adj, self.n_cells, cell, hops, gamma)
+        known = self.poi_cell >= 0
+        feat[known] = mass[self.poi_cell[known]]
+        return feat
 
     def ppr_mass(self, as_of, source, ppr_alpha, ppr_iters):
         """Personalized PageRank mass from `source` on the causal one-hop graph."""

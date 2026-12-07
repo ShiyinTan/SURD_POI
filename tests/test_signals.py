@@ -355,6 +355,138 @@ class TestCausalCounts(unittest.TestCase):
             self.assertEqual(loaded.kind, "train")
 
 
+class TestPrincipledMultihop(unittest.TestCase):
+    """Row-normalized + gamma multi-hop: causality, normalization, decay."""
+
+    def test_defaults_and_tokyo_settings_keep_legacy_multihop(self):
+        base = cfg()
+        for flag in (
+            "use_multihop_norm",
+            "use_cat_multihop_norm",
+            "use_loc_multihop_norm",
+        ):
+            self.assertIs(base[flag], False, flag)
+        self.assertEqual(base["multihop_norm_hops"], 2)
+        self.assertAlmostEqual(float(base["multihop_norm_gamma"]), 0.5, places=5)
+
+        batch = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160.yaml")
+        self.assertIs(batch["use_multihop"], True)
+        self.assertIs(batch["use_multihop_norm"], False)
+        self.assertIs(batch["use_cat_multihop_norm"], False)
+        self.assertIs(batch["use_loc_multihop_norm"], False)
+
+        poi = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-mh-norm-poi.yaml")
+        cat = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-mh-norm-cat.yaml")
+        loc = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-mh-norm-loc.yaml")
+        for setting in (poi, cat, loc):
+            self.assertEqual(setting["test_context"], "train")
+            self.assertIs(setting["use_multihop"], True)
+            self.assertEqual(setting["batch_size"], 160)
+            self.assertEqual(setting["multihop_norm_hops"], 2)
+            self.assertAlmostEqual(float(setting["multihop_norm_gamma"]), 0.5, places=5)
+        self.assertIs(poi["use_multihop_norm"], True)
+        self.assertIs(poi["use_cat_multihop_norm"], False)
+        self.assertIs(poi["use_loc_multihop_norm"], False)
+        self.assertIs(cat["use_cat_multihop_norm"], True)
+        self.assertIs(cat["use_multihop_norm"], False)
+        self.assertIs(cat["use_loc_multihop_norm"], False)
+        self.assertIs(loc["use_loc_multihop_norm"], True)
+        self.assertIs(loc["use_multihop_norm"], False)
+        self.assertIs(loc["use_cat_multihop_norm"], False)
+
+    def test_config_rejects_bad_norm_knobs(self):
+        raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
+        raw["multihop_norm_hops"] = 4
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+        raw = yaml.safe_load((ROOT / "configs" / "city.yaml").read_text(encoding="utf-8"))
+        raw["multihop_norm_gamma"] = 0.0
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+
+    def test_causality_normalization_and_decay(self):
+        # Chain 10→11→12 plus hub 10→11×99 so raw products explode; probs stay ≤1.
+        # Coordinates are ≥0.05° apart so default loc cells differ.
+        rows = [row(1, 10, 0, category="food", lat=31.00, lon=121.00, source=0)]
+        for i in range(99):
+            rows.append(
+                row(2, 10, 1, category="food", lat=31.00, lon=121.00, trail=f"h{i}", source=0)
+            )
+            rows.append(
+                row(2, 11, 2, category="shop", lat=31.20, lon=121.20, trail=f"h{i}", source=1)
+            )
+        rows.extend(
+            [
+                row(1, 11, 10, category="shop", lat=31.20, lon=121.20, source=1),
+                row(1, 12, 20, category="park", lat=31.50, lon=121.50, source=2),
+                row(3, 11, 21, category="shop", lat=31.20, lon=121.20, trail="b", source=0),
+                row(3, 12, 22, category="park", lat=31.50, lon=121.50, trail="b", source=1),
+            ]
+        )
+        config = cfg()
+        vocab = fit_city_vocab(rows, config)
+        index = build_signal_index([rows], vocab, config["utc_offset_hours"], kind="train")
+        t0 = to_unix(rows[0]["time"], config["utc_offset_hours"])
+        t_mid = to_unix(rows[-4]["time"], config["utc_offset_hours"])  # after 10→11 only
+        t_end = to_unix(rows[-1]["time"], config["utc_offset_hours"])
+        poi10 = vocab.output_id(10)
+        poi11 = vocab.output_id(11)
+        poi12 = vocab.output_id(12)
+
+        # Causality: 2-hop 10→12 does not exist until the 11→12 edge is visible.
+        self.assertEqual(float(index.multihop_norm_mass(t0, poi10, 2, 1.0)[poi12]), 0.0)
+        self.assertEqual(float(index.multihop_norm_mass(t_mid, poi10, 2, 1.0)[poi12]), 0.0)
+        late = index.multihop_norm_mass(t_end, poi10, 2, 1.0)
+        self.assertGreater(float(late[poi12]), 0.0)
+
+        # Normalization: total mass ≤ 1 for gamma=1 (dangling sinks lose mass).
+        self.assertLessEqual(float(late.sum()), 1.0 + 1e-5)
+        # Hub path no longer yields raw count products (legacy multihop ≫ 1).
+        raw = index.multihop_counts(t_end, poi10, 2)
+        self.assertGreater(float(raw[poi12]), 1.0)
+        self.assertLessEqual(float(late[poi12]), 1.0 + 1e-5)
+
+        # Decay: gamma=0.5 squares to 0.25× the gamma=1 mass.
+        half = index.multihop_norm_mass(t_end, poi10, 2, 0.5)
+        self.assertAlmostEqual(float(half[poi12]), 0.25 * float(late[poi12]), places=5)
+        self.assertAlmostEqual(float(half.sum()), 0.25 * float(late.sum()), places=5)
+
+        # Cat / loc walks are also causal and respect gamma.
+        food = vocab.categories.index("food")
+        self.assertEqual(float(index.cat_multihop_norm_mass(t0, food, 2, 1.0).sum()), 0.0)
+        cat_mass = index.cat_multihop_norm_mass(t_end, food, 2, 0.5)
+        # food→shop→park reaches park POIs; food POIs stay 0 for a 2-hop dest mass.
+        self.assertGreater(float(cat_mass[poi12]), 0.0)
+        self.assertEqual(float(cat_mass[poi10]), 0.0)
+        cat_full = index.cat_multihop_norm_mass(t_end, food, 2, 1.0)
+        self.assertAlmostEqual(float(cat_mass[poi12]), 0.25 * float(cat_full[poi12]), places=5)
+
+        cell10 = int(index.poi_cell[poi10])
+        cell11 = int(index.poi_cell[poi11])
+        cell12 = int(index.poi_cell[poi12])
+        self.assertNotEqual(cell10, cell11)
+        self.assertNotEqual(cell11, cell12)
+        self.assertEqual(float(index.loc_multihop_norm_mass(t0, cell10, 2, 1.0).sum()), 0.0)
+        loc_half = index.loc_multihop_norm_mass(t_end, cell10, 2, 0.5)
+        loc_full = index.loc_multihop_norm_mass(t_end, cell10, 2, 1.0)
+        self.assertGreater(float(loc_full[poi12]), 0.0)
+        self.assertAlmostEqual(float(loc_half[poi12]), 0.25 * float(loc_full[poi12]), places=5)
+
+        # Legacy unnormalized path stays available and distinct.
+        self.assertGreater(float(index.multihop_counts(t_end, poi10, 2)[poi12]), 0.0)
+        self.assertNotAlmostEqual(
+            float(index.multihop_counts(t_end, poi10, 2)[poi12]),
+            float(late[poi12]),
+            places=5,
+        )
+
+
 class TestModelSignals(unittest.TestCase):
     def test_off_flags_do_not_change_the_logit(self):
         config = cfg()

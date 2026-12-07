@@ -1,0 +1,28 @@
+# tokyo, setting p14-l02d10-batch160-mh-norm-poi.
+# Single-factor ablation on p14-l02d10-batch160: ONLY use_multihop_norm (POI→POI
+# row-normalized + gamma decay). Legacy use_multihop stays as in the base stack.
+# Fair protocol: test_context=train.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_transition: true
+use_multihop: true
+use_multihop_norm: true
+use_user_transition: true
+use_user_recency: true
+encoder_layers: 4
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
+lr: 0.003
+batch_size: 160
+ffn_dim: 256
+lambda_surd: 0.2
+distance_km: 10.0
+multihop_norm_hops: 2
+multihop_norm_gamma: 0.5
+test_context: train
