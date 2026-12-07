@@ -42,6 +42,8 @@ SIGNAL_FLAGS = (
     "use_transition_decay",
     "use_cat_walk",
     "use_user_multihop",
+    # Cat→cat then map to POIs of the destination category (causal on ctr edges / as_of).
+    "use_cat_cat_transition",
 )
 
 
@@ -297,6 +299,34 @@ class SignalIndex:
             return np.log1p(counts.astype(np.float32))
 
         return self._memo(("ctr", int(as_of), int(category)), build)
+
+    def log_cat_cat_transition(self, as_of, category):
+        """Cat→cat mass from `category`, mapped onto POIs of each destination category.
+
+        Built from causal category→POI arrival edges (`ctr_*`) with time <= as_of:
+        group destinations by their majority `poi_category`, then broadcast the
+        log1p(cat count) onto every POI of that category. No future edges.
+        """
+
+        def build():
+            feat = np.zeros(self.n_poi, np.float32)
+            if int(category) < 0 or self.n_categories == 0:
+                return feat
+            k = self._prefix(self.ctr_time, as_of)
+            mask = self.ctr_cat[:k] == int(category)
+            if not np.any(mask):
+                return feat
+            dst = self.ctr_poi[:k][mask]
+            dst_cat = self.poi_category[dst]
+            ok = dst_cat >= 0
+            if not np.any(ok):
+                return feat
+            cat_counts = np.bincount(dst_cat[ok], minlength=self.n_categories).astype(np.float32)
+            known = self.poi_category >= 0
+            feat[known] = np.log1p(cat_counts[self.poi_category[known]])
+            return feat
+
+        return self._memo(("cctr", int(as_of), int(category)), build)
 
     def user_category_transition_counts(self, uid, as_of, category):
         """How often this user arrived at each POI after leaving a POI of `category`.

@@ -61,7 +61,7 @@ Code: `src/data/user_gnn.py`, built by `scripts/prepare.py` / `scripts/run_all.p
 
 ## Candidate signal flags
 
-All default **false** in `configs/city.yaml`. Feature is raw count / kernel / mass; model multiplies by a learned scale. Counts use check-ins with unix time `≤ as_of`. Authority: `SIGNAL_FLAGS` in `src/data/signals.py` (23 flags; no new signal flags since #18).
+All default **false** in `configs/city.yaml`. Feature is raw count / kernel / mass; model multiplies by a learned scale. Counts use check-ins with unix time `≤ as_of`. Authority: `SIGNAL_FLAGS` in `src/data/signals.py` (24 flags).
 
 | Flag | 含义（中文） | Key hyperparams (defaults) | In `all-early`? |
 |---|---|---|---|
@@ -72,6 +72,7 @@ All default **false** in `configs/city.yaml`. Feature is raw count / kernel / ma
 | `use_distance` | 相对上一有效坐标的地理核 `exp(-km / bandwidth)`。 | `distance_km` 5.0 | yes |
 | `use_hour_popularity` | 在 `as_of` 的当地钟点上，各 POI 的全局打卡 log1p。 | — | yes |
 | `use_category_transition` | 离开上一 POI 品类后，全局常去哪些 POI（log1p）。 | — | yes |
+| `use_cat_cat_transition` | 离开上一品类后，按到达 POI 多数品类聚合的 cat→cat 质量，再广播到同品类 POI（因果 `ctr_*` / as_of）。 | — | no |
 | `use_user_category_transition` | 同上，但只统计**该用户**离开该品类后的到达。 | — | no |
 | `use_transition` | 从上一 POI 出发的全局一跳转移计数 log1p。 | — | yes |
 | `use_multihop` | 在全局一跳图上从上一 POI 走 `hops` 步的质量 log1p。 | `multihop_hops` 2 | yes |
@@ -322,6 +323,10 @@ Optional training knobs (default off in `city.yaml`): `dropout`, `weight_decay` 
 ### Phase 14 — continue climb (`p14-*` / autogen `p14x-*`)
 
 Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo_climb_autogen.py` keeps the Tokyo queue fed. See `climb-plan.md` Phase 14.
+
+| Setting | Override | 说明 |
+|---|---|---|
+| `p14-l02d10-batch160-causal-edges` | = `p14-l02d10-batch160` + `use_cat_cat_transition: true` + `test_context: train_val` | 可选 cat→cat；test 统计用 train+val 截止。非 fair-protocol 对照（`test_context` 偏离默认 `train`）；先单跑再决定是否扩 sweep。 |
 
 ---
 

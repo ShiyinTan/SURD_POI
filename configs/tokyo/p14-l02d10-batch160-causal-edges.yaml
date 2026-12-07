@@ -1,0 +1,27 @@
+# tokyo, setting p14-l02d10-batch160-causal-edges.
+# Overlay on current best p14-l02d10-batch160: keep its flags/hparams, add optional
+# cat→cat transition (causal on ctr edges / as_of), and evaluate test with
+# train+val history so test stats = train+val cutoff (real deployment).
+# Global default for use_cat_cat_transition stays false in city.yaml.
+use_popularity: true
+use_user_popularity: true
+use_user_category: true
+use_repeat: true
+use_distance: true
+use_hour_popularity: true
+use_category_transition: true
+use_cat_cat_transition: true
+use_transition: true
+use_multihop: true
+use_user_transition: true
+use_user_recency: true
+encoder_layers: 4
+history_widths: [24, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8, 8]
+user_dim: 32
+output_dim: 256
+lr: 0.003
+batch_size: 160
+ffn_dim: 256
+lambda_surd: 0.2
+distance_km: 10.0
+test_context: train_val

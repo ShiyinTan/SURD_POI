@@ -672,6 +672,13 @@ When a new FULL setting beats the current lead on Acc@1 (or keeps Acc@1 and rais
 
 Configs live under `configs/tokyo/p14-*.yaml` and autogen `p14x-*.yaml`. Results: `results/tokyo/<setting>/`.
 
+### Causal edge overlay (single-run probe)
+
+`p14-l02d10-batch160-causal-edges` stacks on the live best `p14-l02d10-batch160`: keeps its flags/hparams, turns on optional `use_cat_cat_transition` (default off in `city.yaml`; poi-poi / category→POI already causal via `as_of`), and sets `test_context: train_val` so test scoring sees train+val history. Val still attaches the train-only signal index. Not a fair-protocol row for lead ranking until compared against the same base under `test_context: train`. Queue one run only; expand only if Acc@1/Acc@5/NDCG@5 improve.
+
+- Config: `configs/tokyo/p14-l02d10-batch160-causal-edges.yaml`
+- Results: `results/tokyo/p14-l02d10-batch160-causal-edges/`
+
 ## Not in this climb
 
 - A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–13 settings are one yaml each (Phase 13 allows small explicit winner merges, not a free combinatorial search).

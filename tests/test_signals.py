@@ -117,6 +117,17 @@ class TestDefaults(unittest.TestCase):
         self.assertIs(probe["use_popularity"], False)
         self.assertIs(probe["use_multihop"], False)
 
+    def test_causal_edges_setting_enables_cat_cat_and_train_val_context(self):
+        setting = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-causal-edges.yaml")
+        self.assertEqual(setting["city"], "tokyo")
+        self.assertIs(setting["use_cat_cat_transition"], True)
+        self.assertIs(setting["use_transition"], True)
+        self.assertIs(setting["use_category_transition"], True)
+        self.assertEqual(setting["test_context"], "train_val")
+        self.assertEqual(setting["batch_size"], 160)
+        self.assertEqual(setting["distance_km"], 10.0)
+        self.assertIs(cfg()["use_cat_cat_transition"], False)
+
     def test_next_tokyo_settings_enable_one_lever(self):
         collab = load_config(ROOT / "configs" / "tokyo" / "collab.yaml")
         self.assertEqual(collab["city"], "tokyo")
@@ -239,8 +250,14 @@ class TestCausalCounts(unittest.TestCase):
         ny = to_unix(rows[0]["time"], -5)
         self.assertEqual(civil_hour(ny, -5), 8)
         food = vocab.categories.index("food")
+        shop = vocab.categories.index("shop")
         self.assertEqual(float(index.log_category_transition(t0, food)[poi11]), 0.0)
         self.assertAlmostEqual(float(index.log_category_transition(t1, food)[poi11]), math.log1p(1), places=5)
+        # Cat→cat is causal on the same ctr edges; destination mass maps to POIs of that category.
+        self.assertEqual(float(index.log_cat_cat_transition(t0, food).sum()), 0.0)
+        self.assertAlmostEqual(float(index.log_cat_cat_transition(t1, food)[poi11]), math.log1p(1), places=5)
+        self.assertEqual(float(index.log_cat_cat_transition(t1, food)[poi10]), 0.0)
+        self.assertGreaterEqual(float(index.log_cat_cat_transition(t2, shop)[poi12]), 0.0)
         self.assertEqual(float(index.transition_counts(t0, poi10)[poi11]), 0.0)
         self.assertEqual(float(index.transition_counts(t1, poi10)[poi11]), 1.0)
         self.assertEqual(float(index.user_transition_counts(uid1, t0, poi10)[poi11]), 0.0)
@@ -249,7 +266,6 @@ class TestCausalCounts(unittest.TestCase):
         self.assertEqual(float(index.user_category_transition_counts(uid1, t0, food)[poi11]), 0.0)
         self.assertEqual(float(index.user_category_transition_counts(uid1, t1, food)[poi11]), 1.0)
         self.assertEqual(float(index.user_category_transition_counts(uid2, t2, food)[poi11]), 0.0)
-        shop = vocab.categories.index("shop")
         self.assertEqual(float(index.user_category_transition_counts(uid1, t1, shop)[poi12]), 0.0)
         self.assertEqual(float(index.user_category_transition_counts(uid1, t2, shop)[poi12]), 1.0)
         t_user2 = to_unix(rows[2]["time"], config["utc_offset_hours"])
