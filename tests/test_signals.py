@@ -144,6 +144,38 @@ class TestDefaults(unittest.TestCase):
         for flag in EMBED_FUSION_FLAGS:
             self.assertIs(cfg()[flag], False)
 
+    def test_batch160_context_ablations_are_single_factor(self):
+        base = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160.yaml")
+        trainval = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-testctx-trainval.yaml")
+        embed_train = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-embed-edges-train.yaml")
+        catcat = load_config(ROOT / "configs" / "tokyo" / "p14-l02d10-batch160-catcat.yaml")
+
+        self.assertEqual(base["test_context"], "train")
+        self.assertIs(base["use_cat_cat_transition"], False)
+        for flag in EMBED_FUSION_FLAGS:
+            self.assertIs(base[flag], False, flag)
+
+        self.assertEqual(trainval["test_context"], "train_val")
+        self.assertIs(trainval["use_cat_cat_transition"], False)
+        for flag in EMBED_FUSION_FLAGS:
+            self.assertIs(trainval[flag], False, flag)
+
+        self.assertEqual(embed_train["test_context"], "train")
+        self.assertIs(embed_train["use_cat_cat_transition"], False)
+        for flag in EMBED_FUSION_FLAGS:
+            self.assertIs(embed_train[flag], True, flag)
+
+        self.assertEqual(catcat["test_context"], "train")
+        self.assertIs(catcat["use_cat_cat_transition"], True)
+        for flag in EMBED_FUSION_FLAGS:
+            self.assertIs(catcat[flag], False, flag)
+
+        # Global defaults stay off / train.
+        self.assertEqual(cfg()["test_context"], "train")
+        self.assertIs(cfg()["use_cat_cat_transition"], False)
+        for flag in EMBED_FUSION_FLAGS:
+            self.assertIs(cfg()[flag], False)
+
     def test_next_tokyo_settings_enable_one_lever(self):
         collab = load_config(ROOT / "configs" / "tokyo" / "collab.yaml")
         self.assertEqual(collab["city"], "tokyo")

@@ -338,8 +338,11 @@ Lead base `ffn256-lambda-0.2`. Overlays/merges/seeds/fine grids + `scripts/tokyo
 
 | Setting | Override | 说明 |
 |---|---|---|
-| `p14-l02d10-batch160-causal-edges` | = `p14-l02d10-batch160` + `use_cat_cat_transition: true` + `test_context: train_val` | 可选 cat→cat；test 统计用 train+val 截止。首跑 Acc@1/5/NDCG@5 = 0.2442/0.4281/0.3428 vs base 0.2600/0.4408/0.3540（base 为 `test_context=train`）→ **不扩 sweep**。 |
-| `p14-l02d10-batch160-embed-edges` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train_val` | 转移融入嵌入/PC·PL。首跑 Acc@1/5/NDCG@5 = 0.2463/0.4323/0.3450 vs base 0.2600/0.4408/0.3540（base `test_context=train`）→ **不扩 sweep**。 |
+| `p14-l02d10-batch160-causal-edges` | = `p14-l02d10-batch160` + `use_cat_cat_transition: true` + `test_context: train_val` | 可选 cat→cat；test 统计用 train+val 截止。首跑 Acc@1/5/NDCG@5 = 0.2442/0.4281/0.3428 vs base 0.2600/0.4408/0.3540（base 为 `test_context=train`）→ **不扩 sweep**。混杂 `test_context`，见下方单变量对照。 |
+| `p14-l02d10-batch160-embed-edges` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train_val` | 转移融入嵌入/PC·PL。首跑 Acc@1/5/NDCG@5 = 0.2463/0.4323/0.3450 vs base 0.2600/0.4408/0.3540（base `test_context=train`）→ **不扩 sweep**。混杂 `test_context`，见下方单变量对照。 |
+| `p14-l02d10-batch160-testctx-trainval` | = `p14-l02d10-batch160` + **仅** `test_context: train_val` | 单变量：隔离 train_val 上下文对基线的影响。 |
+| `p14-l02d10-batch160-embed-edges-train` | = `p14-l02d10-batch160` + 五个 `use_embed_*` + `test_context: train` | 单变量：embed 融合在 fair `train` 上下文下。 |
+| `p14-l02d10-batch160-catcat` | = `p14-l02d10-batch160` + **仅** `use_cat_cat_transition: true` + `test_context: train` | 单变量：cat→cat logits 在 fair `train` 上下文下。 |
 
 ---
 

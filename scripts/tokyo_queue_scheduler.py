@@ -171,6 +171,10 @@ PHASE13_SWEEPS = [
 
 PHASE14_BASE = "ffn256-lambda-0.2"
 PHASE14_SWEEPS = [
+    # Diagnostic ablations (queue head): isolate test_context vs cat-cat vs embed fusion.
+    "p14-l02d10-batch160-testctx-trainval",
+    "p14-l02d10-batch160-embed-edges-train",
+    "p14-l02d10-batch160-catcat",
     "p14-l02-d10",
     "p14-l02-session",
     "p14-l02-attn8",

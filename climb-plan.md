@@ -686,6 +686,18 @@ Configs live under `configs/tokyo/p14-*.yaml` and autogen `p14x-*.yaml`. Results
 - Config: `configs/tokyo/p14-l02d10-batch160-embed-edges.yaml`
 - Results: `results/tokyo/p14-l02d10-batch160-embed-edges/`
 
+### Context / edge ablations (disentangle `test_context`)
+
+causal-edges and embed-edges both flipped `test_context` to `train_val`, so regressions are confounded. Queue-head single-factor overlays on `p14-l02d10-batch160` (defaults untouched in `city.yaml`):
+
+| Setting | Single change vs batch160 |
+|---|---|
+| `p14-l02d10-batch160-testctx-trainval` | only `test_context: train_val` |
+| `p14-l02d10-batch160-embed-edges-train` | five `use_embed_*` on; keep `test_context: train` |
+| `p14-l02d10-batch160-catcat` | only `use_cat_cat_transition`; keep `test_context: train` |
+
+Compare Acc@1/Acc@5/NDCG@5 to base `p14-l02d10-batch160` (0.2600/0.4408/0.3540). Configs under `configs/tokyo/`; results under `results/tokyo/<setting>/`. Prefixed into `PHASE14_SWEEPS` so they lead the live queue.
+
 ## Not in this climb
 
 - A free grid on `epochs` / `early_stop_patience`, or inventing yaml keys for weight decay / dropout / warmup / label smoothing before they exist in code. Phase 8–13 settings are one yaml each (Phase 13 allows small explicit winner merges, not a free combinatorial search).
