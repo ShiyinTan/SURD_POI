@@ -58,8 +58,11 @@ Path on lab: `Massive-STEPS/Spatio-Temporal-Hypergraph-Model/` (STD Beijing via 
 - **Comparability label (required on results / settings notes):** *not strictly comparable to train-only protocol; closer to STHGCN static all-trajectory graph*.
 - **Beijing GPU3 (2026-12-08 JST):** first mismatched `causal_all` wave (`apply=false`) finished and is **superseded**. **Label: not strictly comparable to train-only; closer to STHGCN static all-trajectory graph.**
   - include / strict / core first-wave: **−24.7/−18.3/−20.6**, **−19.7/−14.8/−16.0**, **−22.2/−16.5/−19.1** vs STHGCN (history mismatch + count scale drift).
-- **Unified protocol (current):** `tt-l015-b96-ig-catcat-l01-causal-all-unified` — train/val/test share the **same** all-split pool + **`strict_time`** (`causal_widen_history=true`; code forces apply_all). Optional `…-unified-timepop` swaps static popularity for **`use_time_popularity`** (Bayesian share up to `as_of`, default off).
-- **Climb:** GPU3 dual leaderboards — train-only lead `ig-catcat-l01` **0.4318 / 0.5568 / 0.4964** → **−4.7% / −13.0% / −10.1%**; causal_all lead updates when unified clears. Autogen `bjt-*` / `bjc-*` overlays on CURRENT best until **21:00 JST**.
+- **Unified protocol (first results, 2026-12-08 ~14:33 JST):** train/val/test same all-split pool + **`strict_time`**. *Not train-only comparable.*
+  - `…-causal-all-unified`: **0.3068 / 0.5455 / 0.4318** → **−32.3% / −14.8% / −21.8%** vs STHGCN
+  - `…-causal-all-unified-timepop`: **0.3068 / 0.5455 / 0.4318** → **−32.3% / −14.8% / −21.8%**
+  - train-only `…-catcat-l01-timepop`: **0.4318 / 0.5568 / 0.4964** → **−4.7% / −13.0% / −10.1%** (= current train-only lead; timepop neutral)
+- **Climb:** GPU3 dual leaderboards — train-only lead still `ig-catcat-l01` / timepop twin; causal_all lead = unified above. Autogen `bjt-*` / `bjc-*` until **21:00 JST**.
 - Prior `train_val` only: `core-l2-testctx-trainval` Acc@1 **0.3977** (−12.2%); `b96-testctx` **0.4091** (−9.7%).
 
 ---
