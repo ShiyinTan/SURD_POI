@@ -95,7 +95,18 @@ def _load_ok_rows() -> list[dict]:
 def pick_lead(group: str) -> dict:
     rows = _load_ok_rows()
     if group == "causal_all":
-        pool = [r for r in rows if r["causal"]]
+        # Prefer unified protocol runs; ignore superseded first-wave mismatches.
+        pool = [r for r in rows if r["causal"] and "unified" in r["setting"]]
+        if not pool:
+            pool = [
+                r
+                for r in rows
+                if r["causal"]
+                and "sanity" not in r["setting"]
+                and "-apply" not in r["setting"]
+                and "include" not in r["setting"]
+                and "strict" not in r["setting"]
+            ]
     else:
         pool = [r for r in rows if not r["causal"]]
     if not pool:
