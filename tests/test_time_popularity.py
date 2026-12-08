@@ -82,6 +82,18 @@ class TestTimePopularity(unittest.TestCase):
         self.assertLess(abs(float(share_l.mean())), 2.0)
         self.assertLess(abs(float(share_e.mean())), 2.0)
 
+    def test_candidate_signals_registers_time_popularity_scale(self):
+        from src.model.signals import CandidateSignals
+
+        cfg = dict(self.cfg)
+        cfg["use_time_popularity"] = True
+        cfg["use_popularity"] = False
+        # Keep CandidateSignals constructible with at least one flag.
+        mod = CandidateSignals(cfg)
+        names = {n for n, _ in mod.named_parameters()}
+        self.assertIn("scale_time_popularity", names)
+        self.assertNotIn("scale_popularity", names)
+
 
 if __name__ == "__main__":
     unittest.main()

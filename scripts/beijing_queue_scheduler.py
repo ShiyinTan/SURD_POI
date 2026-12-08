@@ -50,6 +50,16 @@ CLIMB_UNTIL_HOUR_JST = 21
 
 # Seed queue after leads clear. Autogen (bjt-/bjc-) extends from CURRENT best per group.
 PRIORITY_CLIMB = [
+    # Paired 3-seed comparison (identical seeds) before more climb overlays.
+    "tt-l015-b96-ig-catcat-l01-seed1",
+    "tt-l015-b96-ig-catcat-l01-causal-all-unified-seed1",
+    "tt-l015-b96-ig-catcat-l01-seed2",
+    "tt-l015-b96-ig-catcat-l01-causal-all-unified-seed2",
+    "tt-l015-b96-ig-catcat-l01-seed3",
+    "tt-l015-b96-ig-catcat-l01-causal-all-unified-seed3",
+    # Cheap P-C / P-C-T proxies from existing embed+how machinery.
+    "tt-l015-b96-ig-catcat-l01-pc-synergy",
+    "tt-l015-b96-ig-catcat-l01-pc-how",
     TRAIN_LEAD,
     "tt-l015-b96-ig-catcat-l01-timepop",
     CAUSAL_LEAD,

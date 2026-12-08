@@ -31,7 +31,7 @@ causal_train_val_mode: strict_time
 causal_apply_to_train: true
 causal_index_scope: all
 causal_widen_history: true
-  Unified causal_all: train/val/test same strict <target rule for history+signals.
-  Not strictly comparable to train-only; closer to STHGCN static all-trajectory graph.
 seed: 3
-notes: unified causal_all seed=3; not train-only comparable
+notes: >-
+  Unified causal_all seed=3; train/val/test same strict <target rule.
+  Not train-only comparable. Paired with catcat-l01-seed3.

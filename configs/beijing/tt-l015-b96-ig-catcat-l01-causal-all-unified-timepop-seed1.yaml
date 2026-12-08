@@ -31,7 +31,6 @@ causal_train_val_mode: strict_time
 causal_apply_to_train: true
 causal_index_scope: all
 causal_widen_history: true
-  Unified causal_all + use_time_popularity (Bayesian share up to as_of).
-  Not train-only comparable.
 seed: 1
-notes: unified causal_all seed=1; not train-only comparable
+notes: >-
+  Unified causal_all + time_popularity seed=1. Not train-only comparable.

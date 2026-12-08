@@ -62,6 +62,7 @@ Path on lab: `Massive-STEPS/Spatio-Temporal-Hypergraph-Model/` (STD Beijing via 
   - `…-causal-all-unified`: **0.3068 / 0.5455 / 0.4318** → **−32.3% / −14.8% / −21.8%** vs STHGCN
   - `…-causal-all-unified-timepop`: **0.3068 / 0.5455 / 0.4318** → **−32.3% / −14.8% / −21.8%**
   - train-only `…-catcat-l01-timepop`: **0.4318 / 0.5568 / 0.4964** → **−4.7% / −13.0% / −10.1%** (= current train-only lead; timepop neutral)
+- **Diag (2026-12-08):** `use_time_popularity` **is wired** (`scale_time_popularity` registered; run.signals lists `time_popularity`; MRR/mean_rank differ at 1e-4). Acc@k identical because `log_popularity` vs `log_time_popularity` are **rank-equivalent** (corr≈1, top-10 overlap=10; affine offset absorbed by learned scale). Unified drop vs train-only is **not** primarily SE noise (~5pp): train hist length **1.8→24.3** (p50 1→17; ~90% longer) from cross-split widen; as_of shifted for all samples; own-target leak check clean (gap=1s, target∉prefix). Closed-set coverage unchanged (88/115). Paired 3-seed queue enqueued.
 - **Climb:** GPU3 dual leaderboards — train-only lead still `ig-catcat-l01` / timepop twin; causal_all lead = unified above. Autogen `bjt-*` / `bjc-*` until **21:00 JST**.
 - Prior `train_val` only: `core-l2-testctx-trainval` Acc@1 **0.3977** (−12.2%); `b96-testctx` **0.4091** (−9.7%).
 
