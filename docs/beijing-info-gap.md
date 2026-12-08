@@ -56,8 +56,11 @@ Path on lab: `Massive-STEPS/Spatio-Temporal-Hypergraph-Model/` (STD Beijing via 
 - **Do not** turn city defaults into full-split static HG; `causal_all` stays **opt-in only**.
 - **Implemented (PR #52, branch `cursor/causal-all-context-ce90`):** `test_context: causal_all` + `causal_train_val_mode` + unit tests (`tests/test_causal_all_context.py`).
 - **Comparability label (required on results / settings notes):** *not strictly comparable to train-only protocol; closer to STHGCN static all-trajectory graph*.
-- **Beijing GPU3 queue head (2026-12-08):** `tt-l015-b96-ig-catcat-l01-causal-all-include` (+ seeds 1–3), `…-causal-all-strict`, `tt-l015-core-l2-b96-causal-all-include`. Report both include/strict variants.
-- Live Acc@1-best under train-only protocol remains `ig-catcat-l01` **0.4318 / 0.5568 / 0.4964** → **−4.7% / −13.0% / −10.1%** vs STHGCN. `causal_all` runs are **separately labeled** once finished.
+- **Beijing GPU3 (2026-12-08 JST):** first `causal_all` wave finished; seeds 1–3 still queued. **Label: not strictly comparable to train-only; closer to STHGCN static all-trajectory graph.**
+  - `…-catcat-l01-causal-all-include`: **0.3409 / 0.5227 / 0.4385** → **−24.7% / −18.3% / −20.6%** vs STHGCN
+  - `…-catcat-l01-causal-all-strict`: **0.3636 / 0.5455 / 0.4638** → **−19.7% / −14.8% / −16.0%**
+  - `…-core-l2-b96-causal-all-include`: **0.3523 / 0.5341 / 0.4466** → **−22.2% / −16.5% / −19.1%**
+- Live Acc@1-best under **train-only** protocol remains `ig-catcat-l01` **0.4318 / 0.5568 / 0.4964** → **−4.7% / −13.0% / −10.1%** vs STHGCN (still the fair climb leader).
 - Prior `train_val` only: `core-l2-testctx-trainval` Acc@1 **0.3977** (−12.2%); `b96-testctx` **0.4091** (−9.7%).
 
 ---
