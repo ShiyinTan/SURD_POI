@@ -57,6 +57,9 @@ SIGNAL_FLAGS = (
     "use_loc_multihop_norm",
     # User CF via bipartite walk user→POI→user→POI (3 steps); degree-normalized, gamma-damped.
     "use_user_cf_multihop",
+    # Time-based popularity: Bayesian prior + cumulative counts with time <= as_of,
+    # normalized by total events up to t (share scale) so early/late queries stay comparable.
+    "use_time_popularity",
 )
 
 # Optional transition→embedding fusion (encoder / gate path). Default off; not logit biases.
@@ -312,6 +315,40 @@ class SignalIndex:
             return np.log1p(counts.astype(np.float32))
 
         return self._memo(("pop", self.query_policy, int(as_of)), build)
+
+    def log_time_popularity(self, as_of, alpha=1.0):
+        """Bayesian-smoothed share of visits with time <= as_of (strict prefix).
+
+        feature_i = log( (alpha + count_i) / (alpha * n_poi + N_t) * n_poi + eps )
+        so a uniform prior yields ~0 regardless of how large N_t is. Never includes
+        future check-ins. Monotone in as_of for raw counts; share is scale-stable.
+        """
+
+        def build():
+            alpha_f = max(float(alpha), 0.0)
+            # Always strict time prefix for this feature (no include_all inflation).
+            k = self._prefix(self.time, as_of)
+            counts = np.bincount(self.poi[:k], minlength=self.n_poi).astype(np.float64)
+            total = float(counts.sum())
+            denom = alpha_f * float(self.n_poi) + total
+            if denom <= 0.0:
+                share = np.full(self.n_poi, 1.0 / max(self.n_poi, 1), dtype=np.float64)
+            else:
+                share = (alpha_f + counts) / denom
+            # Rescale by n_poi so uniform → ~1 before log → ~0 after log.
+            feat = np.log(share * float(max(self.n_poi, 1)) + 1e-12)
+            return feat.astype(np.float32)
+
+        return self._memo(("tpop", float(alpha), int(as_of)), build)
+
+    def time_popularity_counts(self, as_of):
+        """Raw cumulative POI counts with time <= as_of (for tests / diagnostics)."""
+
+        def build():
+            k = self._prefix(self.time, as_of)
+            return np.bincount(self.poi[:k], minlength=self.n_poi).astype(np.float32)
+
+        return self._memo(("tpopc", int(as_of)), build)
 
     def _user_stop(self, uid, as_of):
         uid = int(uid)

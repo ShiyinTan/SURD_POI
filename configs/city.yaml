@@ -77,6 +77,9 @@ head_quantile: 0.8
 # Features are log1p counts, a recency weight, or a distance kernel.
 # Counts include check-ins at or before as_of. These terms sit outside the 17 blocks.
 use_popularity: false
+# Time-normalized popularity (Bayesian prior + cumulative share up to as_of). Default off.
+use_time_popularity: false
+time_popularity_alpha: 1.0
 use_user_popularity: false
 use_user_category: false
 use_repeat: false
@@ -148,16 +151,15 @@ test_context: train
 # = every source gated by time < target. Massive-STEPS cities are usually global-chrono
 # so the two agree for train+val; keep both for honesty.
 causal_train_val_mode: include_all
-# When true with causal_all, train/val targets also read the all-split context pool
-# (still strict_time). Default false: train/val keep trail-prefix history.
-# Note: signal *tables* already attach signals_causal_all.npz for every split when
-# test_context=causal_all; this flag only widens example history for train/val.
-causal_apply_to_train: false
+# Unified causal_all: when causal_widen_history is true, train/val/test ALL use the
+# same history pool and the same causal_train_val_mode (code forces apply_all).
+# Keep false only for trail-only / sanity ablations with widen_history false.
+causal_apply_to_train: true
 # causal_all only. all = index train+val+test (default). train = index train rows
 # only (sanity: causal_all code path with train-only counts).
 causal_index_scope: all
-# causal_all only. true = merge multi-split history into test (and train/val if
-# causal_apply_to_train). false = trail-prefix history only (sanity / ablation).
+# causal_all only. true = widen history for every split under the same time rule.
+# false = trail-prefix history only (sanity / ablation).
 causal_widen_history: true
 # Drop val/test samples whose user or target POI is absent from train (STHGCN remove_unseen_user_poi).
 remove_unseen_user_poi: true

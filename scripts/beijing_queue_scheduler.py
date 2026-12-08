@@ -42,6 +42,19 @@ _CLIMB_OK_CACHE: set[str] | None = None
 _CLIMB_OK_MTIME: float | None = None
 
 LEAD = "tokyo-transfer"
+# Dual-protocol climb leads (updated dynamically from climb_history via autogen).
+TRAIN_LEAD = "tt-l015-b96-ig-catcat-l01"
+CAUSAL_LEAD = "tt-l015-b96-ig-catcat-l01-causal-all-unified"
+# Soft stop for tonight's climb (Asia/Tokyo). Touch QUEUE_STOP to halt immediately.
+CLIMB_UNTIL_HOUR_JST = 21
+
+# Seed queue after leads clear. Autogen (bjt-/bjc-) extends from CURRENT best per group.
+PRIORITY_CLIMB = [
+    TRAIN_LEAD,
+    "tt-l015-b96-ig-catcat-l01-timepop",
+    CAUSAL_LEAD,
+    "tt-l015-b96-ig-catcat-l01-causal-all-unified-timepop",
+]
 
 # Ordered after lead clears. Prioritized by Tokyo observed gains (batch / λ / distance / lr),
 # then secondary session, then seeds. Skip Tokyo flats/hurts (catcat, embed, mh-norm, testctx,
@@ -302,15 +315,83 @@ def save_state(state: dict) -> None:
     STATE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
+def _drop_mismatched_causal(pending: list[str]) -> list[str]:
+    """Drop legacy mismatched causal_all variants; keep unified (+timepop) and bjc-* autogen."""
+    keep = []
+    for s in pending:
+        if "causal-all" not in s and not s.startswith("bjc-"):
+            keep.append(s)
+            continue
+        if s.startswith("bjc-") or "unified" in s:
+            keep.append(s)
+            continue
+        # Drop first-wave include/strict/apply/sanity (superseded by unified strict rule).
+        continue
+    return keep
+
+
+def climb_past_cutoff() -> bool:
+    from datetime import datetime
+
+    now = datetime.now(TOKYO)
+    return now.hour >= CLIMB_UNTIL_HOUR_JST
+
+
 def ensure_queue(state: dict) -> None:
     pending = [s for s in (state.get("queue") or []) if isinstance(s, str)]
+    pending = _drop_mismatched_causal(pending)
     front: list[str] = []
     sweeps: list[str] = []
+    climb: list[str] = []
+
+    # Priority: dual-protocol climb seeds first.
+    for s in PRIORITY_CLIMB:
+        if not setting_yaml(s).is_file() or protocol_ok(s):
+            continue
+        if s in pending:
+            pending.remove(s)
+        if s not in front:
+            front.append(s)
+
+    # Disk pickup: autogen overlays bjt-* (train) / bjc-* (causal_all).
+    for path in sorted((ROOT / "configs" / CITY).glob("bj[tc]-*.yaml")):
+        s = path.stem
+        if protocol_ok(s) or s in front or s in climb or s in pending:
+            continue
+        climb.append(s)
+
+    # Autogen when residual climb queue is thin (until 21:00 JST or STOP_AUTOGEN).
+    stop_autogen = (RESULTS / "STOP_AUTOGEN").is_file() or os.environ.get("BEIJING_STOP_AUTOGEN") == "1"
+    remaining_climb = [s for s in front + climb + pending if not protocol_ok(s) and setting_yaml(s).is_file()]
+    if climb_past_cutoff():
+        if not state.get("_climb_cutoff_logged"):
+            log(f"climb cutoff {CLIMB_UNTIL_HOUR_JST}:00 JST reached; not expanding autogen")
+            state["_climb_cutoff_logged"] = True
+    elif stop_autogen:
+        if not state.get("_autogen_stopped_logged"):
+            log("STOP_AUTOGEN set; not expanding Beijing climb autogen")
+            state["_autogen_stopped_logged"] = True
+    elif len(remaining_climb) < 10:
+        try:
+            from scripts.beijing_climb_autogen import generate_batch  # noqa: WPS433
+
+            created = []
+            for group in ("train", "causal_all"):
+                created.extend(generate_batch(group, max_new=12))
+            for s in created:
+                if s not in climb and s not in pending and setting_yaml(s).is_file() and not protocol_ok(s):
+                    climb.append(s)
+            if created:
+                log(f"beijing autogen created {len(created)}: {', '.join(created[:8])}...")
+                state["_beijing_autogen_batches"] = int(state.get("_beijing_autogen_batches") or 0) + 1
+        except Exception as exc:  # noqa: BLE001
+            log(f"beijing autogen skipped: {exc!r}")
 
     if setting_yaml(LEAD).is_file() and not protocol_ok(LEAD):
         if LEAD in pending:
             pending.remove(LEAD)
-        front.append(LEAD)
+        if LEAD not in front:
+            front.insert(0, LEAD)
 
     if protocol_ok(LEAD):
         for s in SWEEPS:
@@ -318,15 +399,18 @@ def ensure_queue(state: dict) -> None:
                 continue
             if s in pending:
                 pending.remove(s)
-            if s not in front and s not in sweeps:
+            if s not in front and s not in sweeps and s not in climb:
                 sweeps.append(s)
         if sweeps and not state.get("_sweeps_logged"):
             log(f"{LEAD} ok; unlocking {len(sweeps)} Tokyo-transfer lever sweeps")
             state["_sweeps_logged"] = True
 
-    # Drop already-ok leftovers.
-    pending = [s for s in pending if not protocol_ok(s) and setting_yaml(s).is_file()]
-    state["queue"] = front + sweeps + pending
+    # Drop already-ok leftovers and mismatched causal variants.
+    pending = _drop_mismatched_causal(
+        [s for s in pending if not protocol_ok(s) and setting_yaml(s).is_file()]
+    )
+    # Climb overlays lead; keep legacy sweeps behind.
+    state["queue"] = front + climb + sweeps + pending
 
 
 def launcher_out_path(setting: str) -> Path:
@@ -560,6 +644,10 @@ def main(argv: list[str] | None = None) -> int:
         if STOP.is_file():
             log("QUEUE_STOP present; exiting")
             return 0
+        if climb_past_cutoff() and not state.get("_climb_exit_logged"):
+            log(f"past {CLIMB_UNTIL_HOUR_JST}:00 JST; continuing to drain queue but no new autogen")
+            state["_climb_exit_logged"] = True
+            save_state(state)
         try:
             HEARTBEAT.write_text(tokyo_now() + "\n", encoding="utf-8")
             fill_once(state)

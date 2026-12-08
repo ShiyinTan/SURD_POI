@@ -446,51 +446,48 @@ def build_all_examples(splits, vocab, cfg, manifest_index=None, manifest_venues=
     manifest_venues = manifest_venues or {}
     context = cfg.get("test_context", "train")
     time_policy = cfg.get("causal_train_val_mode", "include_all")
-    apply_to_train = bool(cfg.get("causal_apply_to_train", False))
     context_by_user = None
+    # Which splits receive the shared context pool + time_policy.
+    widen_splits: set[str] = set()
+    shared_time_policy = "strict_time"
+    force_as_of = False
     if context == "train_val":
-        # Test histories may read train and validation. Train and validation examples stay inside their split.
+        # Test histories may read train and validation. Train/val stay inside their split.
         context_by_user = defaultdict(list)
         for order, split_name in ((0, "train"), (1, "validation")):
             for row in splits.get(split_name, []):
                 item = dict(row)
                 item["_split_order"] = order
                 context_by_user[_json_user(row["user_id"])].append(item)
-        test_time_policy = "strict_time"
+        widen_splits = {"test"}
+        shared_time_policy = "strict_time"
         force_as_of = False
     elif context == "causal_all":
-        # Signal tables are always causal_all for every split; history merge is optional.
+        # Unified protocol: every split uses the same history pool + same time_policy.
+        # Signal tables already attach signals_causal_all.npz for train/val/test.
         widen = bool(cfg.get("causal_widen_history", True))
         scope = cfg.get("causal_index_scope", "all")
-        context_by_user = None
         if widen:
             context_by_user = defaultdict(list)
-            # Match index scope for history pool (train-only sanity keeps trail-like merge).
             split_order = ((0, "train"),) if scope == "train" else ((0, "train"), (1, "validation"), (2, "test"))
             for order, split_name in split_order:
                 for row in splits.get(split_name, []):
                     item = dict(row)
                     item["_split_order"] = order
                     context_by_user[_json_user(row["user_id"])].append(item)
-        test_time_policy = time_policy if time_policy in ("strict_time", "include_all") else "include_all"
+            # Force the same rule on train/val/test whenever history is widened.
+            widen_splits = {"train", "validation", "test"}
+        shared_time_policy = time_policy if time_policy in ("strict_time", "include_all") else "strict_time"
         force_as_of = True
-    else:
-        test_time_policy = "strict_time"
-        force_as_of = False
     examples = {}
     stats = {}
     for split, rows in splits.items():
         use_context = None
         policy = "strict_time"
         force = False
-        if context_by_user is not None and split == "test":
+        if context_by_user is not None and split in widen_splits:
             use_context = context_by_user
-            policy = test_time_policy
-            force = force_as_of
-        elif context_by_user is not None and apply_to_train and split in ("train", "validation"):
-            # Matched train/val/test history pool (still strict_time on train/val).
-            use_context = context_by_user
-            policy = "strict_time"
+            policy = shared_time_policy
             force = force_as_of
         examples[split], stats[split] = build_split(
             rows,

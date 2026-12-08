@@ -48,7 +48,7 @@ class TestCausalAllContext(unittest.TestCase):
         base = cfg()
         self.assertEqual(base["test_context"], "train")
         self.assertEqual(base["causal_train_val_mode"], "include_all")
-        self.assertIs(base["causal_apply_to_train"], False)
+        self.assertIs(base["causal_apply_to_train"], True)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "s.yaml"
             path.write_text(
@@ -236,6 +236,38 @@ class TestCausalAllContext(unittest.TestCase):
         # Without widen, history is trail prefix only (venue 10), not train pool venue 12.
         self.assertIn(10, te["raw_poi"])
         self.assertNotIn(12, te["raw_poi"])
+
+
+    def test_unified_same_rule_train_and_test(self):
+        """With widen_history, train and test both merge all-split context under strict_time."""
+        config = cfg()
+        config["test_context"] = "causal_all"
+        config["causal_train_val_mode"] = "strict_time"
+        config["causal_widen_history"] = True
+        config["causal_apply_to_train"] = True
+        train_rows = [
+            row(1, 10, 0, trail="tr"),
+            row(1, 11, 1, trail="tr"),
+            row(2, 10, 0, trail="tr2"),
+            row(2, 12, 2, trail="tr2"),
+        ]
+        val_rows = [row(1, 12, 5, trail="va")]
+        test_rows = [row(1, 10, 10, trail="te"), row(1, 11, 11, trail="te")]
+        vocab = fit_city_vocab(train_rows, config)
+        examples, stats = build_all_examples(
+            {"train": train_rows, "validation": val_rows, "test": test_rows}, vocab, config
+        )
+        self.assertGreaterEqual(stats["test"]["n_closed"], 1)
+        self.assertGreaterEqual(stats["train"]["n_closed"], 1)
+        # A mid train target at hour 1 should not see val hour 5 under strict_time.
+        tr = [ex for ex in examples["train"] if "|tr|" in ex["event_key"]]
+        self.assertTrue(tr)
+        mid = tr[-1]
+        self.assertNotIn(12, mid["raw_poi"])
+        # Test target may see earlier other-split rows with time < target (val hour 5 < 11).
+        te = [ex for ex in examples["test"] if "|te|" in ex["event_key"]]
+        self.assertEqual(len(te), 1)
+        self.assertIn(12, te[0]["raw_poi"])
 
 
 if __name__ == "__main__":

@@ -148,6 +148,8 @@ def load_config(path):
         raise ValueError("causal_index_scope must be all or train")
     if "causal_widen_history" in cfg and not isinstance(cfg["causal_widen_history"], bool):
         raise ValueError("causal_widen_history must be true or false")
+    if "time_popularity_alpha" in cfg and float(cfg["time_popularity_alpha"]) < 0.0:
+        raise ValueError("time_popularity_alpha must be >= 0")
     if "remove_unseen_user_poi" in cfg and not isinstance(cfg["remove_unseen_user_poi"], bool):
         raise ValueError("remove_unseen_user_poi must be true or false")
     if cfg.get("select_by", "test") not in ("val", "test"):
