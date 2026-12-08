@@ -61,11 +61,34 @@ def prepare(cfg, splits, out_dir):
     prior = make_26d_prior_from_marginals(
         joint, vocab.n_poi, float(cfg["kappa_n"]), float(cfg["kappa_I"]), cutoff
     )
-    train_index = build_signal_index([splits["train"]], vocab, cfg["utc_offset_hours"], kind="train")
+    from src.data.signals import SPLIT_TEST, SPLIT_TRAIN, SPLIT_VAL
+
+    train_index = build_signal_index(
+        [splits["train"]],
+        vocab,
+        cfg["utc_offset_hours"],
+        kind="train",
+        split_ids=[SPLIT_TRAIN],
+    )
     save_signal_index(signal_index_path(out_dir, "train"), train_index)
     val_rows = splits.get("validation") or []
-    val_index = build_signal_index([splits["train"], val_rows], vocab, cfg["utc_offset_hours"], kind="train_val")
+    val_index = build_signal_index(
+        [splits["train"], val_rows],
+        vocab,
+        cfg["utc_offset_hours"],
+        kind="train_val",
+        split_ids=[SPLIT_TRAIN, SPLIT_VAL],
+    )
     save_signal_index(signal_index_path(out_dir, "train_val"), val_index)
+    test_rows = splits.get("test") or []
+    causal_index = build_signal_index(
+        [splits["train"], val_rows, test_rows],
+        vocab,
+        cfg["utc_offset_hours"],
+        kind="causal_all",
+        split_ids=[SPLIT_TRAIN, SPLIT_VAL, SPLIT_TEST],
+    )
+    save_signal_index(signal_index_path(out_dir, "causal_all"), causal_index)
     counts = train_poi_counts(examples["train"], vocab.n_poi)
     threshold = head_threshold(counts, cfg["head_quantile"])
     conflicts = trail_key_conflicts(splits)
@@ -95,10 +118,18 @@ def prepare(cfg, splits, out_dir):
         "n_prior_rows": int(prior["valid"].sum()),
         "vocab_fingerprint": vocab.fingerprint(),
         "test_context": cfg.get("test_context", "train"),
+        "causal_train_val_mode": cfg.get("causal_train_val_mode", "include_all"),
+        "causal_apply_to_train": bool(cfg.get("causal_apply_to_train", False)),
         "protocol": cfg.get("protocol", "sthgcn"),
         "remove_unseen_user_poi": bool(cfg.get("remove_unseen_user_poi", True)),
         "select_by": cfg.get("select_by", "test"),
         "select_metric": cfg.get("select_metric", "recall@1"),
+        "comparability_note": (
+            "causal_all is not strictly comparable to train-only protocol; "
+            "closer to STHGCN static all-trajectory graph"
+            if cfg.get("test_context") == "causal_all"
+            else None
+        ),
     }
     save_vocab(out_dir / "vocab.json", vocab)
     save_examples(out_dir / "examples.pt", examples, vocab.fingerprint())

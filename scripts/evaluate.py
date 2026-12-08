@@ -71,13 +71,18 @@ def load_for_eval(data_dir, ckpt_path):
 def _attach_for_split(model, data_dir, cfg, split):
     if not signal_index_needed(cfg):
         return None
-    kind = "train"
-    if split == "test" and cfg.get("test_context", "train") == "train_val":
-        kind = "train_val"
+    from src.data.signals import resolve_signal_kind
+
+    kind = resolve_signal_kind(cfg, split)
     path = signal_index_path(data_dir, kind)
     if not path.is_file():
         raise FileNotFoundError(f"missing {path.name}; run prepare.py again for this city")
-    model.attach_signals(load_signal_index(path, kind=kind))
+    index = load_signal_index(path, kind=kind)
+    if kind == "causal_all":
+        index.set_query_policy(cfg.get("causal_train_val_mode", "include_all"))
+    else:
+        index.set_query_policy("strict_time")
+    model.attach_signals(index)
     return path.name
 
 
@@ -111,7 +116,14 @@ def evaluate(data_dir, ckpt_path, split):
         "known_user_note": "known_user is the provider mask (a usable user vector). user_vector_coverage is that mask's mean.",
         "signal_index": signal_index,
         "test_context": cfg.get("test_context", "train"),
+        "causal_train_val_mode": cfg.get("causal_train_val_mode", "include_all"),
+        "causal_apply_to_train": bool(cfg.get("causal_apply_to_train", False)),
         "select_by": cfg.get("select_by", "val"),
+        "comparability_note": (
+            "not strictly comparable to train-only protocol; closer to STHGCN static all-trajectory graph"
+            if cfg.get("test_context") == "causal_all"
+            else None
+        ),
     }
     return report
 

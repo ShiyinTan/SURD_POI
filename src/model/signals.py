@@ -20,6 +20,9 @@ def scale_name(flag):
 
 def _add_origin(origin, kind):
     # The train index already stores train visits. train_val also stores validation.
+    # causal_all stores every split; window rows must not be double-counted.
+    if kind == "causal_all":
+        return False
     if kind == "train_val":
         return int(origin) == ORIGIN_CURRENT
     return int(origin) != ORIGIN_TRAIN

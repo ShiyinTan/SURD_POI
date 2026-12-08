@@ -137,8 +137,13 @@ def load_config(path):
             raise ValueError("embed_topk must be an integer >= 1")
     if "loc_cell_deg" in cfg and float(cfg["loc_cell_deg"]) <= 0.0:
         raise ValueError("loc_cell_deg must be positive")
-    if cfg.get("test_context", "train") not in ("train", "train_val"):
-        raise ValueError("test_context must be train or train_val")
+    if cfg.get("test_context", "train") not in ("train", "train_val", "causal_all"):
+        raise ValueError("test_context must be train, train_val, or causal_all")
+    mode = cfg.get("causal_train_val_mode", "include_all")
+    if mode not in ("strict_time", "include_all"):
+        raise ValueError("causal_train_val_mode must be strict_time or include_all")
+    if "causal_apply_to_train" in cfg and not isinstance(cfg["causal_apply_to_train"], bool):
+        raise ValueError("causal_apply_to_train must be true or false")
     if "remove_unseen_user_poi" in cfg and not isinstance(cfg["remove_unseen_user_poi"], bool):
         raise ValueError("remove_unseen_user_poi must be true or false")
     if cfg.get("select_by", "test") not in ("val", "test"):

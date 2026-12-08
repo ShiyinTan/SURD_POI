@@ -295,26 +295,48 @@ def _copy_event(event, split_order):
     return copied
 
 
-def merge_context_history(trail_events, target_index, context_rows):
-    """Train and validation check-ins before the target, then this trail's own prefix.
+def merge_context_history(trail_events, target_index, context_rows, *, time_policy="strict_time"):
+    """Merge extra check-ins into this trail's prefix before the target.
 
     The returned list ends with a copy of the target so tie checks can use the same
-    window rule as a normal trail. Context events at the target time are left out.
+    window rule as a normal trail.
+
+    time_policy:
+      - strict_time: keep context rows with time < target_time only
+      - include_all: keep *all* train/val context rows (any time) plus any other
+        context rows with time < target_time (typically earlier test-period visits)
     """
     target = trail_events[target_index]
     target_time = target["time"]
     merged = []
     for event in context_rows:
-        if event["time"] < target_time:
-            merged.append(_copy_event(event, event.get("_split_order", 0)))
+        order = int(event.get("_split_order", 0))
+        # train=0, validation=1, test/other=2+
+        is_train_val = order <= 1
+        if time_policy == "include_all" and is_train_val:
+            merged.append(_copy_event(event, order))
+        elif event["time"] < target_time:
+            merged.append(_copy_event(event, order))
     for event in trail_events[:target_index]:
-        merged.append(_copy_event(event, 2))
+        if event["time"] < target_time:
+            merged.append(_copy_event(event, 2))
     merged.sort(key=lambda event: (event["time"], int(event.get("_split_order", 2)), int(event["source_index"])))
     deduped, _dropped = drop_exact_duplicates(merged)
     return deduped + [_copy_event(target, 2)]
 
 
-def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, context_by_user=None):
+def build_split(
+    rows,
+    split,
+    vocab,
+    cfg,
+    manifest_index,
+    manifest_venues=None,
+    context_by_user=None,
+    *,
+    time_policy="strict_time",
+    force_as_of_before_target=False,
+):
     manifest_venues = manifest_venues or {}
     # Match Massive-STEPS STHGCN remove_unseen_user_poi: drop eval samples whose user
     # or target POI is absent from train. Train defines the vocab, so this only bites val/test.
@@ -364,7 +386,12 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, c
             if context_by_user is None:
                 history = events[window_start:target_index]
             else:
-                sequence = merge_context_history(events, target_index, context_by_user.get(user_id, []))
+                sequence = merge_context_history(
+                    events,
+                    target_index,
+                    context_by_user.get(user_id, []),
+                    time_policy=time_policy,
+                )
                 local_target = len(sequence) - 1
                 window_start = max(0, local_target - int(cfg["max_history"]))
                 if not cfg["trust_row_order"] and depends_on_tie(local_target, window_start, tie_spans(sequence)):
@@ -372,13 +399,28 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, c
                     continue
                 history = sequence[window_start:local_target]
                 origins = [int(event.get("_split_order", 2)) for event in history]
+            if not history:
+                stats["n_tie_excluded"] += 1
+                continue
+            as_of_time = history[-1]["time"]
+            if force_as_of_before_target:
+                # Signals see everything with unix <= target_unix-1 (target excluded).
+                as_of_time = target["time"]
+                # make_example converts via to_unix; pass a one-second-earlier stamp by
+                # storing target_time and letting the caller adjust — use history last
+                # when it is already < target, else keep last history time.
+                if as_of_time >= target["time"]:
+                    # include_all may place train/val after target in the window; clamp
+                    # as_of to the latest history event strictly before target when any.
+                    before = [event["time"] for event in history if event["time"] < target["time"]]
+                    as_of_time = before[-1] if before else history[-1]["time"]
             example = make_example(
                 history=history,
                 vocab=vocab,
                 uid_raw=user_id,
                 y=vocab.output_id(target["venue_id"]),
                 event_key=f"{cfg['city']}|{split}|{user_id}|{trail_id}|{target_index}",
-                as_of=history[-1]["time"],
+                as_of=as_of_time,
                 target_time=target["time"],
                 offset_hours=offset,
                 split=split,
@@ -386,6 +428,9 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, c
                 target_index=target_index,
                 origins=origins,
             )
+            if force_as_of_before_target:
+                # Override unix as_of to target_unix - 1 so signal tables exclude the label.
+                example["as_of"] = int(example["target_time"]) - 1
             examples.append(example)
     stats["n_closed"] = len(examples)
     # Coverage denominator: requested targets that are ordered and agree with the manifest.
@@ -399,8 +444,11 @@ def build_split(rows, split, vocab, cfg, manifest_index, manifest_venues=None, c
 def build_all_examples(splits, vocab, cfg, manifest_index=None, manifest_venues=None):
     manifest_index = manifest_index or {}
     manifest_venues = manifest_venues or {}
+    context = cfg.get("test_context", "train")
+    time_policy = cfg.get("causal_train_val_mode", "include_all")
+    apply_to_train = bool(cfg.get("causal_apply_to_train", False))
     context_by_user = None
-    if cfg.get("test_context", "train") == "train_val":
+    if context == "train_val":
         # Test histories may read train and validation. Train and validation examples stay inside their split.
         context_by_user = defaultdict(list)
         for order, split_name in ((0, "train"), (1, "validation")):
@@ -408,9 +456,36 @@ def build_all_examples(splits, vocab, cfg, manifest_index=None, manifest_venues=
                 item = dict(row)
                 item["_split_order"] = order
                 context_by_user[_json_user(row["user_id"])].append(item)
+        test_time_policy = "strict_time"
+        force_as_of = False
+    elif context == "causal_all":
+        # All splits contribute context rows; visibility is gated by time_policy.
+        context_by_user = defaultdict(list)
+        for order, split_name in ((0, "train"), (1, "validation"), (2, "test")):
+            for row in splits.get(split_name, []):
+                item = dict(row)
+                item["_split_order"] = order
+                context_by_user[_json_user(row["user_id"])].append(item)
+        test_time_policy = time_policy if time_policy in ("strict_time", "include_all") else "include_all"
+        force_as_of = True
+    else:
+        test_time_policy = "strict_time"
+        force_as_of = False
     examples = {}
     stats = {}
     for split, rows in splits.items():
+        use_context = None
+        policy = "strict_time"
+        force = False
+        if context_by_user is not None and split == "test":
+            use_context = context_by_user
+            policy = test_time_policy
+            force = force_as_of
+        elif context_by_user is not None and apply_to_train and split in ("train", "validation"):
+            # Optional: same causal_all pool for train/val targets (still strict_time).
+            use_context = context_by_user
+            policy = "strict_time"
+            force = force_as_of
         examples[split], stats[split] = build_split(
             rows,
             split,
@@ -418,7 +493,9 @@ def build_all_examples(splits, vocab, cfg, manifest_index=None, manifest_venues=
             cfg,
             manifest_index,
             manifest_venues,
-            context_by_user=context_by_user if split == "test" else None,
+            context_by_user=use_context,
+            time_policy=policy,
+            force_as_of_before_target=force,
         )
     return examples, stats
 

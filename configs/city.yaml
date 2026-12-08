@@ -139,8 +139,18 @@ ppr_iters: 10
 trans_decay_hours: 24
 user_multihop_hops: 2
 # Test examples only. train = the test trail. train_val = that trail plus the user's
-# train and validation check-ins before the target. Test signal tables follow this switch.
+# train and validation check-ins before the target. causal_all = all splits in the
+# signal tables / history pool with as_of causality (own setting only; default stays train).
+# Test signal tables follow this switch.
 test_context: train
+# Only read when test_context=causal_all. include_all = test history/signals always see
+# every train+val row (even if time >= target) plus earlier test-period rows; strict_time
+# = every source gated by time < target. Massive-STEPS cities are usually global-chrono
+# so the two agree for train+val; keep both for honesty.
+causal_train_val_mode: include_all
+# When true with causal_all, train/val targets also read the all-split context pool
+# (still strict_time). Default false: train/val keep trail-prefix history.
+causal_apply_to_train: false
 # Drop val/test samples whose user or target POI is absent from train (STHGCN remove_unseen_user_poi).
 remove_unseen_user_poi: true
 # Protocol tag written into run.json / climb_history so old-protocol runs stay distinguishable.
