@@ -10,6 +10,7 @@ Does not kill other-city jobs. Stop with: touch results/beijing/QUEUE_STOP
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
