@@ -118,6 +118,8 @@ def evaluate(data_dir, ckpt_path, split):
         "test_context": cfg.get("test_context", "train"),
         "causal_train_val_mode": cfg.get("causal_train_val_mode", "include_all"),
         "causal_apply_to_train": bool(cfg.get("causal_apply_to_train", False)),
+        "causal_index_scope": cfg.get("causal_index_scope", "all"),
+        "causal_widen_history": bool(cfg.get("causal_widen_history", True)),
         "select_by": cfg.get("select_by", "val"),
         "comparability_note": (
             "not strictly comparable to train-only protocol; closer to STHGCN static all-trajectory graph"

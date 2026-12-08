@@ -459,13 +459,19 @@ def build_all_examples(splits, vocab, cfg, manifest_index=None, manifest_venues=
         test_time_policy = "strict_time"
         force_as_of = False
     elif context == "causal_all":
-        # All splits contribute context rows; visibility is gated by time_policy.
-        context_by_user = defaultdict(list)
-        for order, split_name in ((0, "train"), (1, "validation"), (2, "test")):
-            for row in splits.get(split_name, []):
-                item = dict(row)
-                item["_split_order"] = order
-                context_by_user[_json_user(row["user_id"])].append(item)
+        # Signal tables are always causal_all for every split; history merge is optional.
+        widen = bool(cfg.get("causal_widen_history", True))
+        scope = cfg.get("causal_index_scope", "all")
+        context_by_user = None
+        if widen:
+            context_by_user = defaultdict(list)
+            # Match index scope for history pool (train-only sanity keeps trail-like merge).
+            split_order = ((0, "train"),) if scope == "train" else ((0, "train"), (1, "validation"), (2, "test"))
+            for order, split_name in split_order:
+                for row in splits.get(split_name, []):
+                    item = dict(row)
+                    item["_split_order"] = order
+                    context_by_user[_json_user(row["user_id"])].append(item)
         test_time_policy = time_policy if time_policy in ("strict_time", "include_all") else "include_all"
         force_as_of = True
     else:
@@ -482,7 +488,7 @@ def build_all_examples(splits, vocab, cfg, manifest_index=None, manifest_venues=
             policy = test_time_policy
             force = force_as_of
         elif context_by_user is not None and apply_to_train and split in ("train", "validation"):
-            # Optional: same causal_all pool for train/val targets (still strict_time).
+            # Matched train/val/test history pool (still strict_time on train/val).
             use_context = context_by_user
             policy = "strict_time"
             force = force_as_of

@@ -150,7 +150,15 @@ test_context: train
 causal_train_val_mode: include_all
 # When true with causal_all, train/val targets also read the all-split context pool
 # (still strict_time). Default false: train/val keep trail-prefix history.
+# Note: signal *tables* already attach signals_causal_all.npz for every split when
+# test_context=causal_all; this flag only widens example history for train/val.
 causal_apply_to_train: false
+# causal_all only. all = index train+val+test (default). train = index train rows
+# only (sanity: causal_all code path with train-only counts).
+causal_index_scope: all
+# causal_all only. true = merge multi-split history into test (and train/val if
+# causal_apply_to_train). false = trail-prefix history only (sanity / ablation).
+causal_widen_history: true
 # Drop val/test samples whose user or target POI is absent from train (STHGCN remove_unseen_user_poi).
 remove_unseen_user_poi: true
 # Protocol tag written into run.json / climb_history so old-protocol runs stay distinguishable.

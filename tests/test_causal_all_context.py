@@ -195,5 +195,48 @@ class TestCausalAllContext(unittest.TestCase):
             self.assertTrue(np.any(index.split == SPLIT_TEST))
 
 
+    def test_sanity_train_scope_matches_train_index(self):
+        """causal_index_scope=train + strict_time ≈ train-only signal counts."""
+        config = cfg()
+        config["test_context"] = "causal_all"
+        config["causal_train_val_mode"] = "strict_time"
+        config["causal_index_scope"] = "train"
+        config["causal_widen_history"] = False
+        config["causal_apply_to_train"] = False
+        config["use_popularity"] = True
+        # Keep test/val venues inside train vocab for closed coverage.
+        train_rows = [
+            row(1, 10, 0, trail="a"),
+            row(1, 11, 1, trail="a"),
+            row(1, 12, 2, trail="a"),
+            row(2, 10, 3, trail="b"),
+        ]
+        val_rows = [row(1, 11, 10, trail="a")]
+        test_rows = [
+            row(1, 10, 20, trail="t"),
+            row(1, 11, 21, trail="t"),
+        ]
+        vocab = fit_city_vocab(train_rows, config)
+        train_index = build_signal_index(
+            [train_rows], vocab, config["utc_offset_hours"], kind="train", split_ids=[SPLIT_TRAIN]
+        )
+        causal = build_signal_index(
+            [train_rows], vocab, config["utc_offset_hours"], kind="causal_all", split_ids=[SPLIT_TRAIN]
+        )
+        causal.set_query_policy("strict_time")
+        as_of = int(train_index.time[-1])
+        np.testing.assert_allclose(
+            train_index.log_popularity(as_of), causal.log_popularity(as_of), rtol=0, atol=0
+        )
+        examples, stats = build_all_examples(
+            {"train": train_rows, "validation": val_rows, "test": test_rows}, vocab, config
+        )
+        self.assertGreaterEqual(stats["test"]["n_closed"], 1)
+        te = examples["test"][0]
+        # Without widen, history is trail prefix only (venue 10), not train pool venue 12.
+        self.assertIn(10, te["raw_poi"])
+        self.assertNotIn(12, te["raw_poi"])
+
+
 if __name__ == "__main__":
     unittest.main()

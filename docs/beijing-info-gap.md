@@ -56,10 +56,15 @@ Path on lab: `Massive-STEPS/Spatio-Temporal-Hypergraph-Model/` (STD Beijing via 
 - **Do not** turn city defaults into full-split static HG; `causal_all` stays **opt-in only**.
 - **Implemented (PR #52, branch `cursor/causal-all-context-ce90`):** `test_context: causal_all` + `causal_train_val_mode` + unit tests (`tests/test_causal_all_context.py`).
 - **Comparability label (required on results / settings notes):** *not strictly comparable to train-only protocol; closer to STHGCN static all-trajectory graph*.
-- **Beijing GPU3 (2026-12-08 JST):** first `causal_all` wave finished; seeds 1–3 still queued. **Label: not strictly comparable to train-only; closer to STHGCN static all-trajectory graph.**
+- **Beijing GPU3 (2026-12-08 JST):** first `causal_all` wave finished (`causal_apply_to_train: false`). **Label: not strictly comparable to train-only; closer to STHGCN static all-trajectory graph.**
   - `…-catcat-l01-causal-all-include`: **0.3409 / 0.5227 / 0.4385** → **−24.7% / −18.3% / −20.6%** vs STHGCN
   - `…-catcat-l01-causal-all-strict`: **0.3636 / 0.5455 / 0.4638** → **−19.7% / −14.8% / −16.0%**
   - `…-core-l2-b96-causal-all-include`: **0.3523 / 0.5341 / 0.4466** → **−22.2% / −16.5% / −19.1%**
+- **Diagnosis (why weaker than train-only):**
+  1. All first-wave yamls had **`causal_apply_to_train: false`** → train/val **history** stayed trail-prefix while test history was widened (history mismatch).
+  2. Signal **NPZ was already shared**: `resolve_signal_kind` attaches `signals_causal_all.npz` to train/val/test whenever `test_context=causal_all` (not a train-npz vs test-all-split table split).
+  3. **Scale drift:** causal_all table has 1364 events vs train 1044; under `include_all`, mid-train `as_of` still sees **all train+val** rows → larger raw/`log1p` popularity & transition mass than train-only. Features stay `log1p(count)` × learned scale (no extra L1/row-norm on popularity/catcat); scales can adapt but init=1 sees a shifted distribution.
+  4. Follow-ups queued: **matched** `*-apply` (`causal_apply_to_train: true`, include+strict, catcat+core, seeds) and **sanity** `…-causal-all-sanity-train` (`causal_index_scope: train`, `causal_widen_history: false`) expecting ≈0.4318.
 - Live Acc@1-best under **train-only** protocol remains `ig-catcat-l01` **0.4318 / 0.5568 / 0.4964** → **−4.7% / −13.0% / −10.1%** vs STHGCN (still the fair climb leader).
 - Prior `train_val` only: `core-l2-testctx-trainval` Acc@1 **0.3977** (−12.2%); `b96-testctx` **0.4091** (−9.7%).
 

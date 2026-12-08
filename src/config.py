@@ -144,6 +144,10 @@ def load_config(path):
         raise ValueError("causal_train_val_mode must be strict_time or include_all")
     if "causal_apply_to_train" in cfg and not isinstance(cfg["causal_apply_to_train"], bool):
         raise ValueError("causal_apply_to_train must be true or false")
+    if cfg.get("causal_index_scope", "all") not in ("all", "train"):
+        raise ValueError("causal_index_scope must be all or train")
+    if "causal_widen_history" in cfg and not isinstance(cfg["causal_widen_history"], bool):
+        raise ValueError("causal_widen_history must be true or false")
     if "remove_unseen_user_poi" in cfg and not isinstance(cfg["remove_unseen_user_poi"], bool):
         raise ValueError("remove_unseen_user_poi must be true or false")
     if cfg.get("select_by", "test") not in ("val", "test"):

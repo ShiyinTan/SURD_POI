@@ -81,12 +81,20 @@ def prepare(cfg, splits, out_dir):
     )
     save_signal_index(signal_index_path(out_dir, "train_val"), val_index)
     test_rows = splits.get("test") or []
+    # causal_index_scope=train builds the same code-path kind with train-only rows
+    # (sanity: should match signals_train counts under strict_time).
+    if cfg.get("causal_index_scope", "all") == "train":
+        causal_groups = [splits["train"]]
+        causal_split_ids = [SPLIT_TRAIN]
+    else:
+        causal_groups = [splits["train"], val_rows, test_rows]
+        causal_split_ids = [SPLIT_TRAIN, SPLIT_VAL, SPLIT_TEST]
     causal_index = build_signal_index(
-        [splits["train"], val_rows, test_rows],
+        causal_groups,
         vocab,
         cfg["utc_offset_hours"],
         kind="causal_all",
-        split_ids=[SPLIT_TRAIN, SPLIT_VAL, SPLIT_TEST],
+        split_ids=causal_split_ids,
     )
     save_signal_index(signal_index_path(out_dir, "causal_all"), causal_index)
     counts = train_poi_counts(examples["train"], vocab.n_poi)
@@ -120,6 +128,8 @@ def prepare(cfg, splits, out_dir):
         "test_context": cfg.get("test_context", "train"),
         "causal_train_val_mode": cfg.get("causal_train_val_mode", "include_all"),
         "causal_apply_to_train": bool(cfg.get("causal_apply_to_train", False)),
+        "causal_index_scope": cfg.get("causal_index_scope", "all"),
+        "causal_widen_history": bool(cfg.get("causal_widen_history", True)),
         "protocol": cfg.get("protocol", "sthgcn"),
         "remove_unseen_user_poi": bool(cfg.get("remove_unseen_user_poi", True)),
         "select_by": cfg.get("select_by", "test"),

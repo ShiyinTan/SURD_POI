@@ -140,7 +140,13 @@ def signal_index_path(data_dir, kind):
 
 
 def resolve_signal_kind(cfg, split):
-    """Which prepared signal table a split should attach."""
+    """Which prepared signal table a split should attach.
+
+    When test_context=causal_all, *every* split (train/val/test) attaches
+    signals_causal_all.npz. causal_apply_to_train only widens example history;
+    it does not switch the NPZ. Counts still differ by as_of / query_policy
+    (include_all always exposes train+val rows → larger log1p mass than train-only).
+    """
     context = cfg.get("test_context", "train")
     if context == "causal_all":
         return "causal_all"
@@ -480,7 +486,7 @@ class SignalIndex:
             feat[known] = np.log1p(cat_counts[self.poi_category[known]])
             return feat
 
-        return self._memo(("cctr", int(as_of), int(category)), build)
+        return self._memo(("cctr", self.query_policy, int(as_of), int(category)), build)
 
     def user_category_transition_counts(self, uid, as_of, category):
         """How often this user arrived at each POI after leaving a POI of `category`.
