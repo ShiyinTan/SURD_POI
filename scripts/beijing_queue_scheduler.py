@@ -432,37 +432,25 @@ def setting_terminal(setting: str) -> bool:
     return True
 
 
+def is_seed_scan_setting(setting: str) -> bool:
+    """True for multi-seed / seed-wave / nonzero-seed scan names (retired climb mode)."""
+    if not setting:
+        return False
+    if setting.startswith(("bjt-ms-", "bjc-ms-")) or "topseed" in setting:
+        return True
+    if "-wave" in setting and "-seed-" in setting:
+        return True
+    m = re.search(r"-seed-?(\d+)$", setting) or re.search(r"-seed(\d+)$", setting)
+    if m and int(m.group(1)) != 0:
+        return True
+    return False
+
+
 def pack_batch(settings: list[str], running: dict) -> list[str]:
-    """Pack consecutive seed-only / bjt-ms siblings into one batch seat job."""
+    """One setting per GPU seat — seed packing retired (explore methods, seed=0)."""
     if not settings:
         return []
-    head = settings[0]
-    batch = [head]
-    # pack following queue items that are seed siblings of head
-    def base_key(s: str) -> str:
-        m = re.match(r"^bjt-ms-(.+)-s\d+$", s)
-        if m:
-            return "ms:" + m.group(1)
-        m = re.match(r"^(.+)-seed-?\d+$", s)
-        if m:
-            return "seed:" + m.group(1)
-        m = re.match(r"^(.+)-s\d+$", s)
-        if m and "topseed" in s:
-            return "top:" + m.group(1)
-        return s
-
-    key = base_key(head)
-    if key == head:
-        return [head]
-    for s in settings[1:]:
-        if s in running:
-            continue
-        if base_key(s) != key:
-            break
-        batch.append(s)
-        if len(batch) >= 4:
-            break
-    return batch
+    return [settings[0]]
 
 
 def protocol_ok(setting: str) -> bool:
@@ -583,8 +571,10 @@ def ensure_queue(state: dict) -> None:
     front: list[str] = []
     climb: list[str] = []
 
-    # Priority Acc@5/NDCG stack on TRAIN_LEAD baseline.
+    # Priority Acc@5/NDCG stack on TRAIN_LEAD baseline (skip retired seed-scan names).
     for s in PRIORITY_CLIMB:
+        if is_seed_scan_setting(s):
+            continue
         if not setting_yaml(s).is_file() or protocol_ok(s):
             continue
         if s in pending:
@@ -592,9 +582,11 @@ def ensure_queue(state: dict) -> None:
         if s not in front:
             front.append(s)
 
-    # Disk pickup: bjt-* train / bjc-* causal overlays.
+    # Disk pickup: bjt-* train / bjc-* causal overlays (method candidates; not seed scans).
     for path in sorted((ROOT / "configs" / CITY).glob("bj[tc]-*.yaml")):
         s = path.stem
+        if is_seed_scan_setting(s):
+            continue
         if protocol_ok(s) or s in front or s in climb or s in pending:
             continue
         climb.append(s)
@@ -635,21 +627,18 @@ def ensure_queue(state: dict) -> None:
     front = [s for s in front if not _is_a5_first_name(s)]
     climb = [s for s in climb if not _is_a5_first_name(s)]
     pending = [s for s in pending if not _is_a5_first_name(s)]
-    # multiseed front: unfinished bjt-ms-* verifies before other climb
-    try:
-        from scripts.beijing_multiseed_board import prioritize_seed_queue, ensure_seed_yamls
-        created = ensure_seed_yamls()
-        for s in created:
-            if s not in front and setting_yaml(s).is_file() and not protocol_ok(s):
-                front.insert(0, s)
-        merged = front + climb + pending
-        state["queue"] = prioritize_seed_queue(merged, created)
-        log(f"multiseed front created={len(created)}")
-    except Exception as exc:  # noqa: BLE001
-        log(f"multiseed front skipped: {exc!r}")
-        # drop terminal failures
-        merged = [s for s in (front + climb + pending) if not protocol_ok(s)]
-        state["queue"] = merged
+    # Multiseed board / seed packing retired — explore distinct methods at seed=0.
+    merged = [
+        s
+        for s in (front + climb + pending)
+        if not protocol_ok(s) and not is_seed_scan_setting(s)
+    ]
+    dropped_seeds = [
+        s for s in (front + climb + pending) if is_seed_scan_setting(s) and not protocol_ok(s)
+    ]
+    if dropped_seeds:
+        log(f"dropped seed-scan queue items n={len(dropped_seeds)}")
+    state["queue"] = merged
     # Real-time schedule log: every setting that is (now) queued.
     try:
         n = schedule_log.mark_queued(
@@ -913,12 +902,12 @@ def write_climb_progress_md() -> Path:
 
     # Strategy families currently in play (from scheduler constants / prefixes).
     strategies = [
-        f"train lead: `{TRAIN_LEAD}`",
+        f"train lead fallback: `{TRAIN_LEAD}`; Acc@1-best base preferred by autogen",
         f"causal lead: `{CAUSAL_LEAD}`",
-        "Tokyo-transfer (`tt-*`) lever sweeps under STHGCN protocol",
-        "timed autogen waves when queue dry (`beijing_climb_autogen`)",
-        "pack seed-only overlays into one GPU seat (`beijing_batch_worker`)",
-        "MAX_SURD_JOBS_PER_GPU=3; POLL_SEC=0.5; archive→delete setting dirs after finish",
+        "seed fixed to **0** — no multi-seed verify / seed packing / seed-scan waves",
+        "autogen prioritizes distinct methods/structures (signals, fusion, arch, graph); hyperparams minority",
+        "one setting per GPU seat; MAX_SURD_JOBS_PER_GPU=3; POLL_SEC=0.5; archive→delete after finish",
+        "schedule_log.csv records queue/start/end (Asia/Tokyo)",
     ]
 
     findings: list[str] = []
@@ -943,8 +932,8 @@ def write_climb_progress_md() -> Path:
         ))
     else:
         findings.append(
-            "尚未出现 mean/ensemble 级 FULL 超过 STHGCN(0.453/0.640/0.552)；"
-            "单次 Acc@1≥0.453 也不算真正击败"
+            "尚未 FULL 超过 STHGCN(0.453/0.640/0.552)；"
+            "当前以 Acc@1 为主优化，但仍需抬 Acc@5/NDCG@5"
         )
     # Top gap metrics
     if ranked:
@@ -958,10 +947,10 @@ def write_climb_progress_md() -> Path:
         )
 
     gaps = [
-        "多 seed mean / ensemble Acc@1（真正击败标准）多数 setting 尚未齐套",
+        "新方法（contrastive / mixup / SWA / label smoothing 等）多数尚未落地代码",
+        "FULL 超过 STHGCN 仍缺；Acc@5 / NDCG@5 明显落后于 Acc@1",
         "Osaka / 其他城市本调度器不碰；跨城迁移证据仍缺",
-        "删除 setting 目录后，细节只能靠 climb_history.csv；旧 run.json 不可再读",
-        "若 climb_history 缺列或旧 schema 未 normalize，进度表可能低估",
+        "删除 setting 目录后，细节只能靠 climb_history.csv + schedule_log.csv",
     ]
 
     now = datetime.now(TOKYO).strftime("%Y-%m-%d %H:%M Asia/Tokyo")
@@ -973,7 +962,7 @@ def write_climb_progress_md() -> Path:
         "## Targets",
         "",
         "STHGCN Beijing: **Acc@1 ≥ 0.453**, **Acc@5 ≥ 0.640**, **NDCG@5 ≥ 0.552**.",
-        "True beat only if mean/ensemble ≥ those targets (single lucky seed ≠ win).",
+        "Climb uses **seed=0** only; beat = single-run metrics under STHGCN protocol (no seed ensemble).",
         "",
         "## Live status",
         "",
@@ -1205,14 +1194,20 @@ def fill_once(state: dict) -> None:
             cand = [
                 s
                 for s in state["queue"]
-                if s not in running and not protocol_ok(s) and setting_yaml(s).is_file()
+                if s not in running
+                and not protocol_ok(s)
+                and not is_seed_scan_setting(s)
+                and setting_yaml(s).is_file()
             ]
             if not cand:
                 ensure_queue(state)
                 cand = [
                     s
                     for s in state["queue"]
-                    if s not in running and not protocol_ok(s) and setting_yaml(s).is_file()
+                    if s not in running
+                    and not protocol_ok(s)
+                    and not is_seed_scan_setting(s)
+                    and setting_yaml(s).is_file()
                 ]
             if not cand:
                 break
