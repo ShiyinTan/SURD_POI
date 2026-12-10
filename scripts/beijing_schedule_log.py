@@ -316,6 +316,37 @@ def mark_ended(
     _with_locked_rows(path, mutate)
 
 
+def abort_matching(
+    predicate,
+    *,
+    path: Path | None = None,
+    when: str | None = None,
+) -> list[str]:
+    """Mark rows matching predicate as aborted (fill end). Returns setting names."""
+    path = path or default_path()
+    when = when or tokyo_now()
+    aborted: list[str] = []
+
+    def mutate(rows: dict[str, dict[str, str]]):
+        for setting, row in list(rows.items()):
+            try:
+                if not predicate(setting, row):
+                    continue
+            except Exception:
+                continue
+            if (row.get("status") or "") in {STATUS_DONE, STATUS_ABORTED}:
+                # still force aborted for seed scans even if previously done? user asked abort seed entries
+                pass
+            row["status"] = STATUS_ABORTED
+            if not row.get("end"):
+                row["end"] = when
+            aborted.append(setting)
+        return True
+
+    _with_locked_rows(path, mutate)
+    return aborted
+
+
 def reconcile_orphans(
     live_settings: Iterable[str],
     *,

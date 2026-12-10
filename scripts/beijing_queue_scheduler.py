@@ -43,10 +43,12 @@ CFG_DIR = ROOT / "configs" / "beijing"
 PYTHON = sys.executable
 CITY = "beijing"
 GPUS = (0, 1, 2, 3)  # Beijing owns all GPUs
-POLL_SEC = 0.5
-QUEUE_FLOOR = 60
+POLL_SEC = 0.2
+QUEUE_FLOOR = 240  # keep method candidates far above 12 seats
 PROGRESS_SEC = 900  # rewrite climb_progress.md every 15 min
 PROGRESS_MD = RESULTS / "climb_progress.md"
+SEAT_SLOTS = (0, 1, 2)  # 3 resident workers per GPU → 12 seats
+USE_SEAT_WORKERS = True  # resident claim loop; avoids per-job spawn latency
 _CLIMB_OK_CACHE: set[str] | None = None
 _CLIMB_OK_MTIME: float | None = None
 _CLIMB_DONE_CACHE: set[str] | None = None
@@ -602,7 +604,7 @@ def ensure_queue(state: dict) -> None:
             import scripts.beijing_climb_autogen as _autogen
 
             _autogen = importlib.reload(_autogen)
-            need = max(24, QUEUE_FLOOR - len(remaining))
+            need = max(48, QUEUE_FLOOR - len(remaining))
             created = []
             for group in ("train",):
                 created.extend(_autogen.generate_never_dry(group, max_new=need))
@@ -905,10 +907,10 @@ def write_climb_progress_md() -> Path:
     strategies = [
         f"train lead fallback: `{TRAIN_LEAD}`; Acc@1-best base preferred by autogen",
         f"causal lead: `{CAUSAL_LEAD}`",
-        "seed fixed to **0** — no multi-seed verify / seed packing / seed-scan waves",
-        "autogen prioritizes distinct methods/structures (signals, fusion, arch, graph); hyperparams minority",
-        "one setting per GPU seat; MAX_SURD_JOBS_PER_GPU=3; POLL_SEC=0.5; archive→delete after finish",
-        "schedule_log.csv records queue/start/end (Asia/Tokyo)",
+        "seed fixed to **0** — seed-scan / bjt-ms / wave-seed aborted & removed",
+        "autogen prioritizes distinct methods/structures; hyperparams minority; queue floor ≥240",
+        "12 resident seat workers (3/GPU) claim tasks; prepared fingerprint cache; POLL_SEC=0.2",
+        "schedule_log.csv: setting,schedule,start,end,gpu,status,seed,schedule_pid,setting_pid",
     ]
 
     findings: list[str] = []
@@ -1174,8 +1176,63 @@ def launch_batch(settings: list[str], gpu: int) -> int:
     return proc.pid
 
 
+def _seat_worker_pid_path(gpu: int, slot: int) -> Path:
+    return RESULTS / f"seat_worker_gpu{gpu}_slot{slot}.pid"
+
+
+def _seat_worker_alive(gpu: int, slot: int) -> bool:
+    path = _seat_worker_pid_path(gpu, slot)
+    if not path.is_file():
+        return False
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw.isdigit():
+        return False
+    return bool(_cmdline(int(raw)))
+
+
+def ensure_seat_workers() -> list[tuple[int, int, int]]:
+    """Ensure 12 resident seat workers (3 slots × 4 GPUs). Returns started (gpu,slot,pid)."""
+    started: list[tuple[int, int, int]] = []
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    log_path = RESULTS / "seat_workers.log"
+    for g in GPUS:
+        for slot in SEAT_SLOTS:
+            if _seat_worker_alive(g, slot):
+                continue
+            cmd = [
+                PYTHON,
+                str(ROOT / "scripts" / "beijing_seat_worker.py"),
+                "--gpu",
+                str(g),
+                "--slot",
+                str(slot),
+            ]
+            with open(log_path, "a", encoding="utf-8") as handle:
+                handle.write(f"\n===== start gpu={g} slot={slot} at {tokyo_now()} =====\n")
+                handle.flush()
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(ROOT),
+                    stdout=handle,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                )
+            _seat_worker_pid_path(g, slot).write_text(str(proc.pid) + "\n", encoding="utf-8")
+            started.append((g, slot, proc.pid))
+            log(f"seat_worker start gpu={g} slot={slot} pid={proc.pid}")
+    return started
+
+
 def fill_once(state: dict) -> None:
     ensure_queue(state)
+    # Drop seed-scan names continuously.
+    before = list(state.get("queue") or [])
+    state["queue"] = [
+        s
+        for s in before
+        if isinstance(s, str) and not is_seed_scan_setting(s) and not protocol_ok(s)
+    ]
     deleted = cleanup_finished_launcher_outs()
     if deleted:
         log(f"deleted finished launcher.out/pid: {', '.join(deleted)}")
@@ -1185,12 +1242,25 @@ def fill_once(state: dict) -> None:
     maybe_write_climb_progress()
     running = running_settings()
     counts = gpu_job_counts()
-    # If any seat free, force another autogen pass before logging empty queue.
-    if any(counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU for g in GPUS):
+    # Keep method queue fat whenever seats are free or queue thin.
+    if len(state.get("queue") or []) < QUEUE_FLOOR or any(
+        counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU for g in GPUS
+    ):
         ensure_queue(state)
-    log(f"seats {counts} running={sorted(running)} q={state.get('queue')}")
-    state["queue"] = [s for s in state["queue"] if not protocol_ok(s) and s not in running]
-    # Optional meta-scheduler hook (no-op when configs/meta_scheduler.yaml enabled=false).
+    log(f"seats {counts} running={sorted(running)} q_n={len(state.get('queue') or [])}")
+    state["queue"] = [
+        s
+        for s in state["queue"]
+        if not protocol_ok(s) and not is_seed_scan_setting(s) and s not in running
+    ]
+
+    if USE_SEAT_WORKERS:
+        started = ensure_seat_workers()
+        if started:
+            log(f"seat_workers started n={len(started)}")
+        return
+
+    # Legacy per-job launch path (fallback).
     try:
         from scripts.meta_scheduler_lib import city_may_launch  # noqa: WPS433
     except Exception:  # noqa: BLE001
@@ -1234,7 +1304,6 @@ def fill_once(state: dict) -> None:
                 if s in state["queue"]:
                     state["queue"].remove(s)
             counts[g] = counts.get(g, 0) + 1
-            # no sleep: fill all empty seats immediately
 
 
 def main(argv: list[str] | None = None) -> int:
