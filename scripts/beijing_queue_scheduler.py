@@ -23,7 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.run_all import MAX_SURD_JOBS_PER_GPU, append_city_launch_log  # noqa: E402
+from scripts.run_all import (  # noqa: E402
+    MAX_SURD_JOBS_PER_GPU,
+    append_city_launch_log,
+    append_climb_history,
+)
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 RESULTS = ROOT / "results" / "beijing"
@@ -38,22 +42,13 @@ CITY = "beijing"
 GPUS = (0, 1, 2, 3)  # Beijing owns all GPUs
 POLL_SEC = 0.5
 QUEUE_FLOOR = 60
-# Keep run.json (+ config.yaml). Strip bulky leftovers after metrics are saved.
-KEEP_RUN_FILES = frozenset({"run.json", "config.yaml"})
-STRIP_NAMES = frozenset(
-    {
-        "log.txt",
-        "train.log",
-        "eval.log",
-        "metrics.json",
-        "history.json",
-        "predictions.npz",
-        "embeddings.pt",
-        "examples.pt",
-    }
-)
+PROGRESS_SEC = 900  # rewrite climb_progress.md every 15 min
+PROGRESS_MD = RESULTS / "climb_progress.md"
 _CLIMB_OK_CACHE: set[str] | None = None
 _CLIMB_OK_MTIME: float | None = None
+_CLIMB_DONE_CACHE: set[str] | None = None
+_CLIMB_DONE_MTIME: float | None = None
+_LAST_PROGRESS_TS: float = 0.0
 
 TRAIN_LEAD = "bjt-1p0em5-lr-0p0028"
 CAUSAL_LEAD = "tt-l015-b96-ig-catcat-l01-causal-all-unified"
@@ -366,9 +361,46 @@ def _climb_history_ok_settings(force: bool = False) -> set[str]:
     return ok
 
 
+def _climb_history_done_settings(force: bool = False) -> set[str]:
+    """Settings already recorded in climb_history (ok or error) — durable after dir delete."""
+    global _CLIMB_DONE_CACHE, _CLIMB_DONE_MTIME
+    path = CLIMB_HISTORY
+    if not path.is_file():
+        _CLIMB_DONE_CACHE = set()
+        _CLIMB_DONE_MTIME = None
+        return _CLIMB_DONE_CACHE
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return _CLIMB_DONE_CACHE or set()
+    if (
+        not force
+        and _CLIMB_DONE_CACHE is not None
+        and _CLIMB_DONE_MTIME is not None
+        and mtime == _CLIMB_DONE_MTIME
+    ):
+        return _CLIMB_DONE_CACHE
+    import csv
+
+    done: set[str] = set()
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                status = (row.get("status") or "").strip()
+                setting = (row.get("setting") or "").strip()
+                if setting and status in {"ok", "error"}:
+                    done.add(setting)
+    except (OSError, csv.Error, ValueError):
+        return _CLIMB_DONE_CACHE or set()
+    _CLIMB_DONE_CACHE = done
+    _CLIMB_DONE_MTIME = mtime
+    return done
+
 
 def setting_terminal(setting: str) -> bool:
     """True when this setting should not be relaunched (ok or permanent error)."""
+    if setting in _climb_history_done_settings():
+        return True
     path = run_json(setting)
     if not path.is_file():
         return False
@@ -431,6 +463,9 @@ def pack_batch(settings: list[str], running: dict) -> list[str]:
 
 
 def protocol_ok(setting: str) -> bool:
+    # Durable after results/<setting>/ is deleted: climb_history ok/error rows.
+    if setting in _climb_history_done_settings():
+        return True
     path = run_json(setting)
     if path.is_file():
         try:
@@ -688,61 +723,80 @@ def _launcher_pid_alive(setting: str) -> bool:
     return bool(raw.isdigit() and _cmdline(int(raw)))
 
 
-def strip_run_artifacts(setting: str) -> list[str]:
-    """After run.json exists, delete bulky leftovers; keep metrics + config."""
-    run_dir = RESULTS / setting
-    rj = run_dir / "run.json"
-    if not run_dir.is_dir() or not rj.is_file():
-        return []
-    keep_ckpt = False
+def _invalidate_climb_caches() -> None:
+    global _CLIMB_OK_CACHE, _CLIMB_OK_MTIME, _CLIMB_DONE_CACHE, _CLIMB_DONE_MTIME
+    _CLIMB_OK_CACHE = None
+    _CLIMB_OK_MTIME = None
+    _CLIMB_DONE_CACHE = None
+    _CLIMB_DONE_MTIME = None
+
+
+def ensure_climb_history_row(setting: str) -> bool:
+    """Guarantee climb_history has this finished setting before deleting its dir."""
+    if setting in _climb_history_done_settings():
+        return True
+    path = run_json(setting)
+    if not path.is_file():
+        return False
     try:
-        report = json.loads(rj.read_text(encoding="utf-8"))
-        keep_ckpt = bool(report.get("checkpoint_kept"))
+        report = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        report = {}
-    removed: list[str] = []
-    # prepared/ is the main space hog and is rebuildable (may be a symlink).
-    prep = run_dir / "prepared"
-    if prep.exists() or prep.is_symlink():
-        import shutil
+        return False
+    status = report.get("status")
+    if status not in {"ok", "error"}:
+        return False
+    report.setdefault("setting", setting)
+    report.setdefault("city", CITY)
+    try:
+        append_climb_history(RESULTS, report)
+    except OSError as exc:
+        log(f"climb_history append failed for {setting}: {exc!r}")
+        return False
+    _invalidate_climb_caches()
+    return setting in _climb_history_done_settings(force=True)
 
-        try:
-            if prep.is_symlink() or prep.is_file():
-                prep.unlink()
-            else:
-                shutil.rmtree(prep, ignore_errors=False)
-            removed.append("prepared/")
-        except OSError as exc:
-            log(f"failed to delete prepared/ for {setting}: {exc!r}")
-    for path in list(run_dir.iterdir()):
-        name = path.name
-        if name in KEEP_RUN_FILES:
-            continue
-        if name in STRIP_NAMES or name.endswith((".npy", ".npz", ".out", ".pid", ".log")):
-            try:
-                if path.is_dir():
-                    import shutil
 
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
-                removed.append(name)
-            except OSError as exc:
-                log(f"failed to delete {setting}/{name}: {exc!r}")
-            continue
-        if name.endswith(".pt"):
-            if keep_ckpt and "checkpoint" in name.lower():
-                continue
+def archive_and_delete_setting(setting: str) -> list[str]:
+    """Record finished metrics into climb_history.csv, then delete the whole setting dir.
+
+    Durable record is results/beijing/climb_history.csv (+ climb_progress.md).
+    """
+    import shutil
+
+    run_dir = RESULTS / setting
+    if not run_dir.is_dir():
+        return []
+    rj = run_dir / "run.json"
+    if not rj.is_file():
+        # No metrics → do not delete (may still be preparing).
+        return []
+    if not ensure_climb_history_row(setting):
+        log(f"skip delete {setting}: not archived to climb_history")
+        return []
+    removed: list[str] = [f"{setting}/"]
+    try:
+        shutil.rmtree(run_dir)
+    except OSError as exc:
+        log(f"failed to rmtree {setting}: {exc!r}")
+        return []
+    # Drop sidecar launcher files if still present.
+    for side in (launcher_out_path(setting), launcher_pid_path(setting)):
+        if side.is_file():
             try:
-                path.unlink()
-                removed.append(name)
+                side.unlink()
+                removed.append(side.name)
             except OSError as exc:
-                log(f"failed to delete {setting}/{name}: {exc!r}")
+                log(f"failed to delete {side.name}: {exc!r}")
     return removed
 
 
-def cleanup_finished_run_artifacts(limit: int = 80) -> int:
-    """Sweep recent finished settings and strip leftovers."""
+# Back-compat alias used by batch_worker / older call sites.
+def strip_run_artifacts(setting: str) -> list[str]:
+    return archive_and_delete_setting(setting)
+
+
+def cleanup_finished_run_artifacts(limit: int = 200) -> int:
+    """Sweep finished setting dirs: archive to climb_history, then delete whole folder."""
     n = 0
     live = set(running_settings())
     dirs = [
@@ -754,10 +808,199 @@ def cleanup_finished_run_artifacts(limit: int = 80) -> int:
     for d in dirs[:limit]:
         if d.name in live:
             continue
-        removed = strip_run_artifacts(d.name)
+        removed = archive_and_delete_setting(d.name)
         if removed:
             n += 1
     return n
+
+
+def maybe_write_climb_progress(force: bool = False) -> Path | None:
+    """Rewrite climb_progress.md on an interval (strategies / findings / gaps)."""
+    global _LAST_PROGRESS_TS
+    now = time.time()
+    if not force and _LAST_PROGRESS_TS and (now - _LAST_PROGRESS_TS) < PROGRESS_SEC:
+        return None
+    path = write_climb_progress_md()
+    _LAST_PROGRESS_TS = now
+    return path
+
+
+def write_climb_progress_md() -> Path:
+    """Periodic climb report: strategy, findings, missing info. Source = climb_history.csv."""
+    import csv
+    from datetime import datetime
+
+    STHGCN = {"acc1": 0.453, "acc5": 0.640, "ndcg5": 0.552}
+    rows: list[dict] = []
+    if CLIMB_HISTORY.is_file():
+        with CLIMB_HISTORY.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                rows.append(row)
+
+    def _f(key: str, row: dict) -> float | None:
+        raw = row.get(key)
+        if raw is None or raw == "":
+            return None
+        try:
+            return float(raw)
+        except ValueError:
+            return None
+
+    ok_rows = [
+        r
+        for r in rows
+        if (r.get("status") or "") == "ok"
+        and ((r.get("protocol") or "sthgcn") in {"", "sthgcn"})
+        and _f("test_acc@1", r) is not None
+    ]
+    err_rows = [r for r in rows if (r.get("status") or "") == "error"]
+    # Latest row per setting.
+    by_setting: dict[str, dict] = {}
+    for r in ok_rows:
+        s = r.get("setting") or ""
+        if not s:
+            continue
+        prev = by_setting.get(s)
+        if prev is None or (r.get("timestamp") or "") >= (prev.get("timestamp") or ""):
+            by_setting[s] = r
+    ranked = sorted(
+        by_setting.values(),
+        key=lambda r: (_f("test_acc@1", r) or 0.0),
+        reverse=True,
+    )
+
+    def rel(ours: float | None, tgt: float) -> str:
+        if ours is None or tgt == 0:
+            return "—"
+        return f"{(ours / tgt - 1.0) * 100:+.1f}%"
+
+    def fmt(v: float | None) -> str:
+        return "—" if v is None else f"{v:.4f}"
+
+    best = ranked[0] if ranked else None
+    beat = [
+        r
+        for r in ranked
+        if (_f("test_acc@1", r) or 0) >= STHGCN["acc1"]
+        and (_f("test_acc@5", r) or 0) >= STHGCN["acc5"]
+        and (_f("test_ndcg@5", r) or 0) >= STHGCN["ndcg5"]
+    ]
+    live = running_settings()
+    try:
+        counts = gpu_job_counts()
+    except Exception:  # noqa: BLE001
+        counts = {}
+    q_n = 0
+    try:
+        st = load_state()
+        q_n = len(st.get("queue") or [])
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Strategy families currently in play (from scheduler constants / prefixes).
+    strategies = [
+        f"train lead: `{TRAIN_LEAD}`",
+        f"causal lead: `{CAUSAL_LEAD}`",
+        "Tokyo-transfer (`tt-*`) lever sweeps under STHGCN protocol",
+        "timed autogen waves when queue dry (`beijing_climb_autogen`)",
+        "pack seed-only overlays into one GPU seat (`beijing_batch_worker`)",
+        "MAX_SURD_JOBS_PER_GPU=3; POLL_SEC=0.5; archive→delete setting dirs after finish",
+    ]
+
+    findings: list[str] = []
+    if best:
+        a1 = _f("test_acc@1", best)
+        a5 = _f("test_acc@5", best)
+        n5 = _f("test_ndcg@5", best)
+        findings.append(
+            f"Acc@1 best so far: `{best.get('setting')}` = "
+            f"{fmt(a1)} / {fmt(a5)} / {fmt(n5)} "
+            f"({rel(a1, STHGCN['acc1'])} / {rel(a5, STHGCN['acc5'])} / {rel(n5, STHGCN['ndcg5'])} vs STHGCN)"
+        )
+    else:
+        findings.append("尚无 protocol=sthgcn ok 的 Acc@1 记录")
+    findings.append(
+        f"ok settings={len(by_setting)}  error rows={len(err_rows)}  "
+        f"FULL beat STHGCN (Acc@1/5 + NDCG@5)={len(beat)}"
+    )
+    if beat:
+        findings.append("已有 FULL 超过 STHGCN 的 setting: " + ", ".join(
+            f"`{r.get('setting')}`" for r in beat[:5]
+        ))
+    else:
+        findings.append(
+            "尚未出现 mean/ensemble 级 FULL 超过 STHGCN(0.453/0.640/0.552)；"
+            "单次 Acc@1≥0.453 也不算真正击败"
+        )
+    # Top gap metrics
+    if ranked:
+        top5 = ranked[:5]
+        findings.append(
+            "Top-5 Acc@1: "
+            + "; ".join(
+                f"`{r.get('setting')}`={fmt(_f('test_acc@1', r))} ({rel(_f('test_acc@1', r), STHGCN['acc1'])})"
+                for r in top5
+            )
+        )
+
+    gaps = [
+        "多 seed mean / ensemble Acc@1（真正击败标准）多数 setting 尚未齐套",
+        "Osaka / 其他城市本调度器不碰；跨城迁移证据仍缺",
+        "删除 setting 目录后，细节只能靠 climb_history.csv；旧 run.json 不可再读",
+        "若 climb_history 缺列或旧 schema 未 normalize，进度表可能低估",
+    ]
+
+    now = datetime.now(TOKYO).strftime("%Y-%m-%d %H:%M Asia/Tokyo")
+    lines = [
+        "# Beijing climb progress",
+        "",
+        f"_Updated: {now}. Source: `results/beijing/climb_history.csv`. Not pushed to git._",
+        "",
+        "## Targets",
+        "",
+        "STHGCN Beijing: **Acc@1 ≥ 0.453**, **Acc@5 ≥ 0.640**, **NDCG@5 ≥ 0.552**.",
+        "True beat only if mean/ensemble ≥ those targets (single lucky seed ≠ win).",
+        "",
+        "## Live status",
+        "",
+        f"- seats: `{counts}`",
+        f"- running ({len(live)}): {', '.join(f'`{s}`' for s in sorted(live)[:20]) or '—'}",
+        f"- queue length: **{q_n}**",
+        f"- climb_history ok settings: **{len(by_setting)}**; error rows: **{len(err_rows)}**",
+        "",
+        "## Strategy in use",
+        "",
+    ]
+    for s in strategies:
+        lines.append(f"- {s}")
+    lines.extend(["", "## Findings", ""])
+    for fnd in findings:
+        lines.append(f"- {fnd}")
+    lines.extend(["", "## Missing information / gaps", ""])
+    for g in gaps:
+        lines.append(f"- {g}")
+
+    lines.extend(
+        [
+            "",
+            "## Top Acc@1 (latest per setting)",
+            "",
+            "| setting | Acc@1 | Acc@5 | NDCG@5 | %Acc@1 | %Acc@5 | %NDCG@5 |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for r in ranked[:20]:
+        a1, a5, n5 = _f("test_acc@1", r), _f("test_acc@5", r), _f("test_ndcg@5", r)
+        lines.append(
+            f"| {r.get('setting')} | {fmt(a1)} | {fmt(a5)} | {fmt(n5)} | "
+            f"{rel(a1, STHGCN['acc1'])} | {rel(a5, STHGCN['acc5'])} | {rel(n5, STHGCN['ndcg5'])} |"
+        )
+    if not ranked:
+        lines.append("| — | — | — | — | — | — | — |")
+
+    PROGRESS_MD.parent.mkdir(parents=True, exist_ok=True)
+    PROGRESS_MD.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return PROGRESS_MD
 
 
 def cleanup_finished_launcher_outs() -> list[str]:
@@ -827,10 +1070,11 @@ def run_one(setting: str, gpu: int) -> int:
             code = proc.wait()
     finally:
         finalize_launcher_out(setting, gpu, exit_code=code)
-        # Metrics are in run.json; drop prepared/logs/ckpts so disk stays lean.
-        removed = strip_run_artifacts(setting)
+        # Metrics → climb_history.csv; delete entire results/beijing/<setting>/.
+        removed = archive_and_delete_setting(setting)
         if removed:
-            log(f"stripped {setting}: {', '.join(removed)}")
+            log(f"archived+deleted {setting}")
+            maybe_write_climb_progress(force=True)
     return code
 
 
@@ -877,9 +1121,10 @@ def fill_once(state: dict) -> None:
     deleted = cleanup_finished_launcher_outs()
     if deleted:
         log(f"deleted finished launcher.out/pid: {', '.join(deleted)}")
-    stripped_n = cleanup_finished_run_artifacts(limit=40)
-    if stripped_n:
-        log(f"stripped leftovers for {stripped_n} finished settings")
+    archived_n = cleanup_finished_run_artifacts(limit=200)
+    if archived_n:
+        log(f"archived+deleted {archived_n} finished setting dirs")
+    maybe_write_climb_progress()
     running = running_settings()
     counts = gpu_job_counts()
     # If any seat free, force another autogen pass before logging empty queue.
@@ -955,6 +1200,11 @@ def main(argv: list[str] | None = None) -> int:
         state["queue"] = [s for s in (state.get("queue") or []) if isinstance(s, str) and s not in set(dropped)]
         log(f"dropped {len(dropped)} already-ok queue heads")
     ensure_queue(state)
+    # One-shot: archive+delete any finished setting dirs already on disk.
+    n0 = cleanup_finished_run_artifacts(limit=10_000)
+    if n0:
+        log(f"startup archived+deleted {n0} existing setting dirs")
+    maybe_write_climb_progress(force=True)
     save_state(state)
     while True:
         if STOP.is_file():

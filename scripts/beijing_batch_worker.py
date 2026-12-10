@@ -44,15 +44,15 @@ def _seed_only_pair(a: str, b: str) -> bool:
 
 
 def strip_after(setting: str) -> None:
-    """Reuse scheduler strip helper when available."""
+    """Archive metrics to climb_history.csv, then delete the whole setting dir."""
     try:
-        from scripts.beijing_queue_scheduler import strip_run_artifacts
+        from scripts.beijing_queue_scheduler import archive_and_delete_setting
 
-        removed = strip_run_artifacts(setting)
+        removed = archive_and_delete_setting(setting)
         if removed:
-            print(f"[batch] stripped {setting}: {', '.join(removed)}", flush=True)
+            print(f"[batch] archived+deleted {setting}", flush=True)
     except Exception as exc:  # noqa: BLE001
-        print(f"[batch] strip skipped {setting}: {exc!r}", flush=True)
+        print(f"[batch] archive/delete skipped {setting}: {exc!r}", flush=True)
 
 
 def run_setting(setting: str, gpu: int, reprepare: bool) -> int:
