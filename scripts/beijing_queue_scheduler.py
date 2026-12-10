@@ -701,13 +701,16 @@ def strip_run_artifacts(setting: str) -> list[str]:
     except (OSError, json.JSONDecodeError):
         report = {}
     removed: list[str] = []
-    # prepared/ is the main space hog and is rebuildable.
+    # prepared/ is the main space hog and is rebuildable (may be a symlink).
     prep = run_dir / "prepared"
-    if prep.exists():
+    if prep.exists() or prep.is_symlink():
         import shutil
 
         try:
-            shutil.rmtree(prep, ignore_errors=False)
+            if prep.is_symlink() or prep.is_file():
+                prep.unlink()
+            else:
+                shutil.rmtree(prep, ignore_errors=False)
             removed.append("prepared/")
         except OSError as exc:
             log(f"failed to delete prepared/ for {setting}: {exc!r}")
