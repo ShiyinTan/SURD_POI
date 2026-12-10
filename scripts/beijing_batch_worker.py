@@ -43,6 +43,18 @@ def _seed_only_pair(a: str, b: str) -> bool:
     return fa == fb
 
 
+def strip_after(setting: str) -> None:
+    """Reuse scheduler strip helper when available."""
+    try:
+        from scripts.beijing_queue_scheduler import strip_run_artifacts
+
+        removed = strip_run_artifacts(setting)
+        if removed:
+            print(f"[batch] stripped {setting}: {', '.join(removed)}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[batch] strip skipped {setting}: {exc!r}", flush=True)
+
+
 def run_setting(setting: str, gpu: int, reprepare: bool) -> int:
     cmd = [
         PY,
@@ -99,6 +111,9 @@ def main() -> int:
                     os.symlink(donor_prep.resolve(), dest_prep)
             reprep = False
         codes.append(run_setting(s, args.gpu, reprepare=reprep))
+    # Strip only after the whole batch finishes so donor prepared stays for siblings.
+    for s in settings:
+        strip_after(s)
     # nonzero if any failed
     return 0 if all(c == 0 for c in codes) else 1
 

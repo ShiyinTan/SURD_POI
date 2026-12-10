@@ -36,8 +36,22 @@ CLIMB_HISTORY = RESULTS / "climb_history.csv"
 PYTHON = sys.executable
 CITY = "beijing"
 GPUS = (0, 1, 2, 3)  # Beijing owns all GPUs
-POLL_SEC = 1
+POLL_SEC = 0.5
 QUEUE_FLOOR = 60
+# Keep run.json (+ config.yaml). Strip bulky leftovers after metrics are saved.
+KEEP_RUN_FILES = frozenset({"run.json", "config.yaml"})
+STRIP_NAMES = frozenset(
+    {
+        "log.txt",
+        "train.log",
+        "eval.log",
+        "metrics.json",
+        "history.json",
+        "predictions.npz",
+        "embeddings.pt",
+        "examples.pt",
+    }
+)
 _CLIMB_OK_CACHE: set[str] | None = None
 _CLIMB_OK_MTIME: float | None = None
 
@@ -547,16 +561,21 @@ def ensure_queue(state: dict) -> None:
             continue
         climb.append(s)
 
-    # Autogen when residual queue thin (continuous climb).
+    # Autogen when residual queue thin (continuous climb). Reload module so
+    # long-lived scheduler picks up timed-wave / never_dry updates without restart.
     stop_autogen = (RESULTS / "STOP_AUTOGEN").is_file() or os.environ.get("BEIJING_STOP_AUTOGEN") == "1"
     remaining = [s for s in front + climb + pending if not protocol_ok(s) and setting_yaml(s).is_file()]
     if not stop_autogen and len(remaining) < QUEUE_FLOOR:
         try:
-            from scripts.beijing_climb_autogen import generate_never_dry as generate_batch
+            import importlib
 
+            import scripts.beijing_climb_autogen as _autogen
+
+            _autogen = importlib.reload(_autogen)
+            need = max(24, QUEUE_FLOOR - len(remaining))
             created = []
             for group in ("train",):
-                created.extend(generate_batch(group, max_new=24))
+                created.extend(_autogen.generate_never_dry(group, max_new=need))
             for s in created:
                 if s not in climb and s not in pending and setting_yaml(s).is_file() and not protocol_ok(s):
                     climb.append(s)
@@ -669,6 +688,75 @@ def _launcher_pid_alive(setting: str) -> bool:
     return bool(raw.isdigit() and _cmdline(int(raw)))
 
 
+def strip_run_artifacts(setting: str) -> list[str]:
+    """After run.json exists, delete bulky leftovers; keep metrics + config."""
+    run_dir = RESULTS / setting
+    rj = run_dir / "run.json"
+    if not run_dir.is_dir() or not rj.is_file():
+        return []
+    keep_ckpt = False
+    try:
+        report = json.loads(rj.read_text(encoding="utf-8"))
+        keep_ckpt = bool(report.get("checkpoint_kept"))
+    except (OSError, json.JSONDecodeError):
+        report = {}
+    removed: list[str] = []
+    # prepared/ is the main space hog and is rebuildable.
+    prep = run_dir / "prepared"
+    if prep.exists():
+        import shutil
+
+        try:
+            shutil.rmtree(prep, ignore_errors=False)
+            removed.append("prepared/")
+        except OSError as exc:
+            log(f"failed to delete prepared/ for {setting}: {exc!r}")
+    for path in list(run_dir.iterdir()):
+        name = path.name
+        if name in KEEP_RUN_FILES:
+            continue
+        if name in STRIP_NAMES or name.endswith((".npy", ".npz", ".out", ".pid", ".log")):
+            try:
+                if path.is_dir():
+                    import shutil
+
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+                removed.append(name)
+            except OSError as exc:
+                log(f"failed to delete {setting}/{name}: {exc!r}")
+            continue
+        if name.endswith(".pt"):
+            if keep_ckpt and "checkpoint" in name.lower():
+                continue
+            try:
+                path.unlink()
+                removed.append(name)
+            except OSError as exc:
+                log(f"failed to delete {setting}/{name}: {exc!r}")
+    return removed
+
+
+def cleanup_finished_run_artifacts(limit: int = 80) -> int:
+    """Sweep recent finished settings and strip leftovers."""
+    n = 0
+    live = set(running_settings())
+    dirs = [
+        p
+        for p in RESULTS.iterdir()
+        if p.is_dir() and not p.name.startswith(("_", ".")) and (p / "run.json").is_file()
+    ]
+    dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for d in dirs[:limit]:
+        if d.name in live:
+            continue
+        removed = strip_run_artifacts(d.name)
+        if removed:
+            n += 1
+    return n
+
+
 def cleanup_finished_launcher_outs() -> list[str]:
     running = running_settings()
     settings: set[str] = set()
@@ -736,6 +824,10 @@ def run_one(setting: str, gpu: int) -> int:
             code = proc.wait()
     finally:
         finalize_launcher_out(setting, gpu, exit_code=code)
+        # Metrics are in run.json; drop prepared/logs/ckpts so disk stays lean.
+        removed = strip_run_artifacts(setting)
+        if removed:
+            log(f"stripped {setting}: {', '.join(removed)}")
     return code
 
 
@@ -782,8 +874,14 @@ def fill_once(state: dict) -> None:
     deleted = cleanup_finished_launcher_outs()
     if deleted:
         log(f"deleted finished launcher.out/pid: {', '.join(deleted)}")
+    stripped_n = cleanup_finished_run_artifacts(limit=40)
+    if stripped_n:
+        log(f"stripped leftovers for {stripped_n} finished settings")
     running = running_settings()
     counts = gpu_job_counts()
+    # If any seat free, force another autogen pass before logging empty queue.
+    if any(counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU for g in GPUS):
+        ensure_queue(state)
     log(f"seats {counts} running={sorted(running)} q={state.get('queue')}")
     state["queue"] = [s for s in state["queue"] if not protocol_ok(s) and s not in running]
     # Optional meta-scheduler hook (no-op when configs/meta_scheduler.yaml enabled=false).
