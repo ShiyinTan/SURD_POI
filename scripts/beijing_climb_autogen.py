@@ -308,19 +308,20 @@ def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
         }
         if _write(name, base_kv, ov, f"perturb on {base_name}"):
             created.append(name)
-    # When knob space is exhausted, keep climb fed with seed/fine-lr overlays.
+    # When knob space is exhausted, keep climb fed with unique timed waves.
     if len(created) < max_new:
+        import time as _time
+
+        wave = _time.strftime("%H%M%S")
         try:
             seed0 = int(float(base_kv.get("seed", "0")))
         except Exception:
             seed0 = 0
-        for s in range(max(seed0 + 1, 40), max(seed0 + 1, 40) + 80):
+        for s in range(seed0 + 100, seed0 + 100 + 120):
             if len(created) >= max_new:
                 break
-            name = f"{prefix}-0p0028-seed-{s}" if prefix == "bjt" else f"{prefix}-seed-{s}"
-            # Prefer lead-tagged names when base slug is short.
-            name = f"{prefix}-seedextra-{s}"
-            if _write(name, base_kv, {"seed": str(s)}, f"seed refill on {base_name}"):
+            name = f"{prefix}-wave{wave}-seed-{s}"
+            if _write(name, base_kv, {"seed": str(s)}, f"timed seed wave {wave} on {base_name}"):
                 created.append(name)
         fine_lrs = [
             0.0017,
@@ -328,22 +329,39 @@ def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
             0.00185,
             0.00205,
             0.00215,
+            0.00262,
             0.00265,
+            0.00268,
             0.0027,
+            0.00272,
             0.00275,
+            0.00278,
+            0.00282,
             0.00285,
+            0.00288,
             0.0029,
+            0.00292,
             0.00295,
+            0.00298,
             0.00305,
+            0.00308,
             0.0031,
+            0.00312,
             0.00315,
         ]
         for lr in fine_lrs:
             if len(created) >= max_new:
                 break
             tag = str(lr).replace(".", "p")
-            name = f"{prefix}-finelr-{tag}"
-            if _write(name, base_kv, {"lr": str(lr)}, f"fine lr refill on {base_name}"):
+            name = f"{prefix}-wave{wave}-lr-{tag}"
+            if _write(name, base_kv, {"lr": str(lr)}, f"timed fine lr wave {wave} on {base_name}"):
+                created.append(name)
+        for wd in ["3.0e-5", "7.0e-5", "1.2e-4", "3.5e-4", "6.0e-4"]:
+            if len(created) >= max_new:
+                break
+            wtag = wd.replace(".", "p").replace("-", "m")
+            name = f"{prefix}-wave{wave}-wd-{wtag}"
+            if _write(name, base_kv, {"weight_decay": wd}, f"timed wd wave {wave} on {base_name}"):
                 created.append(name)
     return created[:max_new]
 
