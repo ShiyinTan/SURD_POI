@@ -55,7 +55,7 @@ def strip_after(setting: str) -> None:
         print(f"[batch] archive/delete skipped {setting}: {exc!r}", flush=True)
 
 
-def _sched_start(setting: str, gpu: int) -> None:
+def _sched_start(setting: str, gpu: int, setting_pid: int) -> None:
     try:
         from scripts import beijing_schedule_log as schedule_log
 
@@ -64,12 +64,14 @@ def _sched_start(setting: str, gpu: int) -> None:
             gpu=gpu,
             path=RESULTS / "schedule_log.csv",
             config_dir=CFG,
+            setting_pid=setting_pid,
+            schedule_pid=os.getpid(),  # batch worker; train pid is setting_pid
         )
     except Exception as exc:  # noqa: BLE001
         print(f"[batch] schedule_log start skipped {setting}: {exc!r}", flush=True)
 
 
-def _sched_end(setting: str, gpu: int, code: int) -> None:
+def _sched_end(setting: str, gpu: int, code: int, setting_pid: int | None = None) -> None:
     try:
         from scripts import beijing_schedule_log as schedule_log
 
@@ -89,6 +91,7 @@ def _sched_end(setting: str, gpu: int, code: int) -> None:
             status=status,
             path=RESULTS / "schedule_log.csv",
             gpu=gpu,
+            setting_pid=setting_pid,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"[batch] schedule_log end skipped {setting}: {exc!r}", flush=True)
@@ -109,9 +112,10 @@ def run_setting(setting: str, gpu: int, reprepare: bool) -> int:
     if reprepare:
         cmd.append("--reprepare")
     print(f"[batch] RUN {setting} gpu={gpu} reprepare={reprepare}", flush=True)
-    _sched_start(setting, gpu)
-    code = subprocess.call(cmd, cwd=str(ROOT), env={**os.environ, "PYTHONUNBUFFERED": "1"})
-    _sched_end(setting, gpu, code)
+    proc = subprocess.Popen(cmd, cwd=str(ROOT), env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    _sched_start(setting, gpu, setting_pid=proc.pid)
+    code = proc.wait()
+    _sched_end(setting, gpu, code, setting_pid=proc.pid)
     return code
 
 

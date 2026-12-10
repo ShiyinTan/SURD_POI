@@ -645,6 +645,7 @@ def ensure_queue(state: dict) -> None:
             state.get("queue") or [],
             path=SCHEDULE_LOG,
             config_dir=CFG_DIR,
+            schedule_pid=os.getpid(),
         )
         if n:
             log(f"schedule_log queued +{n}")
@@ -1068,10 +1069,6 @@ def run_one(setting: str, gpu: int) -> int:
     RESULTS.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     out = launcher_out_path(setting)
-    try:
-        schedule_log.mark_started(setting, gpu=gpu, path=SCHEDULE_LOG, config_dir=CFG_DIR)
-    except Exception as exc:  # noqa: BLE001
-        log(f"schedule_log start skipped {setting}: {exc!r}")
     cmd = [
         PYTHON,
         str(ROOT / "scripts" / "run_all.py"),
@@ -1091,6 +1088,7 @@ def run_one(setting: str, gpu: int) -> int:
     except Exception:
         cmd.append("--reprepare")
     code = 1
+    train_pid: int | None = None
     try:
         with open(out, "a", encoding="utf-8") as handle:
             handle.write(f"\n===== {tokyo_now()} gpu={gpu} =====\n")
@@ -1102,7 +1100,18 @@ def run_one(setting: str, gpu: int) -> int:
                 stderr=subprocess.STDOUT,
                 env={**os.environ, "PYTHONUNBUFFERED": "1"},
             )
+            train_pid = proc.pid
             launcher_pid_path(setting).write_text(str(proc.pid) + "\n", encoding="utf-8")
+            try:
+                schedule_log.mark_started(
+                    setting,
+                    gpu=gpu,
+                    path=SCHEDULE_LOG,
+                    config_dir=CFG_DIR,
+                    setting_pid=train_pid,
+                )
+            except Exception as exc:  # noqa: BLE001
+                log(f"schedule_log start skipped {setting}: {exc!r}")
             code = proc.wait()
     finally:
         finalize_launcher_out(setting, gpu, exit_code=code)
@@ -1153,9 +1162,13 @@ def launch_batch(settings: list[str], gpu: int) -> int:
     # Ensure queued rows exist; start timestamps are set in run_one / batch_worker
     # when each setting actually begins on the GPU.
     try:
-        schedule_log.mark_queued(settings, path=SCHEDULE_LOG, config_dir=CFG_DIR)
-        if len(settings) == 1:
-            schedule_log.mark_started(settings[0], gpu=gpu, path=SCHEDULE_LOG, config_dir=CFG_DIR)
+        # setting_pid / start are filled in run_one or batch_worker when train starts.
+        schedule_log.mark_queued(
+            settings,
+            path=SCHEDULE_LOG,
+            config_dir=CFG_DIR,
+            schedule_pid=os.getpid(),
+        )
     except Exception as exc:  # noqa: BLE001
         log(f"schedule_log launch write skipped: {exc!r}")
     return proc.pid

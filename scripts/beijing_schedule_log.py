@@ -3,12 +3,14 @@
 
 Path: results/beijing/schedule_log.csv
 Columns (fixed order, first four required by name):
-  setting, schedule, start, end, [gpu, status, seed]
+  setting, schedule, start, end, gpu, status, seed, schedule_pid, setting_pid
 
 - schedule: Asia/Tokyo ISO when the setting entered the queue
 - start: Asia/Tokyo ISO when it began occupying a GPU run
 - end: Asia/Tokyo ISO when the run finished (ok or fail)
-Empty cells mean not yet started / not yet finished.
+- schedule_pid: PID of the scheduler/autogen process that enqueued the setting
+- setting_pid: PID of the process actually running that setting (train / run_all)
+Empty cells mean not yet started / not yet finished / unknown (legacy rows).
 
 Concurrency: flock on schedule_log.csv.lock + write tmp then rename.
 Survives setting-dir cleanup (lives next to climb_history.csv).
@@ -36,6 +38,8 @@ SCHEDULE_COLUMNS = (
     "gpu",
     "status",
     "seed",
+    "schedule_pid",
+    "setting_pid",
 )
 
 STATUS_QUEUED = "queued"
@@ -47,6 +51,19 @@ STATUS_ABORTED = "aborted"
 
 def tokyo_now() -> str:
     return datetime.now(TOKYO).isoformat(timespec="seconds")
+
+
+def pid_alive(pid: int | str | None) -> bool:
+    """True when /proc/<pid> exists (best-effort; PID reuse possible)."""
+    if pid is None or pid == "":
+        return False
+    try:
+        n = int(str(pid).strip())
+    except (TypeError, ValueError):
+        return False
+    if n <= 0:
+        return False
+    return Path(f"/proc/{n}").exists()
 
 
 def default_path(results_dir: Path | str | None = None) -> Path:
@@ -162,10 +179,14 @@ def mark_queued(
     path: Path | None = None,
     when: str | None = None,
     config_dir: Path | None = None,
+    schedule_pid: int | str | None = None,
 ) -> int:
     """Insert/refresh queued rows. Returns number of settings newly scheduled or re-queued."""
     path = path or default_path()
     when = when or tokyo_now()
+    if schedule_pid is None:
+        schedule_pid = os.getpid()
+    spid = str(schedule_pid)
     names = [s for s in settings if isinstance(s, str) and s.strip()]
     if not names:
         return 0
@@ -180,6 +201,7 @@ def mark_queued(
                 row["schedule"] = when
                 row["status"] = STATUS_QUEUED
                 row["seed"] = infer_seed(setting, config_dir)
+                row["schedule_pid"] = spid
                 rows[setting] = row
                 changed += 1
                 continue
@@ -194,7 +216,9 @@ def mark_queued(
                 row["start"] = ""
                 row["end"] = ""
                 row["gpu"] = ""
+                row["setting_pid"] = ""
                 row["status"] = STATUS_QUEUED
+                row["schedule_pid"] = spid
                 if not row.get("seed"):
                     row["seed"] = infer_seed(setting, config_dir)
                 changed += 1
@@ -203,6 +227,8 @@ def mark_queued(
                     row["schedule"] = when
                     changed += 1
                 row["status"] = STATUS_QUEUED
+                if not row.get("schedule_pid"):
+                    row["schedule_pid"] = spid
                 if not row.get("seed"):
                     row["seed"] = infer_seed(setting, config_dir)
         return True
@@ -218,6 +244,8 @@ def mark_started(
     path: Path | None = None,
     when: str | None = None,
     config_dir: Path | None = None,
+    setting_pid: int | str | None = None,
+    schedule_pid: int | str | None = None,
 ) -> None:
     path = path or default_path()
     when = when or tokyo_now()
@@ -228,13 +256,21 @@ def mark_started(
             row = _empty_row(setting)
             row["schedule"] = when
             row["seed"] = infer_seed(setting, config_dir)
+            if schedule_pid is not None and str(schedule_pid) != "":
+                row["schedule_pid"] = str(schedule_pid)
+            else:
+                row["schedule_pid"] = str(os.getpid())
             rows[setting] = row
         if not row.get("schedule"):
             row["schedule"] = when
+        if not row.get("schedule_pid") and schedule_pid is not None and str(schedule_pid) != "":
+            row["schedule_pid"] = str(schedule_pid)
         if not row.get("start"):
             row["start"] = when
         if gpu is not None and str(gpu) != "":
             row["gpu"] = str(gpu)
+        if setting_pid is not None and str(setting_pid) != "":
+            row["setting_pid"] = str(setting_pid)
         if not row.get("seed"):
             row["seed"] = infer_seed(setting, config_dir)
         # Do not overwrite a finished end.
@@ -252,6 +288,7 @@ def mark_ended(
     path: Path | None = None,
     when: str | None = None,
     gpu: int | str | None = None,
+    setting_pid: int | str | None = None,
 ) -> None:
     path = path or default_path()
     when = when or tokyo_now()
@@ -272,6 +309,8 @@ def mark_ended(
         row["status"] = status
         if gpu is not None and str(gpu) != "" and not row.get("gpu"):
             row["gpu"] = str(gpu)
+        if setting_pid is not None and str(setting_pid) != "" and not row.get("setting_pid"):
+            row["setting_pid"] = str(setting_pid)
         return True
 
     _with_locked_rows(path, mutate)
@@ -283,7 +322,10 @@ def reconcile_orphans(
     path: Path | None = None,
     when: str | None = None,
 ) -> list[str]:
-    """Mark schedule_log rows still 'running' but not live as aborted."""
+    """Mark schedule_log rows still 'running' but dead/missing as aborted.
+
+    Orphan if setting not in live_settings, or setting_pid is set but no longer alive.
+    """
     path = path or default_path()
     when = when or tokyo_now()
     live = {s for s in live_settings if s}
@@ -293,7 +335,9 @@ def reconcile_orphans(
         for setting, row in rows.items():
             if (row.get("status") or "") != STATUS_RUNNING:
                 continue
-            if setting in live:
+            sp = (row.get("setting_pid") or "").strip()
+            orphan = setting not in live or (bool(sp) and not pid_alive(sp))
+            if not orphan:
                 continue
             row["status"] = STATUS_ABORTED
             if not row.get("end"):
