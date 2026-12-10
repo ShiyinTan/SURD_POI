@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,19 +140,48 @@ def ensure_prepared_link(setting: str) -> bool:
 
 
 def publish_prepared(setting: str) -> None:
-    """After a successful prepare, publish prepared/ into the fingerprint cache."""
+    """Copy prepared/ into the fingerprint cache so archive rmtree cannot break reuse.
+
+    After publishing, replace the setting's prepared/ with a symlink into the cache
+    so deleting results/beijing/<setting>/ only removes the symlink.
+    """
     from scripts.run_all import prepared_ready
 
     src = RESULTS / setting / "prepared"
     if not prepared_ready(src):
         return
     cdir = cache_dir_for(setting)
-    if prepared_ready(cdir):
-        return
     cdir.parent.mkdir(parents=True, exist_ok=True)
-    if cdir.exists() or cdir.is_symlink():
+
+    if not prepared_ready(cdir):
+        # Materialize a durable directory copy (never a symlink into a setting dir).
+        tmp = cdir.parent / f".{cdir.name}.tmp-{os.getpid()}"
+        if tmp.exists() or tmp.is_symlink():
+            if tmp.is_dir() and not tmp.is_symlink():
+                shutil.rmtree(tmp, ignore_errors=True)
+            else:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        try:
+            real_src = src.resolve() if src.is_symlink() else src
+            shutil.copytree(real_src, tmp, symlinks=True)
+            tmp.rename(cdir)
+        except OSError:
+            shutil.rmtree(tmp, ignore_errors=True)
+            return
+
+    if not prepared_ready(cdir):
         return
+    # Point setting prepared → cache so rmtree is safe.
     try:
-        os.symlink(src.resolve(), cdir)
+        if src.is_symlink():
+            if src.resolve() == cdir.resolve():
+                return
+            src.unlink()
+        elif src.is_dir():
+            shutil.rmtree(src)
+        os.symlink(cdir.resolve(), src)
     except OSError:
         pass

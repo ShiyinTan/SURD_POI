@@ -482,6 +482,8 @@ def _cmdline(pid: int) -> str:
 
 
 def _is_surd_cmd(cmd: str) -> bool:
+    if "beijing_seat_worker.py" in cmd:
+        return True
     return ("scripts/run_all.py" in cmd or "scripts/train.py" in cmd or "scripts/prepare.py" in cmd) and (
         "SURD_POI" in cmd or CITY in cmd or "tokyo" in cmd
     )

@@ -28,8 +28,27 @@ STATE = RESULTS / "queue_scheduler_state.json"
 STOP = RESULTS / "QUEUE_STOP"
 SEAT_STOP = RESULTS / "SEAT_STOP"
 SCHEDULE_LOG = RESULTS / "schedule_log.csv"
-IDLE_SEC = 0.2
+SEAT_ROOT = Path("/tmp/surd_poi_gpu_slots")
+IDLE_SEC = 0.15
 PY = sys.executable
+
+
+def _hold_seat(gpu: int) -> Path:
+    """Occupy one GPU seat for the lifetime of this worker (closes refill gaps)."""
+    d = SEAT_ROOT / f"gpu{int(gpu)}"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / str(os.getpid())
+    path.write_text(f"seat_worker {os.getpid()}\n", encoding="utf-8")
+    return path
+
+
+def _release_held_seat(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def _load_state() -> dict:
@@ -107,7 +126,13 @@ def run_setting(setting: str, gpu: int) -> int:
         cmd.append("--reprepare")
     print(f"[seat gpu={gpu} pid={os.getpid()}] RUN {setting}", flush=True)
     schedule_log.mark_queued([setting], path=SCHEDULE_LOG, config_dir=CFG, schedule_pid=os.getpid())
-    proc = subprocess.Popen(cmd, cwd=str(ROOT), env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    env = {
+        **os.environ,
+        "PYTHONUNBUFFERED": "1",
+        "SURD_SEAT_HELD": "1",
+        "CUDA_VISIBLE_DEVICES": str(gpu),
+    }
+    proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env)
     schedule_log.mark_started(
         setting,
         gpu=gpu,
@@ -152,33 +177,47 @@ def main() -> int:
     RESULTS.mkdir(parents=True, exist_ok=True)
     pid_path = RESULTS / f"seat_worker_gpu{args.gpu}_slot{args.slot}.pid"
     pid_path.write_text(str(os.getpid()) + "\n", encoding="utf-8")
-    print(f"[seat] start gpu={args.gpu} slot={args.slot} pid={os.getpid()}", flush=True)
-    idle_rounds = 0
-    while True:
-        if STOP.is_file() or SEAT_STOP.is_file():
-            print("[seat] stop file present; exit", flush=True)
-            return 0
-        setting = claim_next(args.gpu)
-        if not setting:
-            idle_rounds += 1
-            time.sleep(IDLE_SEC)
-            continue
-        idle_rounds = 0
-        try:
-            run_setting(setting, args.gpu)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[seat] error {setting}: {exc!r}", flush=True)
+    held = _hold_seat(args.gpu)
+    print(
+        f"[seat] start gpu={args.gpu} slot={args.slot} pid={os.getpid()} held={held}",
+        flush=True,
+    )
+    pending: str | None = None
+    try:
+        while True:
+            # Re-assert seat file each loop (survives external reap/clear).
+            if held is None or not held.is_file():
+                held = _hold_seat(args.gpu)
+            if STOP.is_file() or SEAT_STOP.is_file():
+                print("[seat] stop file present; exit", flush=True)
+                return 0
+            setting = pending or claim_next(args.gpu)
+            pending = None
+            if not setting:
+                time.sleep(IDLE_SEC)
+                continue
+            # Prefetch prepared for the *next* claim while current job runs? 
+            # Claim-after-run keeps lock simple; prepared cache removes ~28s.
             try:
-                schedule_log.mark_ended(
-                    setting,
-                    status=schedule_log.STATUS_FAILED,
-                    path=SCHEDULE_LOG,
-                    gpu=args.gpu,
-                )
-            except Exception:
-                pass
-            # skip failed — do not hold the seat
-            continue
+                ensure_prepared_link(setting)
+                run_setting(setting, args.gpu)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[seat] error {setting}: {exc!r}", flush=True)
+                try:
+                    schedule_log.mark_ended(
+                        setting,
+                        status=schedule_log.STATUS_FAILED,
+                        path=SCHEDULE_LOG,
+                        gpu=args.gpu,
+                    )
+                except Exception:
+                    pass
+                # skip failed — seat stay held by this worker
+                continue
+            # Immediately claim next so gap is claim+start only (no idle poll).
+            pending = claim_next(args.gpu)
+    finally:
+        _release_held_seat(held)
 
 
 if __name__ == "__main__":

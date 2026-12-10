@@ -771,11 +771,17 @@ def _run_bucket(
                     city.name, config_path, city_dir, gpu, synthetic, epochs, max_steps, reprepare
                 )
 
-            proc = admit_gpu(gpu, start)
+            # Seat workers hold /tmp/surd_poi_gpu_slots for life; skip child admit/release.
+            seat_held = os.environ.get("SURD_SEAT_HELD", "").strip() in {"1", "true", "yes"}
+            if seat_held:
+                proc = start()
+            else:
+                proc = admit_gpu(gpu, start)
             try:
                 code = proc.wait()
             finally:
-                release_seat(gpu, proc.pid)
+                if not seat_held:
+                    release_seat(gpu, proc.pid)
                 proc._surd_log.close()
             if code != 0 and not run_path.is_file():
                 stub = {
