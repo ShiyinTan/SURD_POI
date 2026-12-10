@@ -55,6 +55,45 @@ def strip_after(setting: str) -> None:
         print(f"[batch] archive/delete skipped {setting}: {exc!r}", flush=True)
 
 
+def _sched_start(setting: str, gpu: int) -> None:
+    try:
+        from scripts import beijing_schedule_log as schedule_log
+
+        schedule_log.mark_started(
+            setting,
+            gpu=gpu,
+            path=RESULTS / "schedule_log.csv",
+            config_dir=CFG,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[batch] schedule_log start skipped {setting}: {exc!r}", flush=True)
+
+
+def _sched_end(setting: str, gpu: int, code: int) -> None:
+    try:
+        from scripts import beijing_schedule_log as schedule_log
+
+        status = schedule_log.STATUS_DONE if code == 0 else schedule_log.STATUS_FAILED
+        rj = RESULTS / setting / "run.json"
+        if rj.is_file():
+            try:
+                report = json.loads(rj.read_text(encoding="utf-8"))
+                if report.get("status") == "ok":
+                    status = schedule_log.STATUS_DONE
+                elif report.get("status") == "error":
+                    status = schedule_log.STATUS_FAILED
+            except (OSError, json.JSONDecodeError):
+                pass
+        schedule_log.mark_ended(
+            setting,
+            status=status,
+            path=RESULTS / "schedule_log.csv",
+            gpu=gpu,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[batch] schedule_log end skipped {setting}: {exc!r}", flush=True)
+
+
 def run_setting(setting: str, gpu: int, reprepare: bool) -> int:
     cmd = [
         PY,
@@ -70,7 +109,10 @@ def run_setting(setting: str, gpu: int, reprepare: bool) -> int:
     if reprepare:
         cmd.append("--reprepare")
     print(f"[batch] RUN {setting} gpu={gpu} reprepare={reprepare}", flush=True)
-    return subprocess.call(cmd, cwd=str(ROOT), env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    _sched_start(setting, gpu)
+    code = subprocess.call(cmd, cwd=str(ROOT), env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    _sched_end(setting, gpu, code)
+    return code
 
 
 def main() -> int:

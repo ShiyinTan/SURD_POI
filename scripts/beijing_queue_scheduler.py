@@ -28,6 +28,7 @@ from scripts.run_all import (  # noqa: E402
     append_city_launch_log,
     append_climb_history,
 )
+from scripts import beijing_schedule_log as schedule_log  # noqa: E402
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 RESULTS = ROOT / "results" / "beijing"
@@ -37,6 +38,8 @@ STATE = RESULTS / "queue_scheduler_state.json"
 PID_FILE = RESULTS / "queue_scheduler.pid"
 HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
 CLIMB_HISTORY = RESULTS / "climb_history.csv"
+SCHEDULE_LOG = RESULTS / "schedule_log.csv"
+CFG_DIR = ROOT / "configs" / "beijing"
 PYTHON = sys.executable
 CITY = "beijing"
 GPUS = (0, 1, 2, 3)  # Beijing owns all GPUs
@@ -645,8 +648,19 @@ def ensure_queue(state: dict) -> None:
     except Exception as exc:  # noqa: BLE001
         log(f"multiseed front skipped: {exc!r}")
         # drop terminal failures
-    merged = [s for s in (front + climb + pending) if not protocol_ok(s)]
-    state["queue"] = merged
+        merged = [s for s in (front + climb + pending) if not protocol_ok(s)]
+        state["queue"] = merged
+    # Real-time schedule log: every setting that is (now) queued.
+    try:
+        n = schedule_log.mark_queued(
+            state.get("queue") or [],
+            path=SCHEDULE_LOG,
+            config_dir=CFG_DIR,
+        )
+        if n:
+            log(f"schedule_log queued +{n}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log queue write skipped: {exc!r}")
 
 
 def launcher_out_path(setting: str) -> Path:
@@ -1032,10 +1046,43 @@ def cleanup_finished_launcher_outs() -> list[str]:
     return deleted
 
 
+def _schedule_mark_ended(setting: str, gpu: int | None = None, exit_code: int | None = None) -> None:
+    """Update schedule_log end/status from run.json when present, else exit_code."""
+    status = schedule_log.STATUS_FAILED
+    path = run_json(setting)
+    if path.is_file():
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if report.get("status") == "ok":
+                status = schedule_log.STATUS_DONE
+            elif report.get("status") == "error":
+                status = schedule_log.STATUS_FAILED
+            elif exit_code == 0:
+                status = schedule_log.STATUS_DONE
+        except (OSError, json.JSONDecodeError):
+            if exit_code == 0:
+                status = schedule_log.STATUS_DONE
+    elif exit_code == 0:
+        status = schedule_log.STATUS_DONE
+    try:
+        schedule_log.mark_ended(
+            setting,
+            status=status,
+            path=SCHEDULE_LOG,
+            gpu=gpu,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log end skipped {setting}: {exc!r}")
+
+
 def run_one(setting: str, gpu: int) -> int:
     RESULTS.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     out = launcher_out_path(setting)
+    try:
+        schedule_log.mark_started(setting, gpu=gpu, path=SCHEDULE_LOG, config_dir=CFG_DIR)
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log start skipped {setting}: {exc!r}")
     cmd = [
         PYTHON,
         str(ROOT / "scripts" / "run_all.py"),
@@ -1070,6 +1117,7 @@ def run_one(setting: str, gpu: int) -> int:
             code = proc.wait()
     finally:
         finalize_launcher_out(setting, gpu, exit_code=code)
+        _schedule_mark_ended(setting, gpu=gpu, exit_code=code)
         # Metrics → climb_history.csv; delete entire results/beijing/<setting>/.
         removed = archive_and_delete_setting(setting)
         if removed:
@@ -1113,6 +1161,14 @@ def launch_batch(settings: list[str], gpu: int) -> int:
     nl = chr(10)
     for s in settings:
         launcher_pid_path(s).write_text(str(proc.pid) + nl, encoding="utf-8")
+    # Ensure queued rows exist; start timestamps are set in run_one / batch_worker
+    # when each setting actually begins on the GPU.
+    try:
+        schedule_log.mark_queued(settings, path=SCHEDULE_LOG, config_dir=CFG_DIR)
+        if len(settings) == 1:
+            schedule_log.mark_started(settings[0], gpu=gpu, path=SCHEDULE_LOG, config_dir=CFG_DIR)
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log launch write skipped: {exc!r}")
     return proc.pid
 
 
@@ -1199,6 +1255,26 @@ def main(argv: list[str] | None = None) -> int:
             )
         state["queue"] = [s for s in (state.get("queue") or []) if isinstance(s, str) and s not in set(dropped)]
         log(f"dropped {len(dropped)} already-ok queue heads")
+    # Schedule log recover: orphans → aborted; backfill queue/running/history.
+    try:
+        live = running_settings()
+        aborted = schedule_log.reconcile_orphans(live, path=SCHEDULE_LOG)
+        if aborted:
+            log(f"schedule_log aborted orphans n={len(aborted)}")
+        hist_n = schedule_log.backfill_from_climb_history(
+            CLIMB_HISTORY, path=SCHEDULE_LOG, config_dir=CFG_DIR
+        )
+        if hist_n:
+            log(f"schedule_log backfill from climb_history +{hist_n}")
+        sync = schedule_log.sync_queue_and_running(
+            state.get("queue") or [],
+            live,
+            path=SCHEDULE_LOG,
+            config_dir=CFG_DIR,
+        )
+        log(f"schedule_log sync queued={sync['queued']} running={sync['running']}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log startup skipped: {exc!r}")
     ensure_queue(state)
     # One-shot: archive+delete any finished setting dirs already on disk.
     n0 = cleanup_finished_run_artifacts(limit=10_000)
