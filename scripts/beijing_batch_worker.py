@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Run multiple Beijing settings in one process (one GPU seat).
+
+Seed-only overlays after the first setting skip --reprepare when prepared exists
+on a donor base (same signals/geometry, different seed).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+sys.path.insert(0, str(ROOT))
+PY = sys.executable
+RESULTS = ROOT / "results" / "beijing"
+CFG = ROOT / "configs" / "beijing"
+
+
+def _parse_kv(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if not raw or raw.startswith("#") or ":" not in raw or raw.startswith("-"):
+            continue
+        k, _, v = raw.partition(":")
+        out[k.strip()] = v.strip()
+    return out
+
+
+def _seed_only_pair(a: str, b: str) -> bool:
+    ka, kb = _parse_kv(CFG / f"{a}.yaml"), _parse_kv(CFG / f"{b}.yaml")
+    if not ka or not kb:
+        return False
+    fa = {k: v for k, v in ka.items() if k != "seed"}
+    fb = {k: v for k, v in kb.items() if k != "seed"}
+    return fa == fb
+
+
+def run_setting(setting: str, gpu: int, reprepare: bool) -> int:
+    cmd = [
+        PY,
+        str(ROOT / "scripts" / "run_all.py"),
+        "--cities",
+        "beijing",
+        "--setting",
+        setting,
+        "--gpus",
+        str(gpu),
+        "--keep-ckpt-on-breakthrough",
+    ]
+    if reprepare:
+        cmd.append("--reprepare")
+    print(f"[batch] RUN {setting} gpu={gpu} reprepare={reprepare}", flush=True)
+    return subprocess.call(cmd, cwd=str(ROOT), env={**os.environ, "PYTHONUNBUFFERED": "1"})
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--gpu", type=int, required=True)
+    ap.add_argument("--settings", required=True, help="comma-separated settings")
+    args = ap.parse_args()
+    settings = [s.strip() for s in args.settings.split(",") if s.strip()]
+    if not settings:
+        return 2
+    codes = []
+    first = settings[0]
+    # Always reprepare first unless prepared already ready and not forced.
+    from scripts.run_all import prepared_ready
+
+    prep0 = RESULTS / first / "prepared"
+    reprep0 = not prepared_ready(prep0)
+    codes.append(run_setting(first, args.gpu, reprepare=reprep0))
+    for s in settings[1:]:
+        # If seed-only vs first and first prepared exists, copy prepared symlink/reuse by skipping reprepare
+        # after copying donor prepared into this setting dir when missing.
+        donor_prep = RESULTS / first / "prepared"
+        dest = RESULTS / s
+        dest.mkdir(parents=True, exist_ok=True)
+        dest_prep = dest / "prepared"
+        reprep = True
+        if _seed_only_pair(first, s) and prepared_ready(donor_prep):
+            if not prepared_ready(dest_prep):
+                # hardlink/copy tree is heavy; use run_all without reprepare after cloning config into donor?
+                # Simplest reliable path: point prepared via symlink to donor prepared (read-only reuse).
+                if dest_prep.exists() or dest_prep.is_symlink():
+                    if dest_prep.is_symlink():
+                        dest_prep.unlink()
+                    else:
+                        # leave existing partial
+                        pass
+                if not dest_prep.exists():
+                    os.symlink(donor_prep.resolve(), dest_prep)
+            reprep = False
+        codes.append(run_setting(s, args.gpu, reprepare=reprep))
+    # nonzero if any failed
+    return 0 if all(c == 0 for c in codes) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
