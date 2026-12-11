@@ -151,12 +151,22 @@ class CandidateSignals(nn.Module):
             raise ValueError("CandidateSignals needs a flag set")
         self.repeat_decay = float(cfg.get("repeat_decay", 0.5))
         self.distance_km = float(cfg.get("distance_km", 5.0))
+        self.distance_kernel_mode = str(cfg.get("distance_kernel_mode", "exp") or "exp").lower()
+        self.distance_sigmoid_tau = float(cfg.get("distance_sigmoid_tau", self.distance_km) or self.distance_km)
+        self.distance_sigmoid_temp = float(cfg.get("distance_sigmoid_temp", 1.0) or 1.0)
+        self.use_learnable_distance_temp = bool(cfg.get("use_learnable_distance_temp", False))
         self.multihop_hops = int(cfg.get("multihop_hops", 2))
         self.multihop_norm_hops = int(cfg.get("multihop_norm_hops", 2))
         self.multihop_norm_gamma = float(cfg.get("multihop_norm_gamma", 0.5))
         self.collab_min_overlap = int(cfg.get("collab_min_overlap", 1))
         self.session_gap_hours = float(cfg.get("session_gap_hours", 6))
         self.knn_m = int(cfg.get("knn_m", 20))
+        self.use_soft_knn = bool(cfg.get("use_soft_knn", False))
+        self.soft_knn_mode = str(cfg.get("soft_knn_mode", "softmax") or "softmax").lower()
+        self.soft_knn_temp = float(cfg.get("soft_knn_temp", 1.0) or 1.0)
+        self.soft_knn_tau = float(cfg.get("soft_knn_tau", self.distance_km) or self.distance_km)
+        self.use_learnable_soft_knn = bool(cfg.get("use_learnable_soft_knn", False))
+        self.use_soft_signal_moe = bool(cfg.get("use_soft_signal_moe", False))
         self.shrink_alpha = float(cfg.get("shrink_alpha", 5))
         self.ppr_alpha = float(cfg.get("ppr_alpha", 0.5))
         self.ppr_iters = int(cfg.get("ppr_iters", 10))
@@ -174,6 +184,17 @@ class CandidateSignals(nn.Module):
         self.signal_extra_temp = float(cfg.get("signal_extra_temp", 1.0) or 1.0)
         self.signal_gate_temp = float(cfg.get("signal_gate_temp", 1.0) or 1.0)
         self.signal_moe_top_k = int(cfg.get("signal_moe_top_k", 2) or 2)
+        if self.use_learnable_distance_temp:
+            # softplus^{-1}(1) ≈ 0.541 → bandwidth multiplier ≈ 1 at init
+            self.distance_temp_raw = nn.Parameter(torch.tensor(0.541324854))
+        else:
+            self.distance_temp_raw = None
+        if self.use_learnable_soft_knn:
+            self.soft_knn_temp_raw = nn.Parameter(torch.tensor(0.541324854))
+            self.soft_knn_tau_param = nn.Parameter(torch.tensor(float(self.soft_knn_tau)))
+        else:
+            self.soft_knn_temp_raw = None
+            self.soft_knn_tau_param = None
         self.active_flags = [flag for flag, enabled in self.use.items() if enabled]
         inits = cfg.get("scale_init") or {}
         for flag in self.active_flags:
@@ -274,7 +295,14 @@ class CandidateSignals(nn.Module):
             out["use_repeat"] = _tensor(window["repeat"], device)
         if self.use["use_distance"]:
             rows = [
-                index.distance_kernel(lat, lon, self.distance_km)
+                index.distance_kernel(
+                    lat,
+                    lon,
+                    float(self.distance_km),
+                    mode=self.distance_kernel_mode,
+                    tau=float(self.distance_sigmoid_tau),
+                    temp=float(self.distance_sigmoid_temp),
+                )
                 for lat, lon in zip(window["lat"], window["lon"])
             ]
             out["use_distance"] = _tensor(rows, device)
@@ -388,9 +416,22 @@ class CandidateSignals(nn.Module):
                 rows.append(np.log1p(counts))
             out["use_session"] = _tensor(rows, device)
         if self.use["use_knn"]:
-            rows = [
-                index.knn_mask(lat, lon, self.knn_m) for lat, lon in zip(window["lat"], window["lon"])
-            ]
+            if self.use_soft_knn:
+                rows = [
+                    index.knn_soft(
+                        lat,
+                        lon,
+                        temp=float(self.soft_knn_temp),
+                        mode=self.soft_knn_mode,
+                        tau=float(self.soft_knn_tau),
+                    )
+                    for lat, lon in zip(window["lat"], window["lon"])
+                ]
+            else:
+                rows = [
+                    index.knn_mask(lat, lon, self.knn_m)
+                    for lat, lon in zip(window["lat"], window["lon"])
+                ]
             out["use_knn"] = _tensor(rows, device)
         if self.use["use_user_shrink"]:
             rows = []
@@ -464,13 +505,38 @@ class CandidateSignals(nn.Module):
             return torch.log1p(value.abs()) * torch.sign(value)
         raise ValueError(f"unknown signal_feature_transform: {mode}")
 
+    def _maybe_learnable_soften(self, flag: str, value: torch.Tensor) -> torch.Tensor:
+        """Torch-side learnable temperature on already-soft spatial features."""
+        if flag == "use_distance" and self.use_learnable_distance_temp and self.distance_temp_raw is not None:
+            t = F.softplus(self.distance_temp_raw).clamp_min(1e-3)
+            return value.clamp_min(0.0) ** (1.0 / t)
+        if (
+            flag == "use_knn"
+            and self.use_soft_knn
+            and self.use_learnable_soft_knn
+            and self.soft_knn_temp_raw is not None
+        ):
+            t = F.softplus(self.soft_knn_temp_raw).clamp_min(1e-3)
+            if self.soft_knn_mode in {"softmax", "full_softmax", "sm"}:
+                v = value.clamp_min(1e-12) ** (1.0 / t)
+                return v / v.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+            # sigmoid neighborhood: temperature on pre-sigmoid logits
+            eps = 1e-6
+            logits = torch.logit(value.clamp(eps, 1.0 - eps))
+            if self.soft_knn_tau_param is not None:
+                # Shift by learnable tau residual in logit space (small).
+                logits = logits + 0.1 * self.soft_knn_tau_param
+            return torch.sigmoid(logits / t)
+        return value
+
     def _scaled_parts(self, batch, index, query=None):
         raw = self.parts(batch, index)
         # Preserve active_flags order; skip missing (shouldn't happen).
         flags = [f for f in self.active_flags if f in raw]
         values = []
         for flag in flags:
-            value = self._transform_feature(raw[flag])
+            value = self._maybe_learnable_soften(flag, raw[flag])
+            value = self._transform_feature(value)
             if self.use_signal_feature_norm:
                 value = self._normalize_feature(value)
             values.append(value)
@@ -524,7 +590,7 @@ class CandidateSignals(nn.Module):
         mode = self.signal_fusion_mode
         if mode in {"query_gate", "query_moe"} and query is not None and self.gate_proj is not None:
             gate_logits = self.gate_proj(query) / max(float(self.signal_gate_temp), 1e-6)
-            if mode == "query_moe":
+            if mode == "query_moe" and not self.use_soft_signal_moe:
                 k = max(1, min(int(self.signal_moe_top_k), gate_logits.shape[-1]))
                 topv, topi = gate_logits.topk(k, dim=-1)
                 mask = torch.zeros_like(gate_logits).scatter_(-1, topi, 1.0)

@@ -285,9 +285,35 @@ def load_config(path):
         "use_logit_pathways",
         "use_logit_residual_scale",
         "logit_mlp_glu",
+        "use_soft_knn",
+        "use_learnable_soft_knn",
+        "use_learnable_distance_temp",
+        "use_soft_signal_moe",
+        "use_soft_embed_topk",
+        "use_soft_user_graph",
+        "use_soft_hard_neg",
     ):
         if key in cfg and not isinstance(cfg[key], bool):
             raise ValueError(f"{key} must be true or false")
+    if "distance_kernel_mode" in cfg:
+        mode = str(cfg["distance_kernel_mode"]).lower()
+        if mode not in {"exp", "exponential", "gaussian", "gauss", "rbf", "sigmoid"}:
+            raise ValueError("distance_kernel_mode must be exp|gaussian|sigmoid")
+    if "soft_knn_mode" in cfg:
+        mode = str(cfg["soft_knn_mode"]).lower()
+        if mode not in {"softmax", "full_softmax", "sm", "sigmoid"}:
+            raise ValueError("soft_knn_mode must be softmax|sigmoid")
+    for key in (
+        "soft_knn_temp",
+        "soft_knn_tau",
+        "distance_sigmoid_tau",
+        "distance_sigmoid_temp",
+        "soft_embed_temp",
+        "soft_user_graph_temp",
+        "soft_hard_neg_temp",
+    ):
+        if key in cfg and float(cfg[key]) <= 0.0:
+            raise ValueError(f"{key} must be positive")
     if "signal_feature_transform" in cfg:
         xform = str(cfg["signal_feature_transform"]).lower()
         if xform not in {"none", "off", "false", "", "softplus", "log1p"}:

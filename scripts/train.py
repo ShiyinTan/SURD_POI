@@ -140,6 +140,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     contrastive_weight = float(cfg.get("contrastive_weight", 0.0) or 0.0)
     hard_neg_weight = float(cfg.get("hard_neg_weight", 0.0) or 0.0)
     hard_neg_k = int(cfg.get("hard_neg_k", 16) or 16)
+    use_soft_hard_neg = bool(cfg.get("use_soft_hard_neg", False))
+    soft_hard_neg_temp = float(cfg.get("soft_hard_neg_temp", 1.0) or 1.0)
     poi_to_cat = None
     poi_to_loc = None
     if float(cfg.get("aux_cat_weight", 0.0) or 0.0) > 0.0 or float(cfg.get("aux_loc_weight", 0.0) or 0.0) > 0.0:
@@ -193,6 +195,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
                 contrast_batch=contrast_batch,
                 hard_neg_weight=hard_neg_weight,
                 hard_neg_k=hard_neg_k,
+                use_soft_hard_neg=use_soft_hard_neg,
+                soft_hard_neg_temp=soft_hard_neg_temp,
                 poi_to_cat=poi_to_cat,
                 poi_to_loc=poi_to_loc,
             )

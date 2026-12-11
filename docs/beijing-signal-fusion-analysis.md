@@ -112,3 +112,44 @@ use_logit_residual_scale: false
 - `src/model/recommender.py` — 强模式路由 + cross-attn 历史态
 - `scripts/beijing_climb_autogen.py` — `LOGIT_EXPR_RECIPES` / `SIGNAL_FUSION_RECIPES`
 - `tests/test_logit_expr.py` — 单元测试
+
+---
+
+## 7. t417u：硬 Top-K 核查与软开关
+
+### 7.1 现在是不是 top-k？
+
+**打分/评估：不是候选子集 top-k。** `Recommender.forward` 与 `evaluate.py` 对全词表 POI 算 logits；`topk: [5,10,20]` 只是指标上报；`score_chunk` 只是显存分块。
+
+**信号与结构侧：有多处硬 top-k / 硬截断（默认行为）。** `distance_km`（如北京 lead 常用 7）是 **指数核带宽** `exp(-km/bw)`，**不是**硬半径截断。
+
+| 位置 | 行为 | 默认 k / 阈值 |
+|------|------|----------------|
+| `src/data/signals.py` `knn_mask` ← `CandidateSignals` `use_knn` | 硬 top-m 邻居，内外 1/0 | `knn_m=20` |
+| `src/data/signals.py` `distance_kernel` | 已软：`exp(-km/bw)`（可选 gaussian/sigmoid） | `distance_km=5`（北京 setting 常见 7） |
+| `src/data/signals.py` `_topk_ids` / `embed_topk` | 转移嵌入硬 top-k | `embed_topk=8` |
+| `src/model/user_graph_embed.py` + `user_cf_neighbors` | 用户图邻居硬 top-k | `user_graph_embed_topk=8` |
+| `src/model/structural.py` `hard_negative_loss` | 难负例硬 top-k（权重默认 0） | `hard_neg_k=16` |
+| `src/model/signals.py` `query_moe` | MoE 只留 top-k 专家 | `signal_moe_top_k=2` |
+| `session_gap_hours` | 会话边硬时间窗（非 top-k） | 6h |
+
+### 7.2 软开关（默认关闭）
+
+| 开关 | 作用 |
+|------|------|
+| `use_soft_knn` + `soft_knn_mode=softmax\|sigmoid` | k=∞ 软邻域；可学 `use_learnable_soft_knn` |
+| `distance_kernel_mode=gaussian\|sigmoid` | 平滑距离；`use_learnable_distance_temp` |
+| `use_soft_embed_topk` | 转移嵌入全正边 softmax（k=∞） |
+| `use_soft_user_graph` | 用户邻居全量 softmax |
+| `use_soft_hard_neg` | 难负例软加权 |
+| `use_soft_signal_moe` | MoE 全 softmax（去掉 top-k 掩码） |
+
+Autogen：`SOFT_TOPK_RECIPES` → 队头家族 `软TopK`。
+
+### 7.3 首批 Acc@1（相对 STHGCN 0.453）
+
+> lab 首波 `soft*` 跑完后回填。
+
+| setting | Acc@1 | vs STHGCN | 备注 |
+|---------|-------|-----------|------|
+| *(pending)* | — | — | climb_history 回填 |

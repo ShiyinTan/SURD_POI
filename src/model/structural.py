@@ -173,15 +173,28 @@ def hard_negative_loss(
     labels: torch.Tensor,
     k: int = 16,
     weight: float = 0.0,
+    soft: bool = False,
+    soft_temp: float = 1.0,
 ) -> torch.Tensor:
-    """Push positives above the current top-k non-label logits (off when weight=0)."""
+    """Push positives above hard or soft non-label competitors (off when weight=0).
+
+    Default: hard top-k non-label logits.
+    soft=True: softmax-weighted softplus margin over all non-label logits (k=∞).
+    """
     if float(weight) <= 0.0 or labels.numel() == 0:
         return logits.new_zeros(())
-    k = max(1, int(k))
-    k = min(k, max(1, int(logits.shape[-1]) - 1))
     pos = logits.gather(1, labels.view(-1, 1)).squeeze(1)
     masked = logits.clone()
     masked.scatter_(1, labels.view(-1, 1), float("-inf"))
+    if soft:
+        t = max(float(soft_temp), 1e-6)
+        # Replace -inf for stable softmax; label column gets ~0 mass.
+        safe = torch.nan_to_num(masked, neginf=-1e4)
+        weights = torch.softmax(safe / t, dim=1)
+        per = (weights * F.softplus(safe - pos.unsqueeze(1))).sum(dim=1)
+        return float(weight) * per.mean()
+    k = max(1, int(k))
+    k = min(k, max(1, int(logits.shape[-1]) - 1))
     hard = masked.topk(k, dim=1).values
     per = torch.log1p(torch.exp(hard - pos.unsqueeze(1)).sum(dim=1))
     return float(weight) * per.mean()

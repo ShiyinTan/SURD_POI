@@ -56,6 +56,8 @@ use_swa: false
 swa_start_frac: 0.75
 hard_neg_weight: 0.0
 hard_neg_k: 16
+use_soft_hard_neg: false
+soft_hard_neg_temp: 1.0
 aux_cat_weight: 0.0
 aux_loc_weight: 0.0
 aux_time_weight: 0.0
@@ -159,6 +161,8 @@ use_user_graph_embed: false
 user_graph_embed_topk: 8
 user_graph_embed_min_shared: 2
 user_graph_embed_gamma: 1.0
+use_soft_user_graph: false
+soft_user_graph_temp: 1.0
 # Transition→embedding fusion (encoder / PC·PL gate). Off unless a setting yaml turns one on.
 use_embed_poi_transition: false
 use_embed_cat_transition: false
@@ -166,18 +170,32 @@ use_embed_loc_transition: false
 use_embed_poi_cat_synergy: false
 use_embed_poi_loc_synergy: false
 embed_topk: 8
+use_soft_embed_topk: false
+soft_embed_temp: 1.0
 loc_cell_deg: 0.05
 # Used only when the matching flag above is true.
 repeat_decay: 0.5
 # Other users must share at least this many POIs. Used only when use_collab is true.
 collab_min_overlap: 1
 distance_km: 5.0
+# Distance is already soft exp(-km/bw); optional modes / learnable temp (default off).
+distance_kernel_mode: exp
+distance_sigmoid_tau: 5.0
+distance_sigmoid_temp: 1.0
+use_learnable_distance_temp: false
 multihop_hops: 2
 # Shared knobs for use_*_multihop_norm (POI / cat / loc). Cap hops at 2–3.
 multihop_norm_hops: 2
 multihop_norm_gamma: 0.5
 session_gap_hours: 6
 knn_m: 20
+# Soft knn (k=∞) replaces hard top-m mask when use_soft_knn=true.
+use_soft_knn: false
+soft_knn_mode: softmax
+soft_knn_temp: 1.0
+soft_knn_tau: 5.0
+use_learnable_soft_knn: false
+use_soft_signal_moe: false
 shrink_alpha: 5
 ppr_alpha: 0.5
 ppr_iters: 10

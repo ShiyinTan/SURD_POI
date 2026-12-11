@@ -76,6 +76,8 @@ def training_step(
     contrast_batch=None,
     hard_neg_weight=0.0,
     hard_neg_k=16,
+    use_soft_hard_neg=False,
+    soft_hard_neg_temp=1.0,
     poi_to_cat=None,
     poi_to_loc=None,
 ):
@@ -101,7 +103,14 @@ def training_step(
         contrast = info_nce(query, positive, temperature=float(contrastive_temp))
     from src.model.structural import hard_negative_loss, multitask_aux_loss
 
-    hard = hard_negative_loss(logits, batch.y, k=int(hard_neg_k), weight=float(hard_neg_weight))
+    hard = hard_negative_loss(
+        logits,
+        batch.y,
+        k=int(hard_neg_k),
+        weight=float(hard_neg_weight),
+        soft=bool(use_soft_hard_neg),
+        soft_temp=float(soft_hard_neg_temp),
+    )
     needs_query = (
         getattr(model, "aux_cat_head", None) is not None
         or getattr(model, "aux_loc_head", None) is not None

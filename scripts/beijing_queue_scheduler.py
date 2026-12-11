@@ -572,6 +572,8 @@ def save_state(state: dict) -> None:
 
 def _structural_family(name: str) -> str:
     s = (name or "").lower()
+    if "softknn" in s or "softdist" in s or "softembed" in s or "softugraph" in s or "softhardneg" in s or "softmoe" in s or "soft-topk" in s:
+        return "软TopK"
     if "logit-" in s or "logitexpr" in s or "candmlp" in s or "crossattn" in s:
         return "更强Logits"
     if "sigfuse" in s or "signal-fuse" in s:
@@ -601,7 +603,7 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
     """Priority CL/aug/EMA first (t405u), then round-robin the remaining families."""
     from collections import defaultdict
 
-    priority = ["更强Logits", "信号融合", "对比学习", "数据增强", "蒸馏/EMA/SWA"]
+    priority = ["软TopK", "更强Logits", "信号融合", "对比学习", "数据增强", "蒸馏/EMA/SWA"]
     order = priority + [
         "标签平滑/采样",
         "多任务辅助头",
@@ -639,14 +641,14 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
                 buckets[k] = buckets[k][:cap]
     out: list[str] = []
     seen: set[str] = set()
-    # t414u: drain 更强Logits absolutely first (do not round-robin with sigfuse/CL).
-    head_fam = "更强Logits"
-    if buckets.get(head_fam):
-        for s in buckets[head_fam]:
-            if s not in seen:
-                out.append(s)
-                seen.add(s)
-        buckets[head_fam] = []
+    # t417u / t414u: drain 软TopK then 更强Logits absolutely first.
+    for head_fam in ("软TopK", "更强Logits"):
+        if buckets.get(head_fam):
+            for s in buckets[head_fam]:
+                if s not in seen:
+                    out.append(s)
+                    seen.add(s)
+            buckets[head_fam] = []
     # Drain remaining priority families (round-robin among the rest).
     while sum(1 for k in priority if buckets.get(k)) and sum(
         1 for s in out if _structural_family(s) in priority
@@ -717,6 +719,12 @@ def ensure_queue(state: dict) -> None:
                 or "-v3-w" in s
                 or "sigfuse" in s
                 or "logit-" in s
+                or "softknn" in s
+                or "softdist" in s
+                or "softembed" in s
+                or "softugraph" in s
+                or "softhardneg" in s
+                or "softmoe" in s
             ):
                 continue
         if protocol_ok(s) or s in front or s in climb or s in pending:

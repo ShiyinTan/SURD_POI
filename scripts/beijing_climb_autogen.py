@@ -172,6 +172,52 @@ SIGNAL_FUSION_RECIPES: list[tuple[str, dict[str, str]]] = [
         "use_signal_bilinear": "true",
     }),
 ]
+# t417u: soft top-k / soft radius — queue head over other structural families.
+SOFT_TOPK_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("softknn-sm-v1", {"use_soft_knn": "true", "soft_knn_mode": "softmax", "soft_knn_temp": "1.0"}),
+    ("softknn-sm-t2-v1", {"use_soft_knn": "true", "soft_knn_mode": "softmax", "soft_knn_temp": "2.0"}),
+    ("softknn-sig-v1", {
+        "use_soft_knn": "true",
+        "soft_knn_mode": "sigmoid",
+        "soft_knn_tau": "7.0",
+        "soft_knn_temp": "1.0",
+    }),
+    ("softknn-learn-v1", {
+        "use_soft_knn": "true",
+        "soft_knn_mode": "softmax",
+        "use_learnable_soft_knn": "true",
+    }),
+    ("softdist-gauss-v1", {"distance_kernel_mode": "gaussian"}),
+    ("softdist-sig-v1", {
+        "distance_kernel_mode": "sigmoid",
+        "distance_sigmoid_tau": "7.0",
+        "distance_sigmoid_temp": "1.0",
+    }),
+    ("softdist-learn-v1", {"use_learnable_distance_temp": "true"}),
+    ("softembed-v1", {"use_soft_embed_topk": "true", "soft_embed_temp": "1.0", "use_embed_poi_transition": "true"}),
+    ("softugraph-v1", {
+        "use_user_graph_embed": "true",
+        "user_mode": "lookup",
+        "use_soft_user_graph": "true",
+        "soft_user_graph_temp": "1.0",
+    }),
+    ("softhardneg-v1", {
+        "hard_neg_weight": "0.05",
+        "use_soft_hard_neg": "true",
+        "soft_hard_neg_temp": "1.0",
+    }),
+    ("softmoe-v1", {
+        "signal_fusion_mode": "query_moe",
+        "use_soft_signal_moe": "true",
+        "signal_gate_temp": "0.7",
+    }),
+    ("softknn-gauss-v1", {
+        "use_soft_knn": "true",
+        "soft_knn_mode": "softmax",
+        "soft_knn_temp": "1.5",
+        "distance_kernel_mode": "gaussian",
+    }),
+]
 # t414u: stronger logits beyond qWᵀ+b+Σαf — queue head over other structural families.
 LOGIT_EXPR_RECIPES: list[tuple[str, dict[str, str]]] = [
     ("logit-candmlp-v1", {
@@ -555,6 +601,32 @@ def generate_logit_expr_batch(group: str = "train", max_new: int = 48) -> list[s
     return created
 
 
+def generate_soft_topk_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t417u: soft top-k / soft-radius overlays on top-N bases (prefer knn/distance on)."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, base_overrides in SOFT_TOPK_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            overrides = dict(base_overrides)
+            base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+            # Soft knn/distance recipes need those signals; others can ride any top base.
+            if tag.startswith("softknn") and str(base_kv.get("use_knn", "")).lower() not in _BOOL_TRUE:
+                overrides["use_knn"] = "true"
+            if tag.startswith("softdist") and str(base_kv.get("use_distance", "")).lower() not in _BOOL_TRUE:
+                overrides["use_distance"] = "true"
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "软TopK")
+            if name:
+                created.append(name)
+    return created
+
+
 def generate_priority_batch(group: str = "train", max_new: int = 48) -> list[str]:
     """Force-create overlays only from PRIORITY_FAMILIES (CL / aug / EMA-SWA)."""
     bases = pick_top_bases(group=group, n=TOP_BASES_N)
@@ -640,9 +712,13 @@ def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]
 def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
     """Keep queue fed with structural diversity on top bases."""
     created: list[str] = []
-    # t414u: stronger logits first, then signal-fusion, then other structural.
-    head_n = max(12, int(round(max_new * 0.45)))
-    created.extend(generate_logit_expr_batch(group=group, max_new=head_n))
+    # t417u soft top-k first, then t414u logits, then signal-fusion, then other structural.
+    head_n = max(12, int(round(max_new * 0.40)))
+    created.extend(generate_soft_topk_batch(group=group, max_new=head_n))
+    if len(created) < max_new:
+        created.extend(
+            generate_logit_expr_batch(group=group, max_new=max_new - len(created))
+        )
     if len(created) < max_new:
         created.extend(
             generate_signal_fusion_batch(group=group, max_new=max_new - len(created))
