@@ -67,7 +67,9 @@ surd_moe_pool: mean
 surd_moe_hidden: 32
 surd_moe_lb_weight: 0.0
 surd_moe_zloss_weight: 0.0
-# Recommendation main loss (default full-vocab CE). Other modes: bpr|sampled_softmax|margin|ce_bpr|focal.
+# Recommendation main loss (default full-vocab CE). Opt-in only via setting yaml:
+# bpr|bpr_hard|sampled_softmax|listnet|margin|ce_bpr|ce_hinge|focal|cosface|approx_ndcg.
+# Distinct from logit_fuse_mode=rankfuse (a⊕s fusion), which is not a training loss.
 rec_loss_mode: ce
 rec_n_neg: 64
 rec_margin: 0.5

@@ -594,6 +594,149 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
             "t479u combo: len16 + encoder_dim16 + encoder_layers1; stacked speed cut vs Acc retention",
         )
     )
+    # --- t487u: rec / rank losses on rankfuse control (defaults stay OFF in city.yaml) ---
+    # Keep λ_surd=0.1; do not confuse with logit_fuse rankfuse (fusion, not loss).
+    out.append(
+        (
+            "xov-t487-lsmooth05-v1",
+            {"label_smoothing": "0.05"},
+            "Logits公式",
+            "t487u: full-vocab CE + label_smoothing=0.05; softer targets may help Acc@1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-lsmooth10-v1",
+            {"label_smoothing": "0.1"},
+            "Logits公式",
+            "t487u: full-vocab CE + label_smoothing=0.1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-focal-v1",
+            {"rec_loss_mode": "focal", "rec_focal_gamma": "2.0"},
+            "Logits公式",
+            "t487u: focal CE γ=2 focuses hard examples vs flat full CE",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-cosface-v1",
+            {"rec_loss_mode": "cosface", "rec_margin": "0.35", "logit_temp": "0.5"},
+            "Logits公式",
+            "t487u: CosFace-style additive margin m=0.35 on target logit (≠ rankfuse fusion)",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-amsoft-v1",
+            {"rec_loss_mode": "am_softmax", "rec_margin": "0.3", "logit_temp": "0.5"},
+            "Logits公式",
+            "t487u: AM-Softmax margin m=0.3 on target logit before CE",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-logitt05-v1",
+            {"logit_temp": "0.5"},
+            "Logits公式",
+            "t487u: CE with logit_temp=0.5 (sharper softmax); still full-vocab CE",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-bpr-v1",
+            {"rec_loss_mode": "bpr", "rec_n_neg": "64"},
+            "Logits公式",
+            "t487u: sampled BPR (64 uniform negs); pairwise rank vs full CE Acc@1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-bprhard-v1",
+            {"rec_loss_mode": "bpr_hard", "rec_n_neg": "32"},
+            "Logits公式",
+            "t487u: BPR vs top-32 hard negatives from current logits",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-ss-v1",
+            {"rec_loss_mode": "sampled_softmax", "rec_n_neg": "128", "logit_temp": "0.5"},
+            "Logits公式",
+            "t487u: sampled softmax / local CE over pos+128 negs",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-infonce-v1",
+            {"contrastive_weight": "0.2", "contrastive_temp": "0.1"},
+            "Logits公式",
+            "t487u: CE + in-batch InfoNCE on query encodings (λ_c=0.2); rankfuse fusion unchanged",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-hinge-v1",
+            {"rec_loss_mode": "margin", "rec_n_neg": "64", "rec_margin": "0.5"},
+            "Logits公式",
+            "t487u: pairwise hinge margin=0.5 / 64 negs",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-listnet-v1",
+            {"rec_loss_mode": "listnet", "rec_n_neg": "128"},
+            "Logits公式",
+            "t487u: ListNet-style CE on pos+sampled-neg list (sampled softmax)",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-approxndcg-v1",
+            {"rec_loss_mode": "approx_ndcg", "logit_temp": "1.0"},
+            "Logits公式",
+            "t487u: differentiable approx-NDCG (soft ranks); listwise vs CE Acc@1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-ce-bpr-a02-v1",
+            {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.2", "rec_n_neg": "64"},
+            "Logits公式",
+            "t487u: CE + λ·BPR with λ=0.2 (small mix; keep Acc@1 CE)",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-ce-bpr-a05-v1",
+            {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.5", "rec_n_neg": "64"},
+            "Logits公式",
+            "t487u: CE + λ·BPR with λ=0.5",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-ce-hinge-a03-v1",
+            {
+                "rec_loss_mode": "ce_hinge",
+                "rec_mix_alpha": "0.3",
+                "rec_n_neg": "64",
+                "rec_margin": "0.5",
+            },
+            "Logits公式",
+            "t487u: CE + λ·hinge λ=0.3 (sampled-softmax+hinge style mix)",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-hardneg-aux-v1",
+            {"hard_neg_weight": "0.2", "hard_neg_k": "16"},
+            "Logits公式",
+            "t487u: CE + hard-negative aux (k=16, w=0.2); main loss still CE",
+        )
+    )
     # --- structure first ---
     for kv, causal, tag, intent in (
         ("concat", "true", "kv-concat", "KV concat vs sum: richer multi-source keys may beat summed KV"),

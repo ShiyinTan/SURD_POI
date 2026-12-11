@@ -318,21 +318,34 @@ def load_config(path):
             "xent",
             "bpr",
             "bpr_sampled",
+            "bpr_hard",
+            "hard_bpr",
             "sampled_softmax",
             "ss",
             "infonce_rec",
             "nce",
+            "listnet",
             "margin",
             "hinge",
             "pairwise_margin",
             "ce_bpr",
             "listwise_mix",
             "hybrid",
+            "ce_hinge",
+            "ce_margin",
+            "ss_hinge",
             "focal",
             "focal_ce",
+            "cosface",
+            "am_softmax",
+            "amsoftmax",
+            "approx_ndcg",
+            "approxndcg",
+            "softmax_ndcg",
         }:
             raise ValueError(
-                "rec_loss_mode must be ce|bpr|sampled_softmax|margin|ce_bpr|focal"
+                "rec_loss_mode must be ce|bpr|bpr_hard|sampled_softmax|listnet|"
+                "margin|ce_bpr|ce_hinge|focal|cosface|approx_ndcg"
             )
     if "rec_n_neg" in cfg:
         nn = cfg["rec_n_neg"]

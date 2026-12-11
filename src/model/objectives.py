@@ -73,6 +73,15 @@ def _sample_neg_indices(logits: torch.Tensor, labels: torch.Tensor, n_neg: int) 
     return neg.clamp(0, vocab - 1)
 
 
+def _hard_neg_indices(logits: torch.Tensor, labels: torch.Tensor, n_neg: int) -> torch.Tensor:
+    """Top-scoring non-label indices per row. Returns [B, n_neg]."""
+    batch, vocab = logits.shape
+    k = max(1, min(int(n_neg), max(1, vocab - 1)))
+    masked = logits.clone()
+    masked.scatter_(1, labels.view(-1, 1), float("-inf"))
+    return masked.topk(k, dim=1).indices
+
+
 def recommendation_loss(
     logits: torch.Tensor,
     labels: torch.Tensor,
@@ -88,23 +97,25 @@ def recommendation_loss(
     """Selectable ranking / classification losses over full-vocab logits [B,V].
 
     Default ``ce`` preserves the historical full-softmax path.
+    Distinct from ``logit_fuse_mode=rankfuse`` (inference/train fusion of a⊕s).
     """
     mode = str(mode or "ce").lower()
     temp = max(float(logit_temp), 1e-6)
     scaled = logits / temp
+    ls = float(label_smoothing) if float(label_smoothing) > 0 else 0.0
     if mode in {"", "ce", "softmax", "full_ce", "xent"}:
-        return F.cross_entropy(
-            scaled,
-            labels,
-            label_smoothing=float(label_smoothing) if float(label_smoothing) > 0 else 0.0,
-        )
+        return F.cross_entropy(scaled, labels, label_smoothing=ls)
     if labels.numel() == 0:
         return logits.new_zeros(())
     pos = scaled.gather(1, labels.view(-1, 1)).squeeze(1)
     if mode in {"bpr", "bpr_sampled"}:
         neg = scaled.gather(1, _sample_neg_indices(scaled, labels, n_neg))
         return F.softplus(-(pos.unsqueeze(1) - neg)).mean()
-    if mode in {"sampled_softmax", "ss", "infonce_rec", "nce"}:
+    if mode in {"bpr_hard", "hard_bpr"}:
+        neg = scaled.gather(1, _hard_neg_indices(scaled, labels, n_neg))
+        return F.softplus(-(pos.unsqueeze(1) - neg)).mean()
+    if mode in {"sampled_softmax", "ss", "infonce_rec", "nce", "listnet"}:
+        # ListNet with one positive + sampled negatives ≡ sampled softmax CE.
         neg_idx = _sample_neg_indices(scaled, labels, n_neg)
         neg = scaled.gather(1, neg_idx)
         scores = torch.cat([pos.unsqueeze(1), neg], dim=1)
@@ -114,21 +125,39 @@ def recommendation_loss(
         neg = scaled.gather(1, _sample_neg_indices(scaled, labels, n_neg))
         return F.relu(float(margin) - (pos.unsqueeze(1) - neg)).mean()
     if mode in {"ce_bpr", "listwise_mix", "hybrid"}:
-        ce = F.cross_entropy(
-            scaled,
-            labels,
-            label_smoothing=float(label_smoothing) if float(label_smoothing) > 0 else 0.0,
-        )
+        ce = F.cross_entropy(scaled, labels, label_smoothing=ls)
         neg = scaled.gather(1, _sample_neg_indices(scaled, labels, n_neg))
         bpr = F.softplus(-(pos.unsqueeze(1) - neg)).mean()
         a = min(max(float(mix_alpha), 0.0), 1.0)
         return (1.0 - a) * ce + a * bpr
+    if mode in {"ce_hinge", "ce_margin", "ss_hinge"}:
+        ce = F.cross_entropy(scaled, labels, label_smoothing=ls)
+        neg = scaled.gather(1, _sample_neg_indices(scaled, labels, n_neg))
+        hinge = F.relu(float(margin) - (pos.unsqueeze(1) - neg)).mean()
+        a = min(max(float(mix_alpha), 0.0), 1.0)
+        return (1.0 - a) * ce + a * hinge
     if mode in {"focal", "focal_ce"}:
         log_p = -F.cross_entropy(scaled, labels, reduction="none")
         p = log_p.exp()
         return ((1.0 - p) ** float(focal_gamma) * (-log_p)).mean()
+    if mode in {"cosface", "am_softmax", "amsoftmax"}:
+        # Additive margin on the target logit (CosFace/AM-Softmax style on scores).
+        m = float(margin)
+        adjusted = scaled.clone()
+        adjusted.scatter_(1, labels.view(-1, 1), pos.unsqueeze(1) - m)
+        return F.cross_entropy(adjusted, labels, label_smoothing=ls)
+    if mode in {"approx_ndcg", "approxndcg", "softmax_ndcg"}:
+        # Differentiable approx NDCG with a single relevant item (gain=1).
+        # soft_rank_i ≈ 1 + Σ_j σ((s_j − s_i)/τ)
+        diff = scaled.unsqueeze(2) - scaled.unsqueeze(1)
+        soft_rank = 1.0 + torch.sigmoid(diff).sum(dim=-1)
+        gain = torch.zeros_like(scaled).scatter_(1, labels.view(-1, 1), 1.0)
+        dcg = (gain / torch.log2(1.0 + soft_rank)).sum(dim=-1)
+        # Ideal DCG for one relevant = 1 / log2(2) = 1.
+        return (1.0 - dcg).mean()
     raise ValueError(
-        "rec_loss_mode must be ce|bpr|sampled_softmax|margin|ce_bpr|focal, "
+        "rec_loss_mode must be ce|bpr|bpr_hard|sampled_softmax|listnet|margin|"
+        "ce_bpr|ce_hinge|focal|cosface|approx_ndcg, "
         f"got {mode!r}"
     )
 
