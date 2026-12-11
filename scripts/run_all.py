@@ -507,7 +507,9 @@ def _count_parameters(ckpt_path):
 
 
 def _write_json(path, payload):
-    Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None, max_steps=None, reprepare=False):

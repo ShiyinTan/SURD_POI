@@ -1010,6 +1010,9 @@ def archive_and_delete_setting(setting: str) -> list[str]:
     """
     import shutil
 
+    # Never delete under a live trainer (avoids run.json write races / double-claim).
+    if setting in running_settings():
+        return []
     run_dir = RESULTS / setting
     if not run_dir.is_dir():
         return []
@@ -1019,6 +1022,9 @@ def archive_and_delete_setting(setting: str) -> list[str]:
         return []
     if not ensure_climb_history_row(setting):
         log(f"skip delete {setting}: not archived to climb_history")
+        return []
+    # Re-check live right before rmtree.
+    if setting in running_settings():
         return []
     removed: list[str] = [f"{setting}/"]
     try:
