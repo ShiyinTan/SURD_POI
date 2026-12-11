@@ -219,7 +219,24 @@ def ensure_autogen_and_queue() -> None:
         log(f"autogen created={len(created)} queue_before={qn}")
         q = list(state.get("queue") or [])
         front = [s for s in created if s not in q]
-        state["queue"] = front + q
+        # t442u: under XATTN_CLIMB_ONLY keep pure-base control at the head;
+        # append new overlays behind it instead of burying the对照.
+        xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
+        if xattn_only:
+            control = "bjt-xattn-pure-base-v1"
+            rest = [s for s in (q + front) if s != control]
+            head = [control] if (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []
+            # de-dupe preserving order; control stays first
+            seen: set[str] = set()
+            deduped: list[str] = []
+            for s in head + rest:
+                if s in seen:
+                    continue
+                seen.add(s)
+                deduped.append(s)
+            state["queue"] = deduped
+        else:
+            state["queue"] = front + q
         bjq.save_state(state)
 
     state = bjq.load_state()
