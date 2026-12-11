@@ -148,12 +148,16 @@ def recommendation_loss(
         return F.cross_entropy(adjusted, labels, label_smoothing=ls)
     if mode in {"approx_ndcg", "approxndcg", "softmax_ndcg"}:
         # Differentiable approx NDCG with a single relevant item (gain=1).
-        # soft_rank_i ≈ 1 + Σ_j σ((s_j − s_i)/τ)
+        # soft_rank_i ≈ 1 + Σ_{j≠i} σ(s_j − s_i)
+        # diff[b,i,j] = s_i − s_j ⇒ σ(s_j − s_i) = σ(−diff)
         diff = scaled.unsqueeze(2) - scaled.unsqueeze(1)
-        soft_rank = 1.0 + torch.sigmoid(diff).sum(dim=-1)
+        pairwise = torch.sigmoid(-diff)
+        # Remove self-comparisons (σ(0)=0.5 each).
+        soft_rank = pairwise.sum(dim=-1) - 0.5
+        soft_rank = soft_rank.clamp_min(1.0)
         gain = torch.zeros_like(scaled).scatter_(1, labels.view(-1, 1), 1.0)
         dcg = (gain / torch.log2(1.0 + soft_rank)).sum(dim=-1)
-        # Ideal DCG for one relevant = 1 / log2(2) = 1.
+        # Ideal DCG for one relevant at rank 1: 1 / log2(2) = 1.
         return (1.0 - dcg).mean()
     raise ValueError(
         "rec_loss_mode must be ce|bpr|bpr_hard|sampled_softmax|listnet|margin|"
