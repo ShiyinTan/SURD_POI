@@ -63,6 +63,8 @@ STRUCTURAL_FAMILIES: dict[str, list[tuple[str, dict[str, str]]]] = {
         ("cl-infonce-v3", {"contrastive_weight": "0.06", "traj_aug": "mask", "traj_aug_p": "0.12"}),
         ("cl-infonce-drop-v3", {"contrastive_weight": "0.08", "traj_aug": "dropout", "traj_aug_p": "0.15"}),
         ("cl-temp02-v3", {"contrastive_weight": "0.1", "contrastive_temp": "0.2", "traj_aug": "crop", "traj_aug_p": "0.15"}),
+        ("cl-w015-v3", {"contrastive_weight": "0.15", "traj_aug": "mask", "traj_aug_p": "0.1"}),
+        ("cl-crop-temp-v3", {"contrastive_weight": "0.07", "contrastive_temp": "0.07", "traj_aug": "crop", "traj_aug_p": "0.25"}),
     ],
     "数据增强": [
         ("aug-mask-v2", {"traj_aug": "mask", "traj_aug_p": "0.15"}),
@@ -72,6 +74,8 @@ STRUCTURAL_FAMILIES: dict[str, list[tuple[str, dict[str, str]]]] = {
         ("aug-mask-v3", {"traj_aug": "mask", "traj_aug_p": "0.25"}),
         ("aug-crop-v3", {"traj_aug": "crop", "traj_aug_p": "0.3"}),
         ("aug-dropout-v3", {"traj_aug": "dropout", "traj_aug_p": "0.25"}),
+        ("aug-reorder-v3", {"traj_aug": "reorder", "traj_aug_p": "0.0"}),
+        ("aug-mask-light-v3", {"traj_aug": "mask", "traj_aug_p": "0.08"}),
     ],
     "蒸馏/EMA/SWA": [
         ("ema-v2", {"use_ema": "true", "ema_decay": "0.999"}),
@@ -81,6 +85,8 @@ STRUCTURAL_FAMILIES: dict[str, list[tuple[str, dict[str, str]]]] = {
         ("ema-v3", {"use_ema": "true", "ema_decay": "0.9995"}),
         ("swa-early-v3", {"use_swa": "true", "swa_start_frac": "0.5"}),
         ("ema-swa-v3", {"use_ema": "true", "ema_decay": "0.998", "use_swa": "true", "swa_start_frac": "0.6"}),
+        ("ema-decay98-v3", {"use_ema": "true", "ema_decay": "0.98"}),
+        ("swa-late-v3", {"use_swa": "true", "swa_start_frac": "0.85"}),
     ],
     "标签平滑/采样": [
         ("lsmooth-05-v2", {"label_smoothing": "0.05"}),
@@ -418,6 +424,28 @@ def generate_structural_batch(group: str = "train", max_new: int = 48) -> list[s
             if len(created) >= max_new:
                 break
             emit_for_family(fam, max_new)
+    return created
+
+
+def generate_priority_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """Force-create overlays only from PRIORITY_FAMILIES (CL / aug / EMA-SWA)."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for fam in PRIORITY_FAMILIES:
+        recipes = STRUCTURAL_FAMILIES.get(fam) or []
+        for tag, overrides in recipes:
+            for i, base in enumerate(bases):
+                if len(created) >= max_new:
+                    return created
+                # Timed suffix guarantees a fresh yaml even if the static tag exists.
+                timed = f"{tag}-w{wave}{i % 10}"
+                name = _try_write_overlay(prefix, base, timed, overrides, fam)
+                if name:
+                    created.append(name)
     return created
 
 

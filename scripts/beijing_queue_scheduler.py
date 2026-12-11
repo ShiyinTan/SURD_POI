@@ -696,10 +696,10 @@ def ensure_queue(state: dict) -> None:
         s = path.stem
         if is_seed_scan_setting(s):
             continue
-        if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")) and not (
-            s.endswith("-v2") or s.endswith("-v3")
-        ):
-            continue
+        if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")):
+            # Allow v2/v3 static tags and timed priority waves (...-v3-wHHMMSSN).
+            if not (re.search(r"-v[23](?:-w\d+)?$", s) or "-v2-w" in s or "-v3-w" in s):
+                continue
         if protocol_ok(s) or s in front or s in climb or s in pending:
             continue
         climb.append(s)
