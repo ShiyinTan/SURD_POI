@@ -371,6 +371,63 @@ SEQ_READOUT_RECIPES: list[tuple[str, dict[str, str]]] = [
     }),
 ]
 
+# t434u: sequence-preserving multi-source cross-attn + SURD soft gates.
+SEQ_SYNERGY_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("seqsyn-xattn-sum-v1", {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_kv_mode": "sum",
+        "synergy_seq_causal": "true",
+        "synergy_seq_max_len": "16",
+        "encoder_readout_mode": "last",
+    }),
+    ("seqsyn-xattn-concat-v1", {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_kv_mode": "concat",
+        "synergy_seq_causal": "true",
+        "synergy_seq_max_len": "16",
+        "encoder_readout_mode": "last",
+    }),
+    ("seqsyn-xattn-attnread-v1", {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_kv_mode": "sum",
+        "encoder_readout_mode": "attn",
+        "synergy_seq_max_len": "16",
+    }),
+    ("seqsyn-xattn-lastk8-v1", {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_kv_mode": "sum",
+        "encoder_readout_mode": "lastk_mean",
+        "encoder_readout_k": "8",
+        "synergy_seq_max_len": "16",
+    }),
+    ("seqsyn-xattn-predsurd-v1", {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_kv_mode": "sum",
+        "surd_block_gate_mode": "pred_surd",
+        "surd_block_gate_temp": "1.0",
+        "synergy_seq_max_len": "16",
+    }),
+    ("seqsyn-xattn-learnable-v1", {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_kv_mode": "sum",
+        "surd_block_gate_mode": "learnable",
+        "synergy_seq_max_len": "16",
+    }),
+    ("seqsyn-xattn-n8-v1", {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_kv_mode": "sum",
+        "synergy_seq_max_len": "8",
+        "encoder_readout_mode": "last",
+    }),
+    ("seqsyn-xattn-teacher-v1", {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_kv_mode": "sum",
+        "surd_block_gate_mode": "teacher_global",
+        "synergy_seq_max_len": "16",
+    }),
+]
+
+
 
 # t414u: stronger logits beyond qWᵀ+b+Σαf — queue head over other structural families.
 LOGIT_EXPR_RECIPES: list[tuple[str, dict[str, str]]] = [
@@ -821,6 +878,25 @@ def generate_seq_readout_batch(group: str = "train", max_new: int = 48) -> list[
     return created
 
 
+def generate_seq_synergy_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t434u: sequence cross-attn synergy + SURD gates on top-N bases (seed=0)."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, overrides in SEQ_SYNERGY_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "序列Synergy")
+            if name:
+                created.append(name)
+    return created
+
+
 def generate_synergy_fuse_batch(group: str = "train", max_new: int = 48) -> list[str]:
     """t424u-B: synergy fusion / higher-order width overlays on top-N bases."""
     bases = pick_top_bases(group=group, n=TOP_BASES_N)
@@ -934,13 +1010,17 @@ def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]
 def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
     """Keep queue fed with structural diversity on top bases."""
     created: list[str] = []
-    # t430u: sequence readout at head; then t424u magbal/synfuse; then soft-topk / logits.
+    # t434u seq synergy at head; then t430u readout / t424u magbal+synfuse.
     head_n = max(16, int(round(max_new * 0.45)))
-    third = max(6, head_n // 3)
-    created.extend(generate_seq_readout_batch(group=group, max_new=third))
+    quarter = max(5, head_n // 4)
+    created.extend(generate_seq_synergy_batch(group=group, max_new=quarter))
     if len(created) < head_n:
         created.extend(
-            generate_mag_balance_batch(group=group, max_new=min(third, head_n - len(created)))
+            generate_seq_readout_batch(group=group, max_new=min(quarter, head_n - len(created)))
+        )
+    if len(created) < head_n:
+        created.extend(
+            generate_mag_balance_batch(group=group, max_new=min(quarter, head_n - len(created)))
         )
     if len(created) < head_n:
         created.extend(

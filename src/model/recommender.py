@@ -51,6 +51,9 @@ class Recommender(nn.Module):
             readout_k=int(cfg.get("encoder_readout_k", 8) or 8),
             time_gap_pos=bool(cfg.get("encoder_time_gap_pos", False)),
         )
+        from src.model.seq_synergy import SurdBlockGate, seq_synergy_enabled
+
+        self.synergy_seq_mode = str(cfg.get("synergy_seq_mode", "off") or "off").lower()
         self.blocks = InteractionBlocks(
             int(cfg["encoder_dim"]),
             int(cfg["interaction_dim"]),
@@ -61,7 +64,28 @@ class Recommender(nn.Module):
             synergy_prod_attn_gate_init=float(
                 cfg.get("synergy_prod_attn_gate_init", 0.0) or 0.0
             ),
+            synergy_seq_mode=self.synergy_seq_mode,
+            synergy_seq_kv_mode=str(cfg.get("synergy_seq_kv_mode", "sum") or "sum"),
+            synergy_seq_causal=bool(cfg.get("synergy_seq_causal", True)),
+            synergy_seq_heads=int(cfg.get("synergy_seq_heads", 2) or 2),
+            synergy_seq_max_len=int(cfg.get("synergy_seq_max_len", 16) or 16),
+            synergy_seq_mix_prod=bool(cfg.get("synergy_seq_mix_prod", True)),
+            synergy_seq_prod_gate_init=float(
+                cfg.get("synergy_seq_prod_gate_init", -8.0) or -8.0
+            ),
+            synergy_seq_use_type_emb=bool(cfg.get("synergy_seq_use_type_emb", True)),
+            seq_readout_mode=str(cfg.get("encoder_readout_mode", "last") or "last"),
+            seq_readout_k=int(cfg.get("encoder_readout_k", 8) or 8),
         )
+        self.surd_block_gate = SurdBlockGate(
+            widths,
+            mode=str(cfg.get("surd_block_gate_mode", "none") or "none"),
+            temperature=float(cfg.get("surd_block_gate_temp", 1.0) or 1.0),
+            topk=int(cfg.get("surd_block_gate_topk", 0) or 0),
+            use_sparsemax=bool(cfg.get("surd_block_gate_sparsemax", False)),
+            base_width=int(widths[0]),
+        )
+        self._seq_synergy = seq_synergy_enabled(cfg)
         self.user_provider = user_provider
         self.user_gate = nn.Linear(int(cfg["encoder_dim"]) * len(SOURCES) + user_dim, 1)
         nn.init.zeros_(self.user_gate.weight)
@@ -133,6 +157,23 @@ class Recommender(nn.Module):
         else:
             self.aux_time_head = None
 
+    def attach_surd_prior(self, prior) -> None:
+        """Optional: fill teacher_global gate from mean of valid SURD teacher rows."""
+        if self.surd_block_gate is None:
+            return
+        teacher = getattr(prior, "teacher", None)
+        valid = getattr(prior, "valid", None)
+        if teacher is None:
+            return
+        tensor = torch.as_tensor(teacher, dtype=torch.float32)
+        if valid is not None:
+            mask = torch.as_tensor(valid, dtype=torch.bool)
+            if mask.any():
+                tensor = tensor[mask]
+        if tensor.numel() == 0:
+            return
+        self.surd_block_gate.set_teacher_mean(tensor.mean(dim=0))
+
     def encode_query(self, batch):
         token_deltas = None
         synergy = None
@@ -141,8 +182,28 @@ class Recommender(nn.Module):
                 raise RuntimeError("embed fusion is on; attach a signal index before scoring")
             token_deltas = self.embed_fusion.token_deltas(batch, self.encoder, self._signal_index)
             synergy = self.embed_fusion.synergy_deltas(batch, self.encoder, self._signal_index)
-        hidden = self.encoder(batch, token_deltas=token_deltas)
-        trajectory, history = self.blocks(hidden, synergy_add=synergy)
+        if self._seq_synergy:
+            _hidden, full = self.encoder(batch, return_states=True, token_deltas=token_deltas)
+            del _hidden
+            pieces, trajectory, history = self.blocks.forward_sequence(
+                full, batch.valid, synergy_add=synergy
+            )
+            pieces = self.surd_block_gate(pieces)
+            trajectory = torch.cat(pieces, dim=-1)
+        else:
+            hidden = self.encoder(batch, token_deltas=token_deltas)
+            trajectory, history = self.blocks(hidden, synergy_add=synergy)
+            if str(getattr(self.surd_block_gate, "mode", "none")) not in {
+                "",
+                "none",
+                "off",
+                "false",
+            }:
+                # Allow SURD gating on the legacy vector path too.
+                widths = self.widths
+                parts = list(torch.split(trajectory, widths, dim=-1))
+                parts = self.surd_block_gate(parts)
+                trajectory = torch.cat(parts, dim=-1)
         embedding, available = self.user_provider(batch)
         if self.user_graph_embed is not None:
             if self._signal_index is None:

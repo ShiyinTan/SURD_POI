@@ -29,6 +29,21 @@ encoder_readout_mode: last
 encoder_readout_k: 8
 # Additive interval-aware position bias from (log_gap_hours, gap_valid); default off.
 encoder_time_gap_pos: false
+# t434u: keep P/C/T/L sequences through multi-source cross-attn, then readout.
+# off = legacy vector InteractionBlocks. xattn/cross = SeqSynergyCrossAttn path.
+synergy_seq_mode: off
+synergy_seq_kv_mode: sum
+synergy_seq_causal: true
+synergy_seq_heads: 2
+synergy_seq_max_len: 16
+synergy_seq_mix_prod: true
+synergy_seq_prod_gate_init: -8.0
+synergy_seq_use_type_emb: true
+# Soft gates over 16 trajectory blocks after readout (none|learnable|pred_surd|teacher_global).
+surd_block_gate_mode: none
+surd_block_gate_temp: 1.0
+surd_block_gate_topk: 0
+surd_block_gate_sparsemax: false
 interaction_dim: 8
 # null uses DEFAULT_HISTORY_WIDTHS in src/model/blocks.py: 12 + 4*8 + 6*8 + 5*4.
 history_widths: null

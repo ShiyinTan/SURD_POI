@@ -1,0 +1,61 @@
+# Beijing 序列级 Synergy Cross-Attn（t434u）
+
+默认关闭。`synergy_seq_mode=off` 时路径与 SOTA 完全一致（向量 InteractionBlocks）。
+
+## 开关表
+
+| 键 | 默认 | 含义 |
+|---|---|---|
+| `synergy_seq_mode` | `off` | `off` / `xattn`：保留 \(X_s\in\mathbb{R}^{B\times N\times d}\) 做多源 cross-attn |
+| `synergy_seq_kv_mode` | `sum` | `sum`：各 KV 源投影后相加（+可选 type emb）；`concat`：拼成 \(K\cdot N\) token |
+| `synergy_seq_causal` | `true` | 历史上因果 mask（禁止看未来步） |
+| `synergy_seq_heads` | `2` | 多头数 |
+| `synergy_seq_max_len` | `16` | 截断到最近 N 步（控显存；0=不截） |
+| `synergy_seq_mix_prod` | `true` | 残差连到 ∏ 序列；`prod_gate` 控制 attn 混合 |
+| `synergy_seq_prod_gate_init` | `-8` | \(\lambda=\sigma(g)\)；−8 ⇒ \(\lambda\approx0\) ≈ 纯 prod |
+| `synergy_seq_use_type_emb` | `true` | KV/Q 加 source-type embedding（零初始化） |
+| `encoder_readout_mode` | `last` | 块后压缩：`last` / `mean` / `attn` / `lastk_mean` / `lastk_attn` / `multi` |
+| `encoder_readout_k` | `8` | last-k 池化窗口 |
+| `surd_block_gate_mode` | `none` | `none` / `learnable` / `pred_surd` / `teacher_global` |
+| `surd_block_gate_temp` | `1.0` | 软门控温度 |
+| `surd_block_gate_topk` | `0` | >0 时对 softmax 权重 top-k 再归一化 |
+| `surd_block_gate_sparsemax` | `false` | sparsemax 替代 softmax |
+
+Q 源规则：块名**首字母**（PC→P，CT→C，CTL→C，PCTL→P）。
+
+## 张量形状流（`xattn` + `sum` + `last`）
+
+记 \(d_e=\)`encoder_dim`，\(d_i=\)`interaction_dim`，\(N\le\)`synergy_seq_max_len`，宽度 \(w_b\)。
+
+| 步骤 | 形状 |
+|---|---|
+| SourceEncoder states \(X_s\) | \(B\times N\times d_e\)（四源） |
+| `low_s = tanh(Linear(X_s))` | \(B\times N\times d_i\) |
+| 单源块 | readout → \(B\times d_i\) → Linear → \(B\times w\) |
+| base | concat 四源 \(B\times N\times 4d_e\) → readout → Linear → \(B\times w_{\mathrm{base}}\) |
+| 多源 prod | \(\prod_{s\in A}\mathrm{low}_s\)：\(B\times N\times d_i\) |
+| cross-attn（sum KV） | Q/K/V：\(B\times N\times d_i\)；scores：\(B\times H\times N\times N\)；out：\(B\times N\times d_i\) |
+| cross-attn（concat KV） | K/V：\(B\times(K N)\times d_i\)；scores：\(B\times H\times N\times(KN)\) |
+| 残差 | \(\mathrm{fused}=(1-\lambda)\mathrm{prod}+\lambda(\mathrm{prod}+\mathrm{Out}(\cdot))\)，Out 零初始化 |
+| 块 readout | \(B\times N\times d_i\to B\times d_i\) |
+| SURD 门控 | 16 个 \(B\times w\) 块 × 软权重 → concat \(B\times\sum w\) |
+| user + q | 与旧路径相同 |
+
+## 稳定性
+
+- `Out` 线性层 **零初始化** ⇒ 初始 \(\Delta=0\)。
+- `prod_gate_init=-8` ⇒ \(\lambda\approx0\) ⇒ **初始 ≡ 逐步 ∏ 再 last-valid**（对齐旧 SOTA prod）。
+- 可选 `mix_prod=false`：纯 `prod+Δ`（仍零初始化 ≈ prod）。
+
+## 显存 / 复杂度
+
+11 个多源块，每块 attention \(O(B H N^2 d_i)\)（sum）或 \(O(B H N\cdot(KN) d_i)\)（concat，\(K\le3\)）。  
+默认 `synergy_seq_max_len=16`、`interaction_dim=8`、`heads=2`；相对旧路径慢在多源块，可用 `max_len=8` 配方。
+
+## 队列
+
+配方族 `序列Synergy` / tag `seqsyn-*`，top-10 底座 × 8 变体，seed=0，队头优先；座位保持 12/12。
+
+## 首批 Acc@1
+
+见 climb_history 中 `seqsyn-*` 行；相对 STHGCN Acc@1=0.453 的百分比在回报中给出。

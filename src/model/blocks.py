@@ -452,7 +452,11 @@ class SynergyMixer(nn.Module):
 
 
 class InteractionBlocks(nn.Module):
-    """16 gated trajectory blocks. Returns their concatenation and H* = [h_P; h_C; h_T; h_L]."""
+    """16 gated trajectory blocks. Returns their concatenation and H* = [h_P; h_C; h_T; h_L].
+
+    Optional t434u sequence path (`synergy_seq_mode`): keep B×N×d through multi-source
+    cross-attn, then pool with SequenceReadout. Default vector path is unchanged.
+    """
 
     def __init__(
         self,
@@ -463,11 +467,23 @@ class InteractionBlocks(nn.Module):
         synergy_attn_heads=2,
         synergy_bilinear_rank=4,
         synergy_prod_attn_gate_init=0.0,
+        synergy_seq_mode="off",
+        synergy_seq_kv_mode="sum",
+        synergy_seq_causal=True,
+        synergy_seq_heads=2,
+        synergy_seq_max_len=16,
+        synergy_seq_mix_prod=True,
+        synergy_seq_prod_gate_init=-8.0,
+        synergy_seq_use_type_emb=True,
+        seq_readout_mode="last",
+        seq_readout_k=8,
     ):
         super().__init__()
         self.widths = tuple(widths)
         self.names = BLOCK_NAMES
         self.synergy_fuse_mode = str(synergy_fuse_mode or "prod").lower()
+        self.synergy_seq_mode = str(synergy_seq_mode or "off").lower()
+        self.synergy_seq_max_len = int(synergy_seq_max_len or 0)
         if len(self.widths) != len(self.names):
             raise ValueError("width count does not match block names")
         self.to_interaction = nn.ModuleDict(
@@ -494,6 +510,33 @@ class InteractionBlocks(nn.Module):
                     rank=synergy_bilinear_rank,
                     prod_attn_gate_init=synergy_prod_attn_gate_init,
                 )
+        self.seq_enabled = self.synergy_seq_mode not in {"", "off", "none", "false", "0"}
+        self.seq_xattn = None
+        self.seq_readout = None
+        self.seq_base_readout = None
+        if self.seq_enabled:
+            from src.model.seq_synergy import SeqSynergyCrossAttn, SequenceReadout
+
+            # Pool fused B×N×d_int (and base B×N×4d_enc) then project to block widths.
+            self.seq_xattn = SeqSynergyCrossAttn(
+                interaction_dim,
+                n_heads=synergy_seq_heads,
+                kv_mode=synergy_seq_kv_mode,
+                causal=bool(synergy_seq_causal),
+                use_type_emb=bool(synergy_seq_use_type_emb),
+                mix_prod=bool(synergy_seq_mix_prod),
+                prod_gate_init=float(synergy_seq_prod_gate_init),
+            )
+            self.seq_readout = SequenceReadout(
+                interaction_dim,
+                mode=seq_readout_mode,
+                readout_k=seq_readout_k,
+            )
+            self.seq_base_readout = SequenceReadout(
+                history_dim,
+                mode=seq_readout_mode,
+                readout_k=seq_readout_k,
+            )
 
     def forward(self, hidden, synergy_add=None):
         packed = torch.cat([hidden[name] for name in SOURCES], dim=-1)
@@ -520,3 +563,43 @@ class InteractionBlocks(nn.Module):
             scale = 2.0 * torch.sigmoid(gate(raw))
             pieces.append(scale * l2_normalize(raw))
         return torch.cat(pieces, dim=-1), packed
+
+    def forward_sequence(self, full_states, valid, synergy_add=None):
+        """Sequence synergy path. `full_states[s]`: B×N×encoder_dim; returns (traj, packed_vec)."""
+        if not self.seq_enabled or self.seq_xattn is None:
+            raise RuntimeError("forward_sequence requires synergy_seq_mode on")
+        from src.model.seq_synergy import truncate_last_k
+
+        states, valid = truncate_last_k(full_states, valid, self.synergy_seq_max_len)
+        # H* for user gate: last-valid concat (same as legacy packed).
+        rows = torch.arange(valid.shape[0], device=valid.device)
+        last = last_valid_index(valid)
+        packed = torch.cat([states[name][rows, last] for name in SOURCES], dim=-1)
+        low = {
+            name: torch.tanh(self.to_interaction[name](states[name])) for name in SOURCES
+        }
+        pieces = []
+        for name, proj, gate in zip(self.names, self.proj, self.gate):
+            if name == "base":
+                seq = torch.cat([states[s] for s in SOURCES], dim=-1)
+                vec = self.seq_base_readout(seq, valid)
+                raw = proj(vec)
+            elif name in SOURCES:
+                vec = self.seq_readout(low[name], valid)
+                raw = proj(vec)
+            else:
+                prod = low[name[0]]
+                for source in name[1:]:
+                    prod = prod * low[source]
+                if synergy_add and name in synergy_add:
+                    # synergy_add is B×d (vector); broadcast over time.
+                    add = synergy_add[name]
+                    if add.ndim == 2:
+                        add = add.unsqueeze(1)
+                    prod = prod + add
+                fused = self.seq_xattn(low, name, valid, prod)
+                vec = self.seq_readout(fused, valid)
+                raw = proj(vec)
+            scale = 2.0 * torch.sigmoid(gate(raw))
+            pieces.append(scale * l2_normalize(raw))
+        return pieces, torch.cat(pieces, dim=-1), packed

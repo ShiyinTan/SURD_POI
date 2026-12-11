@@ -138,6 +138,48 @@ def load_config(path):
             raise ValueError("encoder_readout_k must be an integer >= 1")
     if "encoder_time_gap_pos" in cfg and not isinstance(cfg["encoder_time_gap_pos"], bool):
         raise ValueError("encoder_time_gap_pos must be true or false")
+    if "synergy_seq_mode" in cfg:
+        ssm = str(cfg["synergy_seq_mode"]).lower()
+        if ssm not in {"off", "none", "false", "", "0", "xattn", "cross", "crossattn", "on", "true"}:
+            raise ValueError("synergy_seq_mode must be off|xattn")
+    if "synergy_seq_kv_mode" in cfg:
+        kvm = str(cfg["synergy_seq_kv_mode"]).lower()
+        if kvm not in {"sum", "add", "concat", "cat"}:
+            raise ValueError("synergy_seq_kv_mode must be sum|concat")
+    for flag in (
+        "synergy_seq_causal",
+        "synergy_seq_mix_prod",
+        "synergy_seq_use_type_emb",
+        "surd_block_gate_sparsemax",
+    ):
+        if flag in cfg and not isinstance(cfg[flag], bool):
+            raise ValueError(f"{flag} must be true or false")
+    for key in ("synergy_seq_heads", "synergy_seq_max_len", "surd_block_gate_topk"):
+        if key in cfg:
+            val = cfg[key]
+            if isinstance(val, bool) or int(val) < 0:
+                raise ValueError(f"{key} must be an integer >= 0")
+    if "surd_block_gate_mode" in cfg:
+        gm = str(cfg["surd_block_gate_mode"]).lower()
+        if gm not in {
+            "none",
+            "off",
+            "false",
+            "",
+            "learnable",
+            "learned",
+            "pred_surd",
+            "predicted",
+            "surd_pred",
+            "teacher_global",
+            "teacher",
+            "surd_teacher",
+        }:
+            raise ValueError(
+                "surd_block_gate_mode must be none|learnable|pred_surd|teacher_global"
+            )
+    if "surd_block_gate_temp" in cfg and float(cfg["surd_block_gate_temp"]) <= 0.0:
+        raise ValueError("surd_block_gate_temp must be positive")
     if cfg["eval_targets"] == "manifest" and not cfg.get("eval_manifest"):
         raise ValueError("eval_targets manifest needs eval_manifest")
     for flag in SIGNAL_FLAGS:
