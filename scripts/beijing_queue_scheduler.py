@@ -830,12 +830,24 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
         and (not xattn_only or is_xattn_pure_climb_setting(s))
     ]
     if xattn_only:
-        # Prefer pure-base control, then xov overlays (newest wave names last → stable).
+        # Prefer pure-base control, then one-per-recipe xov overlays (stable before timed).
         control = "bjt-xattn-pure-base-v1"
-        head = [control] if control in merged else []
+        head = []
+        if setting_yaml(control).is_file() and not protocol_ok(control):
+            head = [control]
         rest = [s for s in merged if s not in head]
-        rest.sort(key=lambda s: (0 if "xov-" in s else 1, s))
-        merged = head + rest
+        # Dedupe timed duplicates of the same xov recipe.
+        seen_keys: set[str] = set()
+        deduped: list[str] = []
+        for s in rest:
+            key = re.sub(r"-w\d+$", "", s)
+            key = re.sub(r"-r\d+.*$", "", key)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            deduped.append(s)
+        deduped.sort(key=lambda s: (0 if re.search(r"-w\d+$|-r\d+", s) else -1, s))
+        merged = head + deduped
     dropped_seeds = [
         s for s in (front + climb + pending) if is_seed_scan_setting(s) and not protocol_ok(s)
     ]

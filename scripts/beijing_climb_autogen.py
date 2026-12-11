@@ -1428,15 +1428,24 @@ def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]
     return tuple((x / t - 1.0) * 100.0 for x, t in zip((a1, a5, n5), STHGCN))
 
 
+def _xov_recipe_key(setting: str) -> str:
+    """Collapse timed suffixes so each xov recipe counts once."""
+    name = setting or ""
+    name = re.sub(r"-w\d+$", "", name)
+    name = re.sub(r"-r\d+.*$", "", name)
+    # strip trailing wave digits glued onto tag: ...-v1-r0014156 already handled
+    return name
+
+
 def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
-    """Existing unfinished designed settings (control + stable xov), for small queues."""
+    """Existing unfinished designed settings (control + one yaml per xov recipe)."""
     from scripts.run_all import is_xattn_pure_climb_setting
 
     control = ensure_xattn_pure_control(group=group)
     out: list[str] = []
     if control and (CFG / f"{control}.yaml").is_file():
         out.append(control)
-    # Prefer stable tags (no -w/-r timed suffixes) among xattnpure overlays.
+    # Prefer stable tags (no -w/-r); keep at most one yaml per recipe key.
     stable: list[str] = []
     timed: list[str] = []
     for path in sorted(CFG.glob("bjt-m-xattnpurebasev1-xov-*.yaml")):
@@ -1447,9 +1456,12 @@ def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
             timed.append(name)
         else:
             stable.append(name)
+    seen_keys: set[str] = set()
     for name in stable + timed:
-        if name in out:
+        key = _xov_recipe_key(name)
+        if key in seen_keys:
             continue
+        seen_keys.add(key)
         out.append(name)
         if len(out) >= max_n:
             break
@@ -1459,16 +1471,13 @@ def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
 def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
     """t447u: unique designed overlays on pure-xattn; no timed refill spam.
 
-    Prefer returning already-written designed yamls that still need a run; only
-    create missing stable overlays. Callers should write_design_gaps when empty.
+    Create missing stable overlays first, then fill from one-per-recipe pending.
+    Callers should write_design_gaps when nothing new can be invented.
     """
-    pending = list_designed_pending(group=group, max_n=max_new)
-    if len(pending) >= max_new:
-        return pending[:max_new]
     created = generate_seq_synergy_pure_batch(group=group, max_new=max_new)
-    # Merge: pending first (already on disk), then newly created.
+    pending = list_designed_pending(group=group, max_n=max_new)
     out: list[str] = []
-    for s in pending + created:
+    for s in created + pending:
         if s not in out:
             out.append(s)
         if len(out) >= max_new:
