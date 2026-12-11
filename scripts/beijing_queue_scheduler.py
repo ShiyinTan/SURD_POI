@@ -63,10 +63,11 @@ _CLIMB_DONE_MTIME: float | None = None
 _LAST_PROGRESS_TS: float = 0.0
 
 # Fallbacks if autogen import fails.
-_XATTN_CTRL = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
+_XATTN_CTRL = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v2"
 _XATTN_CONTRASTS = frozenset(
     {
         _XATTN_CTRL,
+        "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1",
         "bjt-xattn-pure-magbal-surdmoe-v1",
         "bjt-xattn-pure-magbal-v1",
         "bjt-xattn-pure-nomagbal-v1",
