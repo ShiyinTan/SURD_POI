@@ -41,6 +41,14 @@ hidden[s] = states[rows, last]   # last = last_valid_index(batch.valid)
 
 配方族名：`序列读出` / tag `seqread-*`。默认仍是 `last`，不影响旧实验。
 
-## 4) 首批 Acc@1
+## 4) 首批 Acc@1（JST 2026-12-11 ~22:11，protocol=sthgcn）
 
-见队头 `seqread-*` 跑完后的 climb_history 行；相对 STHGCN Acc@1=0.453 的百分比在结果回报中给出。
+STHGCN Acc@1 = **0.453**。队头已入 80 个 `seqread-*`；座位 12/12。
+
+| setting（摘） | mode | Acc@1 | vs STHGCN |
+|---|---|---:|---:|
+| `…sessiongap-seqread-attn-v1-…` | attn | **0.3977** | **−12.2%** |
+| `…knndistancekm7p0-seqread-attn-v1-…` | attn | 0.3750 | −17.2% |
+| `…knndistancekm7p0-seqread-attn-timegap-v1-…` | attn+timegap | 0.3523 | −22.2% |
+
+首波尚未超过 lead（0.4545）或 STHGCN；`multi` / `mean` / `lastk_*` 仍在跑。
