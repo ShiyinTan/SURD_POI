@@ -33,7 +33,7 @@ from src.data.surd import load_prior, torch_prior
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS
 from src.model.objectives import PriorDecoder, training_step
-from src.model.structural import ModelEMA, augment_trajectory
+from src.model.structural import ModelEMA, ModelSWA, augment_trajectory
 from src.model.recommender import build_recommender
 from src.model.users import dumps_manifest, load_snapshot_dir
 
@@ -132,9 +132,35 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     early_stopped = False
     use_ema = bool(cfg.get("use_ema", False))
     ema = ModelEMA(model, decay=float(cfg.get("ema_decay", 0.999) or 0.999)) if use_ema else None
+    use_swa = bool(cfg.get("use_swa", False))
+    swa = ModelSWA(model) if use_swa else None
+    swa_start = int(float(cfg.get("swa_start_frac", 0.75) or 0.75) * epochs)
     traj_aug = str(cfg.get("traj_aug", "none") or "none")
     traj_aug_p = float(cfg.get("traj_aug_p", 0.15) or 0.15)
     contrastive_weight = float(cfg.get("contrastive_weight", 0.0) or 0.0)
+    hard_neg_weight = float(cfg.get("hard_neg_weight", 0.0) or 0.0)
+    hard_neg_k = int(cfg.get("hard_neg_k", 16) or 16)
+    poi_to_cat = None
+    poi_to_loc = None
+    if float(cfg.get("aux_cat_weight", 0.0) or 0.0) > 0.0 or float(cfg.get("aux_loc_weight", 0.0) or 0.0) > 0.0:
+        train_index = get_index("train")
+        if float(cfg.get("aux_cat_weight", 0.0) or 0.0) > 0.0:
+            poi_to_cat = torch.as_tensor(train_index.poi_category, dtype=torch.long, device=device)
+        if float(cfg.get("aux_loc_weight", 0.0) or 0.0) > 0.0:
+            bins = max(2, int(cfg.get("aux_loc_bins", 256) or 256))
+            cells = getattr(train_index, "poi_cell", None)
+            if cells is None:
+                from src.data.signals import loc_cell_id
+
+                cells = [
+                    loc_cell_id(lat, lon)
+                    for lat, lon in zip(train_index.poi_lat, train_index.poi_lon)
+                ]
+            mapped = []
+            for cell in cells:
+                c = int(cell)
+                mapped.append(-1 if c < 0 else (c % bins))
+            poi_to_loc = torch.as_tensor(mapped, dtype=torch.long, device=device)
     for epoch in range(epochs):
         # Train and validation read the train index. Test may read train+val.
         _attach_signals(model, cfg, get_index, "train")
@@ -165,6 +191,10 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
                 contrastive_weight=contrastive_weight,
                 contrastive_temp=float(cfg.get("contrastive_temp", 0.1) or 0.1),
                 contrast_batch=contrast_batch,
+                hard_neg_weight=hard_neg_weight,
+                hard_neg_k=hard_neg_k,
+                poi_to_cat=poi_to_cat,
+                poi_to_loc=poi_to_loc,
             )
             if not torch.isfinite(loss):
                 raise RuntimeError(f"non-finite loss at epoch {epoch} step {steps}")
@@ -178,7 +208,15 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             if max_steps is not None and steps >= max_steps:
                 stopped = True
                 break
-        ema_backup = ema.copy_to(model) if ema is not None else None
+        if swa is not None and epoch >= swa_start:
+            swa.update(model)
+        # Prefer SWA weights for eval when available; else EMA.
+        eval_avg = None
+        if swa is not None and swa.n > 0:
+            eval_avg = swa
+        elif ema is not None:
+            eval_avg = ema
+        avg_backup = eval_avg.copy_to(model) if eval_avg is not None else None
         try:
             _attach_signals(model, cfg, get_index, "validation")
             validation, grouped, timing, user_coverage = run_ranking(
@@ -191,8 +229,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
                     model, examples.get("test", []), poi_counts, head_min, cfg, device
                 )
         finally:
-            if ema is not None and ema_backup is not None:
-                ema.restore(model, ema_backup)
+            if eval_avg is not None and avg_backup is not None:
+                eval_avg.restore(model, avg_backup)
         val_ndcg = validation.get("ndcg@10", 0.0)
         val_select = validation.get(select_metric, 0.0)
         test_ndcg = None if test_metrics is None else test_metrics.get("ndcg@10", 0.0)

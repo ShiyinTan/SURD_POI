@@ -89,7 +89,14 @@ def user_graph_embed_enabled(cfg):
 
 
 def signal_index_needed(cfg):
-    return signals_enabled(cfg) or embed_fusion_enabled(cfg) or user_graph_embed_enabled(cfg)
+    if signals_enabled(cfg) or embed_fusion_enabled(cfg) or user_graph_embed_enabled(cfg):
+        return True
+    # Multitask cat/loc heads read poi_category / poi_cell from the train signal index.
+    if float(cfg.get("aux_cat_weight", 0.0) or 0.0) > 0.0:
+        return True
+    if float(cfg.get("aux_loc_weight", 0.0) or 0.0) > 0.0:
+        return True
+    return False
 
 
 def active_signal_names(cfg):

@@ -74,6 +74,10 @@ def training_step(
     contrastive_weight=0.0,
     contrastive_temp=0.1,
     contrast_batch=None,
+    hard_neg_weight=0.0,
+    hard_neg_k=16,
+    poi_to_cat=None,
+    poi_to_loc=None,
 ):
     logits = model(batch)
     temp = max(float(logit_temp), 1e-6)
@@ -88,11 +92,27 @@ def training_step(
     auxiliary = auxiliary + decoder.linear.weight.sum() * 0.0
     contrast = logits.new_zeros(())
     weight = float(contrastive_weight)
+    query = None
     if weight > 0.0 and contrast_batch is not None:
         from src.model.structural import info_nce
 
-        anchor = model.encode_query(batch)
+        query = model.encode_query(batch)
         positive = model.encode_query(contrast_batch)
-        contrast = info_nce(anchor, positive, temperature=float(contrastive_temp))
-    total = recommendation + float(lambda_surd) * auxiliary + weight * contrast
+        contrast = info_nce(query, positive, temperature=float(contrastive_temp))
+    from src.model.structural import hard_negative_loss, multitask_aux_loss
+
+    hard = hard_negative_loss(logits, batch.y, k=int(hard_neg_k), weight=float(hard_neg_weight))
+    needs_query = (
+        getattr(model, "aux_cat_head", None) is not None
+        or getattr(model, "aux_loc_head", None) is not None
+        or getattr(model, "aux_time_head", None) is not None
+    )
+    if needs_query and query is None:
+        query = model.encode_query(batch)
+    multi = (
+        multitask_aux_loss(model, query, batch, poi_to_cat=poi_to_cat, poi_to_loc=poi_to_loc)
+        if needs_query and query is not None
+        else logits.new_zeros(())
+    )
+    total = recommendation + float(lambda_surd) * auxiliary + weight * contrast + hard + multi
     return total, recommendation, auxiliary

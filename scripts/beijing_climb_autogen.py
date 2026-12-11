@@ -52,55 +52,90 @@ _HYPER_FP_KEYS = {
     "notes",
 }
 
-# Structural recipes: new code-backed + existing graph/arch/fuse/signal flags.
+# Structural recipes by family. Tags use -v2 so finished v1 overlays are not skipped.
+STRUCTURAL_FAMILIES: dict[str, list[tuple[str, dict[str, str]]]] = {
+    "对比学习": [
+        ("cl-infonce-v2", {"contrastive_weight": "0.05", "traj_aug": "mask", "traj_aug_p": "0.15"}),
+        ("cl-infonce-crop-v2", {"contrastive_weight": "0.08", "traj_aug": "crop", "traj_aug_p": "0.2"}),
+        ("cl-infonce-reord-v2", {"contrastive_weight": "0.05", "traj_aug": "reorder"}),
+        ("cl-temp05-v2", {"contrastive_weight": "0.05", "contrastive_temp": "0.05", "traj_aug": "mask"}),
+        # t405u priority wave (fresh names so finished v2 do not block enqueue)
+        ("cl-infonce-v3", {"contrastive_weight": "0.06", "traj_aug": "mask", "traj_aug_p": "0.12"}),
+        ("cl-infonce-drop-v3", {"contrastive_weight": "0.08", "traj_aug": "dropout", "traj_aug_p": "0.15"}),
+        ("cl-temp02-v3", {"contrastive_weight": "0.1", "contrastive_temp": "0.2", "traj_aug": "crop", "traj_aug_p": "0.15"}),
+    ],
+    "数据增强": [
+        ("aug-mask-v2", {"traj_aug": "mask", "traj_aug_p": "0.15"}),
+        ("aug-crop-v2", {"traj_aug": "crop", "traj_aug_p": "0.2"}),
+        ("aug-reorder-v2", {"traj_aug": "reorder", "traj_aug_p": "0.0"}),
+        ("aug-dropout-v2", {"traj_aug": "dropout", "traj_aug_p": "0.15"}),
+        ("aug-mask-v3", {"traj_aug": "mask", "traj_aug_p": "0.25"}),
+        ("aug-crop-v3", {"traj_aug": "crop", "traj_aug_p": "0.3"}),
+        ("aug-dropout-v3", {"traj_aug": "dropout", "traj_aug_p": "0.25"}),
+    ],
+    "蒸馏/EMA/SWA": [
+        ("ema-v2", {"use_ema": "true", "ema_decay": "0.999"}),
+        ("swa-v2", {"use_swa": "true", "swa_start_frac": "0.7"}),
+        ("ema-swa-v2", {"use_ema": "true", "ema_decay": "0.995", "use_swa": "true", "swa_start_frac": "0.75"}),
+        ("ema-decay99-v2", {"use_ema": "true", "ema_decay": "0.99"}),
+        ("ema-v3", {"use_ema": "true", "ema_decay": "0.9995"}),
+        ("swa-early-v3", {"use_swa": "true", "swa_start_frac": "0.5"}),
+        ("ema-swa-v3", {"use_ema": "true", "ema_decay": "0.998", "use_swa": "true", "swa_start_frac": "0.6"}),
+    ],
+    "标签平滑/采样": [
+        ("lsmooth-05-v2", {"label_smoothing": "0.05"}),
+        ("lsmooth-10-v2", {"label_smoothing": "0.1"}),
+        ("hardneg-16-v2", {"hard_neg_weight": "0.05", "hard_neg_k": "16"}),
+        ("hardneg-32-v2", {"hard_neg_weight": "0.1", "hard_neg_k": "32"}),
+        ("logit-temp08-v2", {"logit_temp": "0.8"}),
+        ("logit-temp12-v2", {"logit_temp": "1.2"}),
+    ],
+    "多任务辅助头": [
+        ("mtask-cat-v2", {"aux_cat_weight": "0.05"}),
+        ("mtask-loc-v2", {"aux_loc_weight": "0.05", "aux_loc_bins": "256"}),
+        ("mtask-time-v2", {"aux_time_weight": "0.05"}),
+        ("mtask-cat-time-v2", {"aux_cat_weight": "0.05", "aux_time_weight": "0.03"}),
+    ],
+    "图结构": [
+        ("graph-mh-hops3-v2", {"use_multihop_norm": "true", "multihop_norm_hops": "3", "multihop_norm_gamma": "0.4"}),
+        ("graph-ugraph-v2", {"use_user_graph_embed": "true"}),
+        ("graph-collab-v2", {"use_collab": "true"}),
+        ("graph-ppr-v2", {"use_ppr": "true"}),
+        ("graph-edgedrop-v2", {"graph_edge_dropout": "0.1", "use_embed_poi_transition": "true"}),
+        ("graph-knn-v2", {"use_knn": "true"}),
+        ("graph-trans-decay-v2", {"use_transition": "true", "use_transition_decay": "true"}),
+    ],
+    "信息注入/融合": [
+        ("fuse-poitrans-v2", {"use_embed_poi_transition": "true"}),
+        ("fuse-pc-syn-v2", {"use_embed_poi_cat_synergy": "true"}),
+        ("fuse-pl-syn-v2", {"use_embed_poi_loc_synergy": "true"}),
+        ("fuse-all-trans-v2", {
+            "use_embed_poi_transition": "true",
+            "use_embed_cat_transition": "true",
+            "use_embed_loc_transition": "true",
+        }),
+        ("sig-session-v2", {"use_session": "true"}),
+        ("sig-transition-v2", {"use_transition": "true"}),
+        ("sig-timepop-v2", {"use_time_popularity": "true", "use_popularity": "false"}),
+        ("sig-catwalk-v2", {"use_cat_walk": "true"}),
+        ("fusion-gate-v2", {"fusion_mode": "gate"}),
+        ("fusion-residual-v2", {"fusion_mode": "residual"}),
+        ("fusion-film-v2", {"fusion_mode": "film"}),
+    ],
+    "编码器结构": [
+        ("arch-layers3-v2", {"encoder_layers": "3"}),
+        ("arch-layers4-v2", {"encoder_layers": "4"}),
+        ("arch-heads8-v2", {"attention_heads": "8"}),
+        ("arch-ffn192-v2", {"ffn_dim": "192"}),
+        ("arch-ffn256-v2", {"ffn_dim": "256"}),
+        ("arch-edim64-v2", {"encoder_dim": "64", "attention_heads": "4"}),
+        ("arch-hist40-v2", {"max_history": "40"}),
+        ("arch-user-gnn-v2", {"user_mode": "gnn", "user_gnn_hops": "2"}),
+    ],
+}
+
 STRUCTURAL_RECIPES: list[tuple[str, dict[str, str]]] = [
-    # Contrastive / aug / ML structure
-    ("cl-infonce", {"contrastive_weight": "0.05", "traj_aug": "mask", "traj_aug_p": "0.15"}),
-    ("cl-infonce-strong", {"contrastive_weight": "0.10", "traj_aug": "crop", "traj_aug_p": "0.2"}),
-    ("aug-mask", {"traj_aug": "mask", "traj_aug_p": "0.15"}),
-    ("aug-crop", {"traj_aug": "crop", "traj_aug_p": "0.2"}),
-    ("aug-reorder", {"traj_aug": "reorder", "traj_aug_p": "0.0"}),
-    ("aug-dropout", {"traj_aug": "dropout", "traj_aug_p": "0.15"}),
-    ("lsmooth-01", {"label_smoothing": "0.05"}),
-    ("lsmooth-02", {"label_smoothing": "0.1"}),
-    ("logit-temp08", {"logit_temp": "0.8"}),
-    ("logit-temp12", {"logit_temp": "1.2"}),
-    ("ema", {"use_ema": "true", "ema_decay": "0.999"}),
-    ("ema-swa", {"use_ema": "true", "ema_decay": "0.995", "use_swa": "true"}),
-    # Graph structure
-    ("graph-mh-hops3", {"use_multihop_norm": "true", "multihop_norm_hops": "3", "multihop_norm_gamma": "0.4"}),
-    ("graph-ugraph", {"use_user_graph_embed": "true"}),
-    ("graph-collab", {"use_collab": "true"}),
-    ("graph-ppr", {"use_ppr": "true"}),
-    ("graph-edgedrop", {"graph_edge_dropout": "0.1", "use_embed_poi_transition": "true"}),
-    ("graph-knn", {"use_knn": "true"}),
-    ("graph-trans-decay", {"use_transition": "true", "use_transition_decay": "true"}),
-    # Info injection / fusion
-    ("fuse-poitrans", {"use_embed_poi_transition": "true"}),
-    ("fuse-pc-syn", {"use_embed_poi_cat_synergy": "true"}),
-    ("fuse-pl-syn", {"use_embed_poi_loc_synergy": "true"}),
-    ("fuse-all-trans", {
-        "use_embed_poi_transition": "true",
-        "use_embed_cat_transition": "true",
-        "use_embed_loc_transition": "true",
-    }),
-    ("sig-session", {"use_session": "true"}),
-    ("sig-transition", {"use_transition": "true"}),
-    ("sig-timepop", {"use_time_popularity": "true", "use_popularity": "false"}),
-    ("sig-catwalk", {"use_cat_walk": "true"}),
-    ("sig-tfidf", {"use_tfidf": "true"}),
-    ("fusion-gate", {"fusion_mode": "gate"}),
-    ("fusion-residual", {"fusion_mode": "residual"}),
-    ("fusion-film", {"fusion_mode": "film"}),
-    # Encoder structure
-    ("arch-layers3", {"encoder_layers": "3"}),
-    ("arch-layers4", {"encoder_layers": "4"}),
-    ("arch-heads8", {"attention_heads": "8"}),
-    ("arch-ffn192", {"ffn_dim": "192"}),
-    ("arch-ffn256", {"ffn_dim": "256"}),
-    ("arch-edim64", {"encoder_dim": "64", "attention_heads": "4"}),
-    ("arch-hist40", {"max_history": "40"}),
-    ("arch-user-gnn", {"user_mode": "gnn", "user_gnn_hops": "2"}),
+    item for recipes in STRUCTURAL_FAMILIES.values() for item in recipes
 ]
 
 # Back-compat alias used by older callers.
@@ -108,6 +143,12 @@ METHOD_RECIPES = STRUCTURAL_RECIPES
 
 HYPER_BUDGET_FRAC = 0.08
 _BOOL_TRUE = {"true", "True", "yes", "1"}
+# t405u: contrastive / aug / EMA-SWA ahead of legacy graph/fuse/arch families.
+PRIORITY_FAMILIES = ("对比学习", "数据增强", "蒸馏/EMA/SWA")
+FAMILY_ORDER = list(PRIORITY_FAMILIES) + [
+    fam for fam in STRUCTURAL_FAMILIES.keys() if fam not in PRIORITY_FAMILIES
+]
+PRIORITY_BUDGET_FRAC = 0.55  # >= half of new slots go to the three priority families
 
 
 def _f(x, default=float("nan")):
@@ -308,33 +349,75 @@ def _base_tag(base_name: str) -> str:
     return raw[:18] or "base"
 
 
+def _family_of_tag(tag: str) -> str:
+    for fam, recipes in STRUCTURAL_FAMILIES.items():
+        if any(t == tag for t, _ in recipes):
+            return fam
+    return "其他"
+
+
+def _try_write_overlay(prefix: str, base: dict, tag: str, overrides: dict[str, str], fam: str) -> str | None:
+    base_name = base["setting"]
+    base_kv = base.get("kv") or _parse_setting_yaml(base_name)
+    if not base_kv:
+        return None
+    if all(str(base_kv.get(k, "")).lower() == str(v).lower() for k, v in overrides.items()):
+        return None
+    name = f"{prefix}-m-{_base_tag(base_name)}-{tag}"
+    if len(name) > 80:
+        name = f"{prefix}-m-{_base_tag(base_name)[:10]}-{tag}-{abs(hash(base_name + tag)) % 10000}"
+    note = (
+        f"structural '{tag}' ({fam}) on base {base_name}; "
+        f"base Acc@1={base.get('a1')}; seed=0"
+    )
+    if _write(name, base_kv, overrides, note):
+        return name
+    return None
+
+
 def generate_structural_batch(group: str = "train", max_new: int = 48) -> list[str]:
-    """Overlay one structural recipe onto each Top-K distinct base."""
+    """Overlay structural recipes onto Top-K bases; priority families get most slots."""
     bases = pick_top_bases(group=group, n=TOP_BASES_N)
     if not bases:
         return []
     prefix = "bjc" if group == "causal_all" else "bjt"
     created: list[str] = []
-    # Round-robin bases × recipes for diversity.
-    for tag, overrides in STRUCTURAL_RECIPES:
-        for base in bases:
+    priority = [f for f in PRIORITY_FAMILIES if f in STRUCTURAL_FAMILIES]
+    rest = [f for f in FAMILY_ORDER if f not in priority]
+    pri_n = max(len(priority), 1)
+    rest_n = max(len(rest), 1)
+    pri_total = max(pri_n, int(round(max_new * float(PRIORITY_BUDGET_FRAC))))
+    rest_total = max(0, max_new - pri_total)
+    fam_budget: dict[str, int] = {}
+    for i, fam in enumerate(priority):
+        base_n = pri_total // pri_n
+        fam_budget[fam] = base_n + (1 if i < (pri_total - base_n * pri_n) else 0)
+    for i, fam in enumerate(rest):
+        base_n = rest_total // rest_n if rest_total else 0
+        fam_budget[fam] = base_n + (1 if i < (rest_total - base_n * rest_n) else 0)
+    fam_counts = {fam: 0 for fam in FAMILY_ORDER}
+
+    def emit_for_family(fam: str, budget: int) -> None:
+        for tag, overrides in STRUCTURAL_FAMILIES[fam]:
+            for base in bases:
+                if len(created) >= max_new or fam_counts[fam] >= budget:
+                    return
+                name = _try_write_overlay(prefix, base, tag, overrides, fam)
+                if name:
+                    created.append(name)
+                    fam_counts[fam] += 1
+
+    # Priority families first, then the rest.
+    for fam in priority + rest:
+        if len(created) >= max_new:
+            break
+        emit_for_family(fam, fam_budget.get(fam, 0))
+    # Spill leftover into priority families first so CL/aug/EMA stay ahead.
+    if len(created) < max_new:
+        for fam in priority + rest:
             if len(created) >= max_new:
-                return created
-            base_name = base["setting"]
-            base_kv = base.get("kv") or _parse_setting_yaml(base_name)
-            if not base_kv:
-                continue
-            if all(str(base_kv.get(k, "")).lower() == str(v).lower() for k, v in overrides.items()):
-                continue
-            name = f"{prefix}-m-{_base_tag(base_name)}-{tag}"
-            if len(name) > 80:
-                name = f"{prefix}-m-{_base_tag(base_name)[:10]}-{tag}-{abs(hash(base_name + tag)) % 10000}"
-            note = (
-                f"structural '{tag}' on base {base_name} ({group}); "
-                f"base Acc@1={base.get('a1')}; seed=0"
-            )
-            if _write(name, base_kv, overrides, note):
-                created.append(name)
+                break
+            emit_for_family(fam, max_new)
     return created
 
 
@@ -396,12 +479,15 @@ def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
     prefix = "bjc" if group == "causal_all" else "bjt"
     wave = time.strftime("%H%M%S")
     fillers = [
-        ("cl-mask", {"contrastive_weight": "0.05", "traj_aug": "mask"}),
-        ("aug-crop", {"traj_aug": "crop", "traj_aug_p": "0.2"}),
-        ("ema", {"use_ema": "true"}),
-        ("fuse-pc", {"use_embed_poi_cat_synergy": "true"}),
-        ("graph-mh", {"use_multihop_norm": "true"}),
-        ("arch-l3", {"encoder_layers": "3"}),
+        ("cl-mask-v2", {"contrastive_weight": "0.05", "traj_aug": "mask"}),
+        ("aug-crop-v2", {"traj_aug": "crop", "traj_aug_p": "0.2"}),
+        ("ema-v2", {"use_ema": "true"}),
+        ("hardneg-v2", {"hard_neg_weight": "0.05", "hard_neg_k": "16"}),
+        ("mtask-cat-v2", {"aux_cat_weight": "0.05"}),
+        ("swa-v2", {"use_swa": "true"}),
+        ("fuse-pc-v2", {"use_embed_poi_cat_synergy": "true"}),
+        ("graph-mh-v2", {"use_multihop_norm": "true"}),
+        ("arch-l3-v2", {"encoder_layers": "3"}),
     ]
     for i, (tag, ov) in enumerate(fillers):
         if len(created) >= max_new:

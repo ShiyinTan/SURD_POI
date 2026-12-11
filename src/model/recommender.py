@@ -80,6 +80,23 @@ class Recommender(nn.Module):
         else:
             self.user_graph_embed = None
         self._signal_index = None
+        # Multitask aux heads (default off via zero weights / missing heads).
+        self.aux_cat_weight = float(cfg.get("aux_cat_weight", 0.0) or 0.0)
+        self.aux_loc_weight = float(cfg.get("aux_loc_weight", 0.0) or 0.0)
+        self.aux_time_weight = float(cfg.get("aux_time_weight", 0.0) or 0.0)
+        self.aux_loc_bins = max(2, int(cfg.get("aux_loc_bins", 256) or 256))
+        if self.aux_cat_weight > 0.0:
+            self.aux_cat_head = nn.Linear(output_dim, int(n_category_in))
+        else:
+            self.aux_cat_head = None
+        if self.aux_loc_weight > 0.0:
+            self.aux_loc_head = nn.Linear(output_dim, self.aux_loc_bins)
+        else:
+            self.aux_loc_head = None
+        if self.aux_time_weight > 0.0:
+            self.aux_time_head = nn.Linear(output_dim, 24)
+        else:
+            self.aux_time_head = None
 
     def encode_query(self, batch):
         token_deltas = None
@@ -111,13 +128,16 @@ class Recommender(nn.Module):
         return torch.cat([trajectory, user], dim=-1)
 
     def attach_signals(self, index):
-        if (
-            self.candidate_signals is None
-            and self.embed_fusion is None
-            and self.user_graph_embed is None
-        ):
+        needs_index = (
+            self.candidate_signals is not None
+            or self.embed_fusion is not None
+            or self.user_graph_embed is not None
+            or self.aux_cat_weight > 0.0
+            or self.aux_loc_weight > 0.0
+        )
+        if not needs_index:
             raise RuntimeError(
-                "this config has no candidate signals, embed fusion, or user graph embed"
+                "this config has no candidate signals, embed fusion, user graph embed, or aux map heads"
             )
         self._signal_index = index
 

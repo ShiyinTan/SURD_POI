@@ -244,6 +244,23 @@ def load_config(path):
             raise ValueError("ema_decay must be in (0, 1)")
     if "use_swa" in cfg and not isinstance(cfg["use_swa"], bool):
         raise ValueError("use_swa must be true or false")
+    if "swa_start_frac" in cfg:
+        frac = float(cfg["swa_start_frac"])
+        if not 0.0 <= frac < 1.0:
+            raise ValueError("swa_start_frac must be in [0, 1)")
+    if "hard_neg_weight" in cfg and float(cfg["hard_neg_weight"]) < 0.0:
+        raise ValueError("hard_neg_weight must be >= 0")
+    if "hard_neg_k" in cfg:
+        hk = cfg["hard_neg_k"]
+        if isinstance(hk, bool) or int(hk) < 1:
+            raise ValueError("hard_neg_k must be an integer >= 1")
+    for key in ("aux_cat_weight", "aux_loc_weight", "aux_time_weight"):
+        if key in cfg and float(cfg[key]) < 0.0:
+            raise ValueError(f"{key} must be >= 0")
+    if "aux_loc_bins" in cfg:
+        bins = cfg["aux_loc_bins"]
+        if isinstance(bins, bool) or int(bins) < 2:
+            raise ValueError("aux_loc_bins must be an integer >= 2")
     if "fusion_mode" in cfg:
         mode = str(cfg["fusion_mode"]).lower()
         if mode not in {"none", "off", "false", "gate", "residual", "film"}:

@@ -12,7 +12,14 @@ from unittest import mock
 import torch
 
 from src.data.features import Batch
-from src.model.structural import ModelEMA, augment_trajectory, info_nce
+from src.model.structural import (
+    ModelEMA,
+    ModelSWA,
+    augment_trajectory,
+    hard_negative_loss,
+    info_nce,
+    multitask_aux_loss,
+)
 
 
 def _toy_batch(n=4, length=5):
@@ -23,7 +30,7 @@ def _toy_batch(n=4, length=5):
     valid = torch.ones(n, length, dtype=torch.bool)
     valid[:, -1] = False
     uid = torch.arange(n)
-    as_of = torch.ones(n, dtype=torch.long)
+    as_of = torch.ones(n, dtype=torch.long) * 3600 * 10
     y = torch.randint(0, 8, (n,))
     origin = torch.zeros(n, length, dtype=torch.long)
     return Batch(poi, cat, time, loc, valid, uid, [str(i) for i in range(n)], as_of, y, "beijing", origin=origin)
@@ -57,6 +64,61 @@ class StructuralHelpersTests(unittest.TestCase):
             if not torch.allclose(v, before[k]):
                 changed = True
         self.assertTrue(changed)
+
+    def test_swa_averages(self) -> None:
+        model = torch.nn.Linear(4, 2)
+        swa = ModelSWA(model)
+        with torch.no_grad():
+            for p in model.parameters():
+                p.fill_(2.0)
+        swa.update(model)
+        with torch.no_grad():
+            for p in model.parameters():
+                p.fill_(4.0)
+        swa.update(model)
+        for v in swa.shadow.values():
+            self.assertTrue(torch.allclose(v, torch.full_like(v, 3.0)))
+
+    def test_hard_neg_off_by_default(self) -> None:
+        logits = torch.randn(4, 10)
+        labels = torch.tensor([1, 2, 3, 0])
+        self.assertEqual(float(hard_negative_loss(logits, labels, weight=0.0)), 0.0)
+        loss = hard_negative_loss(logits, labels, k=3, weight=0.1)
+        self.assertTrue(torch.isfinite(loss))
+        self.assertGreater(float(loss), 0.0)
+
+    def test_multitask_aux_default_zero(self) -> None:
+        class M(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.aux_cat_weight = 0.0
+                self.aux_loc_weight = 0.0
+                self.aux_time_weight = 0.0
+                self.aux_cat_head = None
+                self.aux_loc_head = None
+                self.aux_time_head = None
+
+        batch = _toy_batch()
+        query = torch.randn(batch.poi.shape[0], 8)
+        loss = multitask_aux_loss(M(), query, batch)
+        self.assertEqual(float(loss), 0.0)
+
+    def test_multitask_aux_time_head(self) -> None:
+        class M(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.aux_cat_weight = 0.0
+                self.aux_loc_weight = 0.0
+                self.aux_time_weight = 0.2
+                self.aux_cat_head = None
+                self.aux_loc_head = None
+                self.aux_time_head = torch.nn.Linear(8, 24)
+
+        batch = _toy_batch()
+        query = torch.randn(batch.poi.shape[0], 8)
+        loss = multitask_aux_loss(M(), query, batch)
+        self.assertTrue(torch.isfinite(loss))
+        self.assertGreater(float(loss), 0.0)
 
 
 class StructuralAutogenTests(unittest.TestCase):
@@ -92,11 +154,25 @@ class StructuralAutogenTests(unittest.TestCase):
                 mock.patch.object(ag, "CLIMB", results / "climb_history.csv"),
             ):
                 bases = ag.pick_top_bases("train", n=10)
-                created = ag.generate_never_dry("train", max_new=20)
+                created = ag.generate_never_dry("train", max_new=40)
+                from collections import Counter
+
+                counts = Counter()
+                for name in created:
+                    hit = None
+                    for fam, recipes in ag.STRUCTURAL_FAMILIES.items():
+                        if any(name.endswith(tag) or f"-{tag}" in name for tag, _ in recipes):
+                            hit = fam
+                            break
+                    counts[hit or "其他"] += 1
             self.assertGreaterEqual(len(bases), 2)
             self.assertTrue(created)
             hyper = [n for n in created if n.startswith("bjt-h-")]
             self.assertLessEqual(len(hyper) / max(len(created), 1), 0.15)
+            for needed in ("对比学习", "数据增强", "蒸馏/EMA/SWA", "标签平滑/采样", "多任务辅助头"):
+                self.assertGreater(counts.get(needed, 0), 0, msg=f"missing {needed} in {dict(counts)}")
+            pri = sum(counts.get(f, 0) for f in ag.PRIORITY_FAMILIES)
+            self.assertGreaterEqual(pri, len(created) // 3, msg=f"priority share too low: {dict(counts)}")
             for name in created:
                 text = (cfg / f"{name}.yaml").read_text(encoding="utf-8")
                 self.assertIn("seed: 0", text)

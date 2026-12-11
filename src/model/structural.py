@@ -1,8 +1,7 @@
-"""Structural climb helpers: trajectory aug, InfoNCE, EMA (defaults off)."""
+"""Structural climb helpers: traj aug, InfoNCE, EMA/SWA, hard-neg, multitask (defaults off)."""
 
 from __future__ import annotations
 
-import copy
 from typing import Optional
 
 import torch
@@ -129,3 +128,91 @@ class ModelEMA:
         for name, param in model.named_parameters():
             if name in backup:
                 param.data.copy_(backup[name])
+
+
+class ModelSWA:
+    """Uniform stochastic weight average of trainable parameters (defaults unused)."""
+
+    def __init__(self, model: torch.nn.Module):
+        self.n = 0
+        self.shadow = {
+            name: param.detach().clone()
+            for name, param in model.named_parameters()
+            if param.requires_grad
+        }
+
+    @torch.no_grad()
+    def update(self, model: torch.nn.Module) -> None:
+        self.n += 1
+        frac_old = (self.n - 1) / float(self.n)
+        frac_new = 1.0 / float(self.n)
+        for name, param in model.named_parameters():
+            if not param.requires_grad or name not in self.shadow:
+                continue
+            self.shadow[name].mul_(frac_old).add_(param.detach(), alpha=frac_new)
+
+    @torch.no_grad()
+    def copy_to(self, model: torch.nn.Module) -> dict[str, torch.Tensor]:
+        backup = {}
+        for name, param in model.named_parameters():
+            if name not in self.shadow:
+                continue
+            backup[name] = param.detach().clone()
+            param.data.copy_(self.shadow[name])
+        return backup
+
+    @torch.no_grad()
+    def restore(self, model: torch.nn.Module, backup: dict[str, torch.Tensor]) -> None:
+        for name, param in model.named_parameters():
+            if name in backup:
+                param.data.copy_(backup[name])
+
+
+def hard_negative_loss(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    k: int = 16,
+    weight: float = 0.0,
+) -> torch.Tensor:
+    """Push positives above the current top-k non-label logits (off when weight=0)."""
+    if float(weight) <= 0.0 or labels.numel() == 0:
+        return logits.new_zeros(())
+    k = max(1, int(k))
+    k = min(k, max(1, int(logits.shape[-1]) - 1))
+    pos = logits.gather(1, labels.view(-1, 1)).squeeze(1)
+    masked = logits.clone()
+    masked.scatter_(1, labels.view(-1, 1), float("-inf"))
+    hard = masked.topk(k, dim=1).values
+    per = torch.log1p(torch.exp(hard - pos.unsqueeze(1)).sum(dim=1))
+    return float(weight) * per.mean()
+
+
+def multitask_aux_loss(
+    model: torch.nn.Module,
+    query: torch.Tensor,
+    batch: Batch,
+    poi_to_cat: Optional[torch.Tensor] = None,
+    poi_to_loc: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Optional category / loc-cell heads on the query (weights default 0)."""
+    loss = query.new_zeros(())
+    cat_head = getattr(model, "aux_cat_head", None)
+    cat_w = float(getattr(model, "aux_cat_weight", 0.0) or 0.0)
+    if cat_head is not None and cat_w > 0.0 and poi_to_cat is not None:
+        cats = poi_to_cat.index_select(0, batch.y.long())
+        valid = cats >= 0
+        if bool(valid.any()):
+            loss = loss + cat_w * F.cross_entropy(cat_head(query[valid]), cats[valid].long())
+    loc_head = getattr(model, "aux_loc_head", None)
+    loc_w = float(getattr(model, "aux_loc_weight", 0.0) or 0.0)
+    if loc_head is not None and loc_w > 0.0 and poi_to_loc is not None:
+        cells = poi_to_loc.index_select(0, batch.y.long())
+        valid = cells >= 0
+        if bool(valid.any()):
+            loss = loss + loc_w * F.cross_entropy(loc_head(query[valid]), cells[valid].long())
+    time_head = getattr(model, "aux_time_head", None)
+    time_w = float(getattr(model, "aux_time_weight", 0.0) or 0.0)
+    if time_head is not None and time_w > 0.0:
+        hours = ((batch.as_of // 3600) % 24).long().clamp(0, 23)
+        loss = loss + time_w * F.cross_entropy(time_head(query), hours)
+    return loss

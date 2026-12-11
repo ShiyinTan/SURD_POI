@@ -570,6 +570,108 @@ def save_state(state: dict) -> None:
     STATE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
+def _structural_family(name: str) -> str:
+    s = (name or "").lower()
+    if "-cl-" in s or "infonce" in s or "contrast" in s:
+        return "对比学习"
+    if "-aug-" in s:
+        return "数据增强"
+    if "hardneg" in s or "lsmooth" in s or "logit-temp" in s:
+        return "标签平滑/采样"
+    if "mtask" in s or "aux-cat" in s or "aux-loc" in s:
+        return "多任务辅助头"
+    if "-ema" in s or "-swa" in s or s.endswith("ema") or "ema-" in s:
+        return "蒸馏/EMA/SWA"
+    if any(x in s for x in ("graph-", "edgedrop", "ugraph", "multihop", "ppr")):
+        return "图结构"
+    if any(x in s for x in ("fuse-", "fusion-", "sig-", "film", "inject")):
+        return "信息注入/融合"
+    if any(x in s for x in ("arch-", "layers", "heads", "ffn", "edim", "hist")):
+        return "编码器结构"
+    if s.startswith("bjt-h-") or s.startswith("bjc-h-"):
+        return "调参"
+    return "其他"
+
+
+def _balance_structural_families(settings: list[str]) -> list[str]:
+    """Priority CL/aug/EMA first (t405u), then round-robin the remaining families."""
+    from collections import defaultdict
+
+    priority = ["对比学习", "数据增强", "蒸馏/EMA/SWA"]
+    order = priority + [
+        "标签平滑/采样",
+        "多任务辅助头",
+        "图结构",
+        "信息注入/融合",
+        "编码器结构",
+        "其他",
+        "调参",
+    ]
+    buckets: dict[str, list[str]] = defaultdict(list)
+    for s in settings:
+        buckets[_structural_family(s)].append(s)
+    if buckets.get("调参"):
+        max_hyper = max(1, int(0.08 * max(len(settings), 1)))
+        buckets["调参"] = buckets["调参"][:max_hyper]
+    # Prefer priority families: keep >=55% of queue slots when enough unfinished exist.
+    pri_avail = sum(len(buckets[k]) for k in priority)
+    rest_keys = [k for k in order if k not in priority and k != "调参" and buckets.get(k)]
+    rest_avail = sum(len(buckets[k]) for k in rest_keys)
+    total_target = min(len(settings), pri_avail + rest_avail)
+    if pri_avail > 0:
+        pri_target = min(pri_avail, max(pri_avail, int(round(total_target * 0.55))))
+        # If priority stock is smaller than 55%, still keep all of it at the front.
+        pri_target = min(pri_avail, max(pri_target, min(pri_avail, total_target)))
+    else:
+        pri_target = 0
+    # Hard-cap non-priority families to the leftover budget so they cannot re-dominate.
+    if rest_keys:
+        rest_budget = max(0, total_target - min(pri_target, pri_avail))
+        per = max(1, rest_budget // max(len(rest_keys), 1))
+        rem = rest_budget - per * len(rest_keys)
+        for i, k in enumerate(rest_keys):
+            cap = per + (1 if i < rem else 0)
+            if len(buckets[k]) > cap:
+                buckets[k] = buckets[k][:cap]
+    out: list[str] = []
+    seen: set[str] = set()
+    # Drain priority families first (round-robin among the three).
+    while sum(1 for k in priority if buckets.get(k)) and sum(
+        1 for s in out if _structural_family(s) in priority
+    ) < pri_target:
+        progressed = False
+        for fam in priority:
+            items = buckets.get(fam) or []
+            if not items:
+                continue
+            if sum(1 for s in out if _structural_family(s) in priority) >= pri_target:
+                break
+            s = items.pop(0)
+            if s in seen:
+                continue
+            seen.add(s)
+            out.append(s)
+            progressed = True
+        if not progressed:
+            break
+    # Then round-robin everything remaining (priority leftovers + rest).
+    while True:
+        progressed = False
+        for fam in order:
+            items = buckets.get(fam) or []
+            if not items:
+                continue
+            s = items.pop(0)
+            if s in seen:
+                continue
+            seen.add(s)
+            out.append(s)
+            progressed = True
+        if not progressed:
+            break
+    return out
+
+
 def ensure_queue(state: dict) -> None:
     pending = [s for s in (state.get("queue") or []) if isinstance(s, str)]
     front: list[str] = []
@@ -587,9 +689,16 @@ def ensure_queue(state: dict) -> None:
             front.append(s)
 
     # Disk pickup: bjt-* train / bjc-* causal overlays (method candidates; not seed scans).
+    # When STRUCTURAL_V2_ONLY is present, only pick unfinished *-v2 method overlays
+    # (plus non bjt-m-/bjc-m- names) so older unfinished method yamls cannot re-skew families.
+    v2_only = (RESULTS / "STRUCTURAL_V2_ONLY").is_file()
     for path in sorted((ROOT / "configs" / CITY).glob("bj[tc]-*.yaml")):
         s = path.stem
         if is_seed_scan_setting(s):
+            continue
+        if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")) and not (
+            s.endswith("-v2") or s.endswith("-v3")
+        ):
             continue
         if protocol_ok(s) or s in front or s in climb or s in pending:
             continue
@@ -642,6 +751,10 @@ def ensure_queue(state: dict) -> None:
     ]
     if dropped_seeds:
         log(f"dropped seed-scan queue items n={len(dropped_seeds)}")
+    # Structural v2 wave: round-robin families so fuse/arch/graph cannot starve
+    # contrastive / aug / EMA / hard-neg / multitask overlays.
+    if v2_only and merged:
+        merged = _balance_structural_families(merged)
     state["queue"] = merged
     # Real-time schedule log: every setting that is (now) queued.
     try:
