@@ -102,3 +102,26 @@ STHGCN Acc@1 = **0.453**。队头 80×`seqsyn-*`；座位 **12/12**。
 | 继承 | 所有 `xov-*` 从 magbal 底座写出，默认带 `signal_scale_init=0.1` |
 
 意图：把 \(\Sigma\alpha f\) 相对 \(qW^\top\) 压一个数量级，避免信号通路淹没 query。
+
+---
+
+## t455u：per-POI SURD 注入 + 可选 rec 损失（默认关闭）
+
+### SURD 开关
+
+| 键 | 默认 | 含义 |
+|---|---|---|
+| `use_surd_cand_bias` | `false` | \(f_k=\mathrm{MLP}(T[k])\) 加到全词表 logits（无 label 泄漏） |
+| `use_surd_hist_token` | `false` | 历史 step 的 \(T[\mathrm{poi}_t]\) 投影加到 P（或 PCTL）token |
+| `surd_block_gate_mode=teacher_hist` | — | 用历史 POI teacher 均值做 16 块门控（非 label） |
+
+### `rec_loss_mode`
+
+| 值 | 含义 |
+|---|---|
+| `ce`（默认） | 全词表 softmax CE |
+| `bpr` | 采样负样本 softplus BPR |
+| `sampled_softmax` | pos+neg 局部 CE / InfoNCE-rec |
+| `margin` | pairwise hinge |
+| `ce_bpr` | \((1-\alpha)\)CE \(+\alpha\) BPR |
+| `focal` | focal CE |

@@ -566,6 +566,54 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
             "软TopK",
             "Soft embed top-k on POI transitions (on magbal-a01 base)",
         ),
+        # --- t455u: per-POI SURD help (no label leak) ---
+        (
+            "xov-surd-candbias-v1",
+            {"use_surd_cand_bias": "true", "surd_cand_bias_hidden": "32"},
+            "量级平衡",
+            "Candidate SURD MLP bias f_k=MLP(T[k]) on full vocab: uniqueness prior as logit shift (no y leak)",
+        ),
+        (
+            "xov-surd-histtoken-v1",
+            {
+                "use_surd_hist_token": "true",
+                "surd_hist_token_hidden": "32",
+                "surd_hist_token_targets": "p",
+            },
+            "序列Synergy",
+            "History-step POI SURD→token add on P stream: sequence bias from past uniqueness (no y leak)",
+        ),
+        (
+            "xov-surd-gate-hist-v1",
+            {"surd_block_gate_mode": "teacher_hist"},
+            "序列Synergy",
+            "Per-sample 16-block gate from mean history-POI teacher SURD (not label; vs teacher_global)",
+        ),
+        # --- t455u: optional rec losses (Acc@1 hypothesis) ---
+        (
+            "xov-recloss-bpr-v1",
+            {"rec_loss_mode": "bpr", "rec_n_neg": "64"},
+            "Logits公式",
+            "Sampled BPR: push pos above 64 negs — pairwise rank proxy; Acc@1 needs top-1 sharpness",
+        ),
+        (
+            "xov-recloss-ss-v1",
+            {"rec_loss_mode": "sampled_softmax", "rec_n_neg": "128", "logit_temp": "0.5"},
+            "Logits公式",
+            "Sampled-softmax/InfoNCE-rec: local CE over pos+128 negs with T=0.5 — cheaper than full CE",
+        ),
+        (
+            "xov-recloss-margin-v1",
+            {"rec_loss_mode": "margin", "rec_n_neg": "64", "rec_margin": "0.5"},
+            "Logits公式",
+            "Pairwise hinge margin=0.5 on 64 negs: linear rank gap; may under-sharpen top-1 vs CE",
+        ),
+        (
+            "xov-recloss-cebpr-v1",
+            {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.3", "rec_n_neg": "64"},
+            "Logits公式",
+            "Listwise mix: (1-α) full CE + α BPR (α=0.3) — keep Acc@1 CE while adding pairwise push",
+        ),
     ):
         out.append((tag, ov, fam, intent))
     return out

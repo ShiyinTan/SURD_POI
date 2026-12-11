@@ -46,11 +46,25 @@ synergy_seq_q_mode: first
 # Optional post-attn LayerNorm+FFN residual (sub-Transformer). Default off.
 synergy_seq_post_ffn: false
 synergy_seq_dropout: 0.0
-# Soft gates over 16 trajectory blocks after readout (none|learnable|pred_surd|teacher_global).
+# Soft gates over 16 trajectory blocks after readout
+# (none|learnable|pred_surd|teacher_global|teacher_hist). teacher_hist = mean history-POI SURD.
 surd_block_gate_mode: none
 surd_block_gate_temp: 1.0
 surd_block_gate_topk: 0
 surd_block_gate_sparsemax: false
+# Optional per-POI SURD injections (default off). Enable only in setting yamls.
+use_surd_cand_bias: false
+surd_cand_bias_hidden: 32
+surd_cand_bias_scale: 1.0
+use_surd_hist_token: false
+surd_hist_token_hidden: 32
+surd_hist_token_targets: p
+# Recommendation main loss (default full-vocab CE). Other modes: bpr|sampled_softmax|margin|ce_bpr|focal.
+rec_loss_mode: ce
+rec_n_neg: 64
+rec_margin: 0.5
+rec_mix_alpha: 0.3
+rec_focal_gamma: 2.0
 interaction_dim: 8
 # null uses DEFAULT_HISTORY_WIDTHS in src/model/blocks.py: 12 + 4*8 + 6*8 + 5*4.
 history_widths: null

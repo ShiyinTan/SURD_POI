@@ -182,9 +182,13 @@ def load_config(path):
             "teacher_global",
             "teacher",
             "surd_teacher",
+            "teacher_hist",
+            "hist_teacher",
+            "surd_hist",
         }:
             raise ValueError(
-                "surd_block_gate_mode must be none|learnable|pred_surd|teacher_global"
+                "surd_block_gate_mode must be none|learnable|pred_surd|"
+                "teacher_global|teacher_hist"
             )
     if "surd_block_gate_temp" in cfg and float(cfg["surd_block_gate_temp"]) <= 0.0:
         raise ValueError("surd_block_gate_temp must be positive")
@@ -305,6 +309,50 @@ def load_config(path):
             raise ValueError("label_smoothing must be in [0, 1)")
     if "logit_temp" in cfg and float(cfg["logit_temp"]) <= 0.0:
         raise ValueError("logit_temp must be positive")
+    if "rec_loss_mode" in cfg:
+        rlm = str(cfg["rec_loss_mode"]).lower()
+        if rlm not in {
+            "ce",
+            "softmax",
+            "full_ce",
+            "xent",
+            "bpr",
+            "bpr_sampled",
+            "sampled_softmax",
+            "ss",
+            "infonce_rec",
+            "nce",
+            "margin",
+            "hinge",
+            "pairwise_margin",
+            "ce_bpr",
+            "listwise_mix",
+            "hybrid",
+            "focal",
+            "focal_ce",
+        }:
+            raise ValueError(
+                "rec_loss_mode must be ce|bpr|sampled_softmax|margin|ce_bpr|focal"
+            )
+    if "rec_n_neg" in cfg:
+        nn = cfg["rec_n_neg"]
+        if isinstance(nn, bool) or int(nn) < 1:
+            raise ValueError("rec_n_neg must be an integer >= 1")
+    if "rec_margin" in cfg and float(cfg["rec_margin"]) < 0.0:
+        raise ValueError("rec_margin must be >= 0")
+    if "rec_mix_alpha" in cfg:
+        a = float(cfg["rec_mix_alpha"])
+        if not 0.0 <= a <= 1.0:
+            raise ValueError("rec_mix_alpha must be in [0, 1]")
+    if "rec_focal_gamma" in cfg and float(cfg["rec_focal_gamma"]) < 0.0:
+        raise ValueError("rec_focal_gamma must be >= 0")
+    for flag in ("use_surd_cand_bias", "use_surd_hist_token"):
+        if flag in cfg and not isinstance(cfg[flag], bool):
+            raise ValueError(f"{flag} must be true or false")
+    if "surd_hist_token_targets" in cfg:
+        tgt = str(cfg["surd_hist_token_targets"]).lower()
+        if tgt not in {"p", "poi", "p_only", "all", "pctl"}:
+            raise ValueError("surd_hist_token_targets must be p|all")
     if "contrastive_weight" in cfg and float(cfg["contrastive_weight"]) < 0.0:
         raise ValueError("contrastive_weight must be >= 0")
     if "contrastive_temp" in cfg and float(cfg["contrastive_temp"]) <= 0.0:

@@ -160,16 +160,46 @@ class Recommender(nn.Module):
             self.aux_time_head = nn.Linear(output_dim, 24)
         else:
             self.aux_time_head = None
+        # Optional per-POI SURD injections (default off).
+        self.use_surd_cand_bias = bool(cfg.get("use_surd_cand_bias", False))
+        self.use_surd_hist_token = bool(cfg.get("use_surd_hist_token", False))
+        self.surd_hist_token_targets = str(cfg.get("surd_hist_token_targets", "p") or "p").lower()
+        self._surd_teacher = None
+        self.surd_cand_bias = None
+        self.surd_hist_token = None
+        if self.use_surd_cand_bias:
+            from src.model.surd_inject import SurdCandBias
+
+            self.surd_cand_bias = SurdCandBias(
+                hidden=int(cfg.get("surd_cand_bias_hidden", 32) or 32),
+                scale_init=float(cfg.get("surd_cand_bias_scale", 1.0) or 1.0),
+            )
+        if self.use_surd_hist_token:
+            from src.model.surd_inject import SurdHistTokenProj
+
+            self.surd_hist_token = SurdHistTokenProj(
+                enc_dim=int(cfg["encoder_dim"]),
+                hidden=int(cfg.get("surd_hist_token_hidden", 32) or 32),
+            )
 
     def attach_surd_prior(self, prior) -> None:
-        """Optional: fill teacher_global gate from mean of valid SURD teacher rows."""
-        if self.surd_block_gate is None:
-            return
+        """Attach per-POI teacher table + fill teacher_global mean when needed."""
         teacher = getattr(prior, "teacher", None)
         valid = getattr(prior, "valid", None)
         if teacher is None:
             return
-        tensor = torch.as_tensor(teacher, dtype=torch.float32)
+        full = torch.as_tensor(teacher, dtype=torch.float32)
+        # Keep a device-movable buffer for hist/cand injections.
+        if not hasattr(self, "_surd_teacher") or self._surd_teacher is None:
+            self.register_buffer("_surd_teacher", full.clone(), persistent=False)
+        else:
+            if self._surd_teacher.shape != full.shape:
+                self._surd_teacher = full.clone().to(device=self._surd_teacher.device)
+            else:
+                self._surd_teacher.copy_(full)
+        if self.surd_block_gate is None:
+            return
+        tensor = full
         if valid is not None:
             mask = torch.as_tensor(valid, dtype=torch.bool)
             if mask.any():
@@ -177,6 +207,38 @@ class Recommender(nn.Module):
         if tensor.numel() == 0:
             return
         self.surd_block_gate.set_teacher_mean(tensor.mean(dim=0))
+
+    def _history_teacher_rows(self, batch):
+        teacher = getattr(self, "_surd_teacher", None)
+        if teacher is None:
+            return None
+        from src.model.surd_inject import mean_history_teacher
+
+        return mean_history_teacher(teacher, batch.poi, batch.valid)
+
+    def _inject_hist_surd_tokens(self, full, batch):
+        """Add projected history-POI SURD into encoder token states (no label)."""
+        if self.surd_hist_token is None:
+            return full
+        teacher = getattr(self, "_surd_teacher", None)
+        if teacher is None:
+            return full
+        v = int(teacher.shape[0])
+        ids = batch.poi.long().clamp(0, max(v - 1, 0))
+        steps = teacher.index_select(0, ids.reshape(-1)).view(*ids.shape, teacher.shape[-1])
+        delta = self.surd_hist_token(steps)
+        mask = batch.valid.unsqueeze(-1).to(dtype=delta.dtype)
+        delta = delta * mask
+        targets = self.surd_hist_token_targets
+        out = dict(full)
+        if targets in {"p", "poi", "p_only"}:
+            out["P"] = out["P"] + delta
+        elif targets in {"all", "pctl"}:
+            for name in SOURCES:
+                out[name] = out[name] + delta
+        else:
+            out["P"] = out["P"] + delta
+        return out
 
     def encode_query(self, batch):
         token_deltas = None
@@ -186,18 +248,25 @@ class Recommender(nn.Module):
                 raise RuntimeError("embed fusion is on; attach a signal index before scoring")
             token_deltas = self.embed_fusion.token_deltas(batch, self.encoder, self._signal_index)
             synergy = self.embed_fusion.synergy_deltas(batch, self.encoder, self._signal_index)
+        hist_rows = None
+        gate_mode = str(getattr(self.surd_block_gate, "mode", "none") or "none").lower()
+        if gate_mode in {"teacher_hist", "hist_teacher", "surd_hist"}:
+            hist_rows = self._history_teacher_rows(batch)
         if self._seq_synergy:
             _hidden, full = self.encoder(batch, return_states=True, token_deltas=token_deltas)
             del _hidden
+            if self.use_surd_hist_token:
+                full = self._inject_hist_surd_tokens(full, batch)
             pieces, trajectory, history = self.blocks.forward_sequence(
                 full, batch.valid, synergy_add=synergy
             )
-            pieces = self.surd_block_gate(pieces)
+            pieces = self.surd_block_gate(pieces, teacher_rows=hist_rows)
             trajectory = torch.cat(pieces, dim=-1)
         else:
+            # Hist-token SURD needs sequence states; only wired on synergy_seq xattn path.
             hidden = self.encoder(batch, token_deltas=token_deltas)
             trajectory, history = self.blocks(hidden, synergy_add=synergy)
-            if str(getattr(self.surd_block_gate, "mode", "none")) not in {
+            if gate_mode not in {
                 "",
                 "none",
                 "off",
@@ -206,7 +275,7 @@ class Recommender(nn.Module):
                 # Allow SURD gating on the legacy vector path too.
                 widths = self.widths
                 parts = list(torch.split(trajectory, widths, dim=-1))
-                parts = self.surd_block_gate(parts)
+                parts = self.surd_block_gate(parts, teacher_rows=hist_rows)
                 trajectory = torch.cat(parts, dim=-1)
         embedding, available = self.user_provider(batch)
         if self.user_graph_embed is not None:
@@ -305,6 +374,18 @@ class Recommender(nn.Module):
         states = torch.cat([full[name] for name in SOURCES], dim=-1)
         return states, batch.valid
 
+    def _add_surd_cand_bias(self, logits: torch.Tensor) -> torch.Tensor:
+        if self.surd_cand_bias is None:
+            return logits
+        teacher = getattr(self, "_surd_teacher", None)
+        if teacher is None:
+            return logits
+        bias = self.surd_cand_bias(teacher.to(device=logits.device))
+        if bias.shape[0] != logits.shape[-1]:
+            # Vocab mismatch: skip rather than crash mid-climb.
+            return logits
+        return logits + bias.unsqueeze(0)
+
     def forward(self, batch):
         query = self.encode_query(batch)
         if not self._strong_logit_expr():
@@ -313,7 +394,7 @@ class Recommender(nn.Module):
             extra = self._align_signal_extra(extra, logits)
             if extra is not None:
                 logits = logits + extra
-            return logits
+            return self._add_surd_cand_bias(logits)
         flags: list[str] = []
         stack = None
         if self.candidate_signals is not None:
@@ -332,7 +413,7 @@ class Recommender(nn.Module):
         hist_states = hist_valid = None
         if self.logit_expr.mode == "cross_attn":
             hist_states, hist_valid = self._history_token_states(batch)
-        return self.logit_expr(
+        logits = self.logit_expr(
             query,
             self.W,
             self.b,
@@ -341,6 +422,7 @@ class Recommender(nn.Module):
             history_states=hist_states,
             history_valid=hist_valid,
         )
+        return self._add_surd_cand_bias(logits)
 
     def explain_one(self, query, poi_index):
         if query.ndim != 1:

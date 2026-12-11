@@ -63,6 +63,76 @@ def prior_loss(output_weight, labels, prior, widths, decoder):
     return weighted.sum() / chosen.numel()
 
 
+def _sample_neg_indices(logits: torch.Tensor, labels: torch.Tensor, n_neg: int) -> torch.Tensor:
+    """Uniform negatives ≠ label. Returns [B, n_neg] long."""
+    batch, vocab = logits.shape
+    k = max(1, min(int(n_neg), max(1, vocab - 1)))
+    # rejection via +1 shift when colliding with label
+    neg = torch.randint(0, max(vocab - 1, 1), (batch, k), device=logits.device)
+    neg = neg + (neg >= labels.view(-1, 1)).long()
+    return neg.clamp(0, vocab - 1)
+
+
+def recommendation_loss(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    *,
+    mode: str = "ce",
+    label_smoothing: float = 0.0,
+    logit_temp: float = 1.0,
+    n_neg: int = 64,
+    margin: float = 0.5,
+    mix_alpha: float = 0.3,
+    focal_gamma: float = 2.0,
+) -> torch.Tensor:
+    """Selectable ranking / classification losses over full-vocab logits [B,V].
+
+    Default ``ce`` preserves the historical full-softmax path.
+    """
+    mode = str(mode or "ce").lower()
+    temp = max(float(logit_temp), 1e-6)
+    scaled = logits / temp
+    if mode in {"", "ce", "softmax", "full_ce", "xent"}:
+        return F.cross_entropy(
+            scaled,
+            labels,
+            label_smoothing=float(label_smoothing) if float(label_smoothing) > 0 else 0.0,
+        )
+    if labels.numel() == 0:
+        return logits.new_zeros(())
+    pos = scaled.gather(1, labels.view(-1, 1)).squeeze(1)
+    if mode in {"bpr", "bpr_sampled"}:
+        neg = scaled.gather(1, _sample_neg_indices(scaled, labels, n_neg))
+        return F.softplus(-(pos.unsqueeze(1) - neg)).mean()
+    if mode in {"sampled_softmax", "ss", "infonce_rec", "nce"}:
+        neg_idx = _sample_neg_indices(scaled, labels, n_neg)
+        neg = scaled.gather(1, neg_idx)
+        scores = torch.cat([pos.unsqueeze(1), neg], dim=1)
+        target = torch.zeros(scores.shape[0], dtype=torch.long, device=scores.device)
+        return F.cross_entropy(scores, target)
+    if mode in {"margin", "hinge", "pairwise_margin"}:
+        neg = scaled.gather(1, _sample_neg_indices(scaled, labels, n_neg))
+        return F.relu(float(margin) - (pos.unsqueeze(1) - neg)).mean()
+    if mode in {"ce_bpr", "listwise_mix", "hybrid"}:
+        ce = F.cross_entropy(
+            scaled,
+            labels,
+            label_smoothing=float(label_smoothing) if float(label_smoothing) > 0 else 0.0,
+        )
+        neg = scaled.gather(1, _sample_neg_indices(scaled, labels, n_neg))
+        bpr = F.softplus(-(pos.unsqueeze(1) - neg)).mean()
+        a = min(max(float(mix_alpha), 0.0), 1.0)
+        return (1.0 - a) * ce + a * bpr
+    if mode in {"focal", "focal_ce"}:
+        log_p = -F.cross_entropy(scaled, labels, reduction="none")
+        p = log_p.exp()
+        return ((1.0 - p) ** float(focal_gamma) * (-log_p)).mean()
+    raise ValueError(
+        "rec_loss_mode must be ce|bpr|sampled_softmax|margin|ce_bpr|focal, "
+        f"got {mode!r}"
+    )
+
+
 def training_step(
     model,
     decoder,
@@ -80,13 +150,23 @@ def training_step(
     soft_hard_neg_temp=1.0,
     poi_to_cat=None,
     poi_to_loc=None,
+    rec_loss_mode="ce",
+    rec_n_neg=64,
+    rec_margin=0.5,
+    rec_mix_alpha=0.3,
+    rec_focal_gamma=2.0,
 ):
     logits = model(batch)
-    temp = max(float(logit_temp), 1e-6)
-    recommendation = F.cross_entropy(
-        logits / temp,
+    recommendation = recommendation_loss(
+        logits,
         batch.y,
-        label_smoothing=float(label_smoothing) if float(label_smoothing) > 0 else 0.0,
+        mode=rec_loss_mode,
+        label_smoothing=label_smoothing,
+        logit_temp=logit_temp,
+        n_neg=rec_n_neg,
+        margin=rec_margin,
+        mix_alpha=rec_mix_alpha,
+        focal_gamma=rec_focal_gamma,
     )
     eligible = batch.y[batch.as_of >= prior.cutoff]
     auxiliary = prior_loss(model.W, eligible, prior, model.widths, decoder)
