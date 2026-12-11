@@ -56,6 +56,14 @@ Q 源规则：块名**首字母**（PC→P，CT→C，CTL→C，PCTL→P）。
 
 配方族 `序列Synergy` / tag `seqsyn-*`，top-10 底座 × 8 变体，seed=0，队头优先；座位保持 12/12。
 
-## 首批 Acc@1
+## 首批 Acc@1（JST 2026-12-11 ~22:29，protocol=sthgcn，knn 底座）
 
-见 climb_history 中 `seqsyn-*` 行；相对 STHGCN Acc@1=0.453 的百分比在回报中给出。
+STHGCN Acc@1 = **0.453**。队头 80×`seqsyn-*`；座位 **12/12**。
+
+| 变体 | Acc@1 | vs STHGCN |
+|---|---:|---:|
+| `xattn` + attn readout | **0.4091** | **−9.7%** |
+| `xattn` sum + last | 0.3750 | −17.2% |
+| `xattn` concat + last | 0.3750 | −17.2% |
+
+尚未超 lead（0.4545）/ STHGCN；`lastk` / `pred_surd` / `learnable` 仍在跑。
