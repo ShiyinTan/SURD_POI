@@ -72,6 +72,7 @@ def claim_next(gpu: int) -> str | None:
     import fcntl
 
     from scripts.beijing_queue_scheduler import (
+        _climb_history_ok_settings,
         is_seed_scan_setting,
         protocol_ok,
         running_settings,
@@ -90,9 +91,11 @@ def claim_next(gpu: int) -> str | None:
             from scripts.beijing_climb_autogen import XATTN_PURE_CONTRASTS
 
             live = set(running_settings())
+            ok_hist = _climb_history_ok_settings()
             for s in q:
-                # Keep xattn base+ablations runnable even if a prior abort set protocol_ok.
-                keep_control = s in XATTN_PURE_CONTRASTS
+                # Keep xattn base+ablations runnable after abort/error history, but
+                # never relaunch a contrast that already has an ok sthgcn row.
+                keep_control = s in XATTN_PURE_CONTRASTS and s not in ok_hist
                 if is_seed_scan_setting(s) or not setting_yaml(s).is_file():
                     continue
                 # Never double-claim a setting already training on another seat.

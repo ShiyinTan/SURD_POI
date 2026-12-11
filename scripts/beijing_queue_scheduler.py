@@ -849,11 +849,12 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
                 }
             )
         live = running_settings()
+        ok_hist = _climb_history_ok_settings()
         head = []
         for s in (_ctrl, *_contrasts):
             if s in head:
                 continue
-            if setting_yaml(s).is_file() and s not in live:
+            if setting_yaml(s).is_file() and s not in live and s not in ok_hist:
                 head.append(s)
         rest = [s for s in merged if s not in head]
         # Dedupe timed duplicates of the same xov recipe.
@@ -1516,7 +1517,8 @@ def ensure_seat_workers() -> list[tuple[int, int, int]]:
 def fill_once(state: dict) -> None:
     ensure_queue(state)
     # Drop seed-scan names continuously. Keep xattn base+ablations even if a
-    # prior abort row made protocol_ok True (claim path has the same exception).
+    # prior abort row made protocol_ok True (claim path has the same exception),
+    # but never keep contrasts that already have ok sthgcn metrics.
     xattn_only_pre = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
     try:
         from scripts.beijing_climb_autogen import XATTN_PURE_CONTRASTS as _contrasts_pre
@@ -1529,6 +1531,7 @@ def fill_once(state: dict) -> None:
                 "bjt-xattn-pure-nomagbal-v1",
             }
         )
+    ok_hist_pre = _climb_history_ok_settings()
     before = list(state.get("queue") or [])
     state["queue"] = [
         s
@@ -1537,7 +1540,12 @@ def fill_once(state: dict) -> None:
         and not is_seed_scan_setting(s)
         and (
             not protocol_ok(s)
-            or (xattn_only_pre and s in _contrasts_pre and setting_yaml(s).is_file())
+            or (
+                xattn_only_pre
+                and s in _contrasts_pre
+                and s not in ok_hist_pre
+                and setting_yaml(s).is_file()
+            )
         )
     ]
     deleted = cleanup_finished_launcher_outs()
@@ -1572,11 +1580,18 @@ def fill_once(state: dict) -> None:
             }
         )
 
+    ok_hist = _climb_history_ok_settings()
+
     def _keep_queued(s: str) -> bool:
         if not isinstance(s, str) or is_seed_scan_setting(s) or s in running:
             return False
-        # Keep pure-xattn base+ablations even if a prior abort marked protocol_ok.
-        if xattn_only and s in _contrasts and setting_yaml(s).is_file():
+        # Keep pure-xattn base+ablations after abort/error, but not after ok metrics.
+        if (
+            xattn_only
+            and s in _contrasts
+            and s not in ok_hist
+            and setting_yaml(s).is_file()
+        ):
             return True
         return not protocol_ok(s)
 
@@ -1585,7 +1600,7 @@ def fill_once(state: dict) -> None:
         head = [
             s
             for s in (_ctrl, *_contrasts)
-            if setting_yaml(s).is_file() and s not in running
+            if setting_yaml(s).is_file() and s not in running and s not in ok_hist
         ]
         # Preserve order, drop dupes from (*_contrasts) after control.
         seen_h: set[str] = set()
