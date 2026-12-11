@@ -109,8 +109,24 @@ class SequenceReadout(nn.Module):
         raise ValueError(f"unknown sequence readout mode: {mode!r}")
 
 
+def resolve_q_source(block_name: str, q_mode: str = "first") -> str:
+    """Pick Q source letter for a multi-source block name."""
+    mode = str(q_mode or "first").lower()
+    if mode in {"prefer_p", "fixed_p", "p_first"}:
+        if "P" in block_name:
+            return "P"
+        return block_name[0]
+    # default: first letter of the block name
+    return block_name[0]
+
+
 class SeqSynergyCrossAttn(nn.Module):
-    """Cross-attn over time: Q = first source in block name; KV = remaining sources."""
+    """Cross-attn over time: Q = chosen source; KV = remaining sources.
+
+    Modes:
+      - mix_prod (default): zero-init Out + residual to prod (SOTA-safe).
+      - pure: return Out(attn) only; Out uses normal Linear init (t441u).
+    """
 
     def __init__(
         self,
@@ -121,6 +137,10 @@ class SeqSynergyCrossAttn(nn.Module):
         use_type_emb: bool = True,
         mix_prod: bool = True,
         prod_gate_init: float = -8.0,
+        pure: bool = False,
+        q_mode: str = "first",
+        post_ffn: bool = False,
+        dropout: float = 0.0,
     ):
         super().__init__()
         self.d = int(d_model)
@@ -130,23 +150,40 @@ class SeqSynergyCrossAttn(nn.Module):
         self.head_dim = self.d // self.n_heads
         self.kv_mode = str(kv_mode or "sum").lower()
         self.causal = bool(causal)
-        self.mix_prod = bool(mix_prod)
+        self.pure = bool(pure)
+        self.mix_prod = bool(mix_prod) and not self.pure
+        self.q_mode = str(q_mode or "first").lower()
         self.xq = nn.Linear(self.d, self.d)
         self.xk = nn.Linear(self.d, self.d)
         self.xv = nn.Linear(self.d, self.d)
         self.out = nn.Linear(self.d, self.d)
-        nn.init.zeros_(self.out.weight)
-        nn.init.zeros_(self.out.bias)
+        if not self.pure:
+            # Legacy SOTA-safe path: zero Out so residual starts as pure prod.
+            nn.init.zeros_(self.out.weight)
+            nn.init.zeros_(self.out.bias)
+        # else: keep default Linear init for pure cross-attn.
+        drop_p = float(dropout or 0.0)
+        self.drop = nn.Dropout(drop_p) if drop_p > 0.0 else None
         if use_type_emb:
             self.type_emb = nn.Embedding(len(SOURCES), self.d)
             nn.init.zeros_(self.type_emb.weight)
         else:
             self.type_emb = None
         if self.mix_prod:
-            # Strongly negative → λ≈0 → pure prod residual at start.
             self.prod_gate = nn.Parameter(torch.tensor(float(prod_gate_init)))
         else:
             self.prod_gate = None
+        self.post_ffn = bool(post_ffn)
+        if self.post_ffn:
+            self.norm1 = nn.LayerNorm(self.d)
+            self.norm2 = nn.LayerNorm(self.d)
+            self.ff = nn.Sequential(
+                nn.Linear(self.d, self.d * 4),
+                nn.ReLU(),
+                nn.Linear(self.d * 4, self.d),
+            )
+        else:
+            self.norm1 = self.norm2 = self.ff = None
 
     def _add_type(self, x, source: str):
         if self.type_emb is None:
@@ -155,11 +192,12 @@ class SeqSynergyCrossAttn(nn.Module):
         return x + self.type_emb.weight[idx].view(1, 1, -1)
 
     def forward(self, low: dict[str, torch.Tensor], block_name: str, valid: torch.Tensor, prod: torch.Tensor):
-        # low[s], prod: B×N×d. Q source = block_name[0] (first letter / block-local first).
-        q_name = block_name[0]
-        kv_names = list(block_name[1:])
+        # low[s], prod: B×N×d.
+        q_name = resolve_q_source(block_name, self.q_mode)
+        # Keep original block letter order for KV; drop the chosen Q source once.
+        kv_names = [s for s in block_name if s != q_name]
         if not kv_names:
-            return prod
+            return prod if not self.pure else low[q_name]
         batch, length, _ = prod.shape
         q = self.xq(self._add_type(low[q_name], q_name))
         if self.kv_mode in {"sum", "add"}:
@@ -187,7 +225,6 @@ class SeqSynergyCrossAttn(nn.Module):
         kh = key.view(batch, key_len, self.n_heads, self.head_dim).permute(0, 2, 1, 3)
         vh = value.view(batch, key_len, self.n_heads, self.head_dim).permute(0, 2, 1, 3)
         scores = torch.matmul(qh, kh.transpose(-2, -1)) / math.sqrt(self.head_dim)
-        # Query padding: zero contribution from padded queries later via readout mask.
         scores = scores.masked_fill(key_padding.view(batch, 1, 1, key_len), float("-inf"))
         if self.causal and self.kv_mode in {"sum", "add"}:
             causal = torch.triu(
@@ -196,22 +233,33 @@ class SeqSynergyCrossAttn(nn.Module):
             )
             scores = scores.masked_fill(causal.view(1, 1, length, length), float("-inf"))
         elif self.causal and self.kv_mode in {"concat", "cat"}:
-            # Each KV source copy uses the same time index; block future times in every copy.
             pos_q = torch.arange(length, device=scores.device).view(1, 1, length, 1)
             pos_k = torch.arange(length, device=scores.device).view(1, 1, 1, length)
-            future = pos_k > pos_q
-            future = future.repeat(1, 1, 1, len(kv_names))
+            future = (pos_k > pos_q).repeat(1, 1, 1, len(kv_names))
             scores = scores.masked_fill(future, float("-inf"))
         blocked = torch.isinf(scores).all(dim=-1, keepdim=True)
         scores = scores.masked_fill(blocked, 0.0)
         weights = torch.softmax(scores, dim=-1).masked_fill(blocked, 0.0)
         ctx = torch.matmul(weights, vh).permute(0, 2, 1, 3).contiguous().view(batch, length, self.d)
-        delta = self.out(ctx)
-        # Zero-init out ⇒ delta≈0; residual prod keeps SOTA prod at start.
+        attn_out = self.out(ctx)
+        if self.drop is not None:
+            attn_out = self.drop(attn_out)
+        if self.post_ffn:
+            # Sub-Transformer: LN → attn residual is already in attn_out; add FFN residual on Q stream.
+            # Use Q source as residual stream for pure; prod stream for mix path.
+            stream = low[q_name] if self.pure else prod
+            h = self.norm1(stream + attn_out)
+            ff = self.ff(h)
+            if self.drop is not None:
+                ff = self.drop(ff)
+            attn_out = self.norm2(h + ff)
+        if self.pure:
+            return attn_out
+        # Legacy: residual to prod (optionally gated).
         if self.prod_gate is None:
-            return prod + delta
+            return prod + attn_out
         mix = torch.sigmoid(self.prod_gate)
-        return (1.0 - mix) * prod + mix * (prod + delta)
+        return (1.0 - mix) * prod + mix * (prod + attn_out)
 
 
 class SurdBlockGate(nn.Module):

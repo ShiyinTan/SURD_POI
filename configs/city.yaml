@@ -39,6 +39,13 @@ synergy_seq_max_len: 16
 synergy_seq_mix_prod: true
 synergy_seq_prod_gate_init: -8.0
 synergy_seq_use_type_emb: true
+# t441u: pure cross-attn (no prod residual; normal Out init). Default off.
+synergy_seq_pure: false
+# Q source: first = block-name first letter; prefer_p = use P when present else first.
+synergy_seq_q_mode: first
+# Optional post-attn LayerNorm+FFN residual (sub-Transformer). Default off.
+synergy_seq_post_ffn: false
+synergy_seq_dropout: 0.0
 # Soft gates over 16 trajectory blocks after readout (none|learnable|pred_surd|teacher_global).
 surd_block_gate_mode: none
 surd_block_gate_temp: 1.0

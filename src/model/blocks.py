@@ -475,6 +475,10 @@ class InteractionBlocks(nn.Module):
         synergy_seq_mix_prod=True,
         synergy_seq_prod_gate_init=-8.0,
         synergy_seq_use_type_emb=True,
+        synergy_seq_pure=False,
+        synergy_seq_q_mode="first",
+        synergy_seq_post_ffn=False,
+        synergy_seq_dropout=0.0,
         seq_readout_mode="last",
         seq_readout_k=8,
     ):
@@ -484,6 +488,7 @@ class InteractionBlocks(nn.Module):
         self.synergy_fuse_mode = str(synergy_fuse_mode or "prod").lower()
         self.synergy_seq_mode = str(synergy_seq_mode or "off").lower()
         self.synergy_seq_max_len = int(synergy_seq_max_len or 0)
+        self.synergy_seq_pure = bool(synergy_seq_pure)
         if len(self.widths) != len(self.names):
             raise ValueError("width count does not match block names")
         self.to_interaction = nn.ModuleDict(
@@ -524,8 +529,12 @@ class InteractionBlocks(nn.Module):
                 kv_mode=synergy_seq_kv_mode,
                 causal=bool(synergy_seq_causal),
                 use_type_emb=bool(synergy_seq_use_type_emb),
-                mix_prod=bool(synergy_seq_mix_prod),
+                mix_prod=bool(synergy_seq_mix_prod) and not bool(synergy_seq_pure),
                 prod_gate_init=float(synergy_seq_prod_gate_init),
+                pure=bool(synergy_seq_pure),
+                q_mode=str(synergy_seq_q_mode or "first"),
+                post_ffn=bool(synergy_seq_post_ffn),
+                dropout=float(synergy_seq_dropout or 0.0),
             )
             self.seq_readout = SequenceReadout(
                 interaction_dim,

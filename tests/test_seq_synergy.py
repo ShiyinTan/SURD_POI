@@ -46,6 +46,24 @@ class SeqSynergyTests(unittest.TestCase):
         self.assertEqual(out.shape, prod.shape)
         self.assertTrue(torch.allclose(out, prod, atol=1e-5))
 
+    def test_pure_xattn_ignores_prod(self) -> None:
+        torch.manual_seed(0)
+        low = {s: torch.randn(2, 5, 8) for s in ("P", "C", "T", "L")}
+        valid = torch.ones(2, 5, dtype=torch.bool)
+        prod = torch.zeros(2, 5, 8)
+        layer = SeqSynergyCrossAttn(8, n_heads=2, kv_mode="sum", pure=True, mix_prod=False)
+        out = layer(low, "PC", valid, prod)
+        self.assertEqual(out.shape, (2, 5, 8))
+        # Pure path must not collapse to the zero prod residual.
+        self.assertGreater(float(out.abs().mean()), 1e-6)
+
+    def test_prefer_p_q_source(self) -> None:
+        from src.model.seq_synergy import resolve_q_source
+
+        self.assertEqual(resolve_q_source("CT", "prefer_p"), "C")
+        self.assertEqual(resolve_q_source("PCT", "prefer_p"), "P")
+        self.assertEqual(resolve_q_source("CT", "first"), "C")
+
     def test_concat_kv_shape(self) -> None:
         low = {s: torch.randn(2, 5, 8) for s in ("P", "C", "T", "L")}
         valid = torch.ones(2, 5, dtype=torch.bool)
@@ -53,6 +71,28 @@ class SeqSynergyTests(unittest.TestCase):
         layer = SeqSynergyCrossAttn(8, n_heads=2, kv_mode="concat", mix_prod=False)
         out = layer(low, "PCT", valid, prod)
         self.assertEqual(out.shape, (2, 5, 8))
+
+    def test_uniform16_pure_forward(self) -> None:
+        from src.model.blocks import UNIFORM16_HISTORY_WIDTHS
+
+        widths = UNIFORM16_HISTORY_WIDTHS
+        blocks = InteractionBlocks(
+            32,
+            16,
+            widths,
+            synergy_seq_mode="xattn",
+            synergy_seq_pure=True,
+            synergy_seq_mix_prod=False,
+            synergy_seq_max_len=32,
+            seq_readout_mode="mean",
+        )
+        full = {s: torch.randn(2, 40, 32) for s in ("P", "C", "T", "L")}
+        valid = torch.ones(2, 40, dtype=torch.bool)
+        pieces, traj, packed = blocks.forward_sequence(full, valid)
+        self.assertEqual(len(pieces), 16)
+        self.assertTrue(all(p.shape[-1] == 16 for p in pieces))
+        self.assertEqual(traj.shape, (2, 256))
+        self.assertEqual(packed.shape, (2, 128))
 
     def test_interaction_forward_sequence(self) -> None:
         widths = (12,) + (8,) * 15
@@ -91,12 +131,22 @@ class SeqSynergyTests(unittest.TestCase):
         self.assertEqual(gated2[5].shape, (3, 8))
 
     def test_autogen_recipes(self) -> None:
-        from scripts.beijing_climb_autogen import SEQ_SYNERGY_RECIPES
+        from scripts.beijing_climb_autogen import SEQ_SYNERGY_PURE_RECIPES, SEQ_SYNERGY_RECIPES
 
         self.assertGreaterEqual(len(SEQ_SYNERGY_RECIPES), 6)
         tags = {t for t, _ in SEQ_SYNERGY_RECIPES}
         self.assertIn("seqsyn-xattn-sum-v1", tags)
         self.assertIn("seqsyn-xattn-predsurd-v1", tags)
+        pure_tags = {t for t, _ in SEQ_SYNERGY_PURE_RECIPES}
+        self.assertIn("seqsyn-pure-sum-v3", pure_tags)
+        self.assertGreaterEqual(len(SEQ_SYNERGY_PURE_RECIPES), 10)
+        # Skeleton contract on every pure recipe.
+        for _, ov in SEQ_SYNERGY_PURE_RECIPES:
+            self.assertEqual(ov.get("synergy_seq_pure"), "true")
+            self.assertEqual(ov.get("synergy_seq_max_len"), "32")
+            self.assertEqual(ov.get("encoder_readout_mode"), "mean")
+            self.assertEqual(ov.get("interaction_dim"), "16")
+            self.assertEqual(ov.get("history_width_profile"), "uniform16")
 
 
 if __name__ == "__main__":

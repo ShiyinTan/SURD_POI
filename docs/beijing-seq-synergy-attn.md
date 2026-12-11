@@ -67,3 +67,22 @@ STHGCN Acc@1 = **0.453**。队头 80×`seqsyn-*`；座位 **12/12**。
 | `xattn` concat + last | 0.3750 | −17.2% |
 
 尚未超 lead（0.4545）/ STHGCN；`lastk` / `pred_surd` / `learnable` 仍在跑。
+
+---
+
+## t441u：pure xattn 爬升骨架（默认关闭）
+
+固定合约（仅这批 setting 打开）：
+
+| 项 | 值 |
+|---|---|
+| `synergy_seq_pure` | `true`（块输出 = Out(attn)，**无** prod 残差；Out **正常初始化**） |
+| `synergy_seq_mix_prod` | `false` |
+| `encoder_readout_mode` | `mean` |
+| `synergy_seq_max_len` | **32**（不擅自缩短） |
+| `interaction_dim` | **16** |
+| `history_width_profile` | `uniform16` → 16 块宽度全 16 |
+| \(q\) 维 | \(\sum w + d_u = 256 + d_u\)（\(d_u=32\Rightarrow D=288\)；\(d_u=16\Rightarrow D=272\)） |
+
+新增：`synergy_seq_q_mode`（`first`/`prefer_p`）、`synergy_seq_post_ffn`、`synergy_seq_dropout`。  
+配方 tag：`seqsyn-pure-*-v3`（KV/因果/头数/Q/type/SURD/postffn/dropout）。

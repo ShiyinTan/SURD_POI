@@ -74,6 +74,10 @@ class Recommender(nn.Module):
                 cfg.get("synergy_seq_prod_gate_init", -8.0) or -8.0
             ),
             synergy_seq_use_type_emb=bool(cfg.get("synergy_seq_use_type_emb", True)),
+            synergy_seq_pure=bool(cfg.get("synergy_seq_pure", False)),
+            synergy_seq_q_mode=str(cfg.get("synergy_seq_q_mode", "first") or "first"),
+            synergy_seq_post_ffn=bool(cfg.get("synergy_seq_post_ffn", False)),
+            synergy_seq_dropout=float(cfg.get("synergy_seq_dropout", 0.0) or 0.0),
             seq_readout_mode=str(cfg.get("encoder_readout_mode", "last") or "last"),
             seq_readout_k=int(cfg.get("encoder_readout_k", 8) or 8),
         )

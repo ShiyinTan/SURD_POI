@@ -150,10 +150,18 @@ def load_config(path):
         "synergy_seq_causal",
         "synergy_seq_mix_prod",
         "synergy_seq_use_type_emb",
+        "synergy_seq_pure",
+        "synergy_seq_post_ffn",
         "surd_block_gate_sparsemax",
     ):
         if flag in cfg and not isinstance(cfg[flag], bool):
             raise ValueError(f"{flag} must be true or false")
+    if "synergy_seq_q_mode" in cfg:
+        qm = str(cfg["synergy_seq_q_mode"]).lower()
+        if qm not in {"first", "prefer_p", "fixed_p", "p_first"}:
+            raise ValueError("synergy_seq_q_mode must be first|prefer_p")
+    if "synergy_seq_dropout" in cfg and float(cfg["synergy_seq_dropout"]) < 0.0:
+        raise ValueError("synergy_seq_dropout must be >= 0")
     for key in ("synergy_seq_heads", "synergy_seq_max_len", "surd_block_gate_topk"):
         if key in cfg:
             val = cfg[key]

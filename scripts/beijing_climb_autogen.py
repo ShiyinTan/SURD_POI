@@ -428,6 +428,138 @@ SEQ_SYNERGY_RECIPES: list[tuple[str, dict[str, str]]] = [
 ]
 
 
+def _pure_xattn_base(user_dim: int = 32) -> dict[str, str]:
+    """t441u fixed skeleton: mean readout, N=32, pure xattn, uniform width 16, idim=16."""
+    from src.model.blocks import UNIFORM16_HISTORY_WIDTHS
+
+    ud = int(user_dim)
+    return {
+        "synergy_seq_mode": "xattn",
+        "synergy_seq_pure": "true",
+        "synergy_seq_mix_prod": "false",
+        "synergy_seq_max_len": "32",
+        "encoder_readout_mode": "mean",
+        "interaction_dim": "16",
+        "history_width_profile": "uniform16",
+        "output_dim": str(int(sum(UNIFORM16_HISTORY_WIDTHS) + ud)),
+    }
+
+
+def _build_seq_synergy_pure_recipes() -> list[tuple[str, dict[str, str]]]:
+    """Structural axes on the t441u pure-xattn skeleton (no hyper knobs)."""
+    recipes: list[tuple[str, dict[str, str]]] = []
+    # Core KV × causal
+    for kv, causal, tag in (
+        ("sum", "true", "pure-sum"),
+        ("concat", "true", "pure-concat"),
+        ("sum", "false", "pure-sum-nocausal"),
+        ("concat", "false", "pure-concat-nocausal"),
+    ):
+        recipes.append(
+            (
+                f"seqsyn-{tag}-v3",
+                {
+                    **_pure_xattn_base(),
+                    "synergy_seq_kv_mode": kv,
+                    "synergy_seq_causal": causal,
+                    "synergy_seq_heads": "2",
+                },
+            )
+        )
+    # Heads
+    recipes.append(
+        (
+            "seqsyn-pure-h4-v3",
+            {**_pure_xattn_base(), "synergy_seq_kv_mode": "sum", "synergy_seq_heads": "4"},
+        )
+    )
+    # Q source
+    recipes.append(
+        (
+            "seqsyn-pure-qpreferp-v3",
+            {
+                **_pure_xattn_base(),
+                "synergy_seq_kv_mode": "sum",
+                "synergy_seq_q_mode": "prefer_p",
+            },
+        )
+    )
+    # Type emb off
+    recipes.append(
+        (
+            "seqsyn-pure-notype-v3",
+            {
+                **_pure_xattn_base(),
+                "synergy_seq_kv_mode": "sum",
+                "synergy_seq_use_type_emb": "false",
+            },
+        )
+    )
+    # SURD gates
+    for gate, tag in (
+        ("learnable", "learnable"),
+        ("pred_surd", "predsurd"),
+        ("teacher_global", "teacher"),
+    ):
+        recipes.append(
+            (
+                f"seqsyn-pure-{tag}-v3",
+                {
+                    **_pure_xattn_base(),
+                    "synergy_seq_kv_mode": "sum",
+                    "surd_block_gate_mode": gate,
+                },
+            )
+        )
+    # Post-FFN sub-Transformer + mild dropout
+    recipes.append(
+        (
+            "seqsyn-pure-postffn-v3",
+            {
+                **_pure_xattn_base(),
+                "synergy_seq_kv_mode": "sum",
+                "synergy_seq_post_ffn": "true",
+            },
+        )
+    )
+    recipes.append(
+        (
+            "seqsyn-pure-drop01-v3",
+            {
+                **_pure_xattn_base(),
+                "synergy_seq_kv_mode": "sum",
+                "synergy_seq_dropout": "0.1",
+            },
+        )
+    )
+    recipes.append(
+        (
+            "seqsyn-pure-concat-h4-postffn-v3",
+            {
+                **_pure_xattn_base(),
+                "synergy_seq_kv_mode": "concat",
+                "synergy_seq_heads": "4",
+                "synergy_seq_post_ffn": "true",
+            },
+        )
+    )
+    recipes.append(
+        (
+            "seqsyn-pure-sum-predsurd-h4-v3",
+            {
+                **_pure_xattn_base(),
+                "synergy_seq_kv_mode": "sum",
+                "synergy_seq_heads": "4",
+                "surd_block_gate_mode": "pred_surd",
+            },
+        )
+    )
+    return recipes
+
+
+SEQ_SYNERGY_PURE_RECIPES: list[tuple[str, dict[str, str]]] = _build_seq_synergy_pure_recipes()
+
+
 
 # t414u: stronger logits beyond qWᵀ+b+Σαf — queue head over other structural families.
 LOGIT_EXPR_RECIPES: list[tuple[str, dict[str, str]]] = [
@@ -897,6 +1029,42 @@ def generate_seq_synergy_batch(group: str = "train", max_new: int = 48) -> list[
     return created
 
 
+def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> list[str]:
+    """t441u: pure xattn (mean, N=32, uniform16, idim=16) structural climb on top-N bases."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    vary_keys = {
+        "synergy_seq_kv_mode",
+        "synergy_seq_causal",
+        "synergy_seq_heads",
+        "synergy_seq_q_mode",
+        "synergy_seq_use_type_emb",
+        "synergy_seq_post_ffn",
+        "synergy_seq_dropout",
+        "surd_block_gate_mode",
+        "surd_block_gate_temp",
+    }
+    for tag, recipe in SEQ_SYNERGY_PURE_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+            ud = int(float(base_kv.get("user_dim") or 32))
+            overrides = _pure_xattn_base(user_dim=ud)
+            for k, v in recipe.items():
+                if k in vary_keys:
+                    overrides[k] = v
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "序列Synergy")
+            if name:
+                created.append(name)
+    return created
+
+
 def generate_synergy_fuse_batch(group: str = "train", max_new: int = 48) -> list[str]:
     """t424u-B: synergy fusion / higher-order width overlays on top-N bases."""
     bases = pick_top_bases(group=group, n=TOP_BASES_N)
@@ -1010,10 +1178,14 @@ def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]
 def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
     """Keep queue fed with structural diversity on top bases."""
     created: list[str] = []
-    # t434u seq synergy at head; then t430u readout / t424u magbal+synfuse.
+    # t441u pure xattn first; then t434u / t430u / t424u.
     head_n = max(16, int(round(max_new * 0.45)))
     quarter = max(5, head_n // 4)
-    created.extend(generate_seq_synergy_batch(group=group, max_new=quarter))
+    created.extend(generate_seq_synergy_pure_batch(group=group, max_new=max(quarter, head_n // 2)))
+    if len(created) < head_n:
+        created.extend(
+            generate_seq_synergy_batch(group=group, max_new=min(quarter, head_n - len(created)))
+        )
     if len(created) < head_n:
         created.extend(
             generate_seq_readout_batch(group=group, max_new=min(quarter, head_n - len(created)))
