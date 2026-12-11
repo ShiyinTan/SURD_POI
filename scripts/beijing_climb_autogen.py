@@ -537,6 +537,48 @@ XATTN_PURE_CONTRASTS = frozenset(
         XATTN_PURE_NOMAGBAL,
     }
 )
+# t487u promote: capacity wins that also lift val_ndcg@10 (city.yaml / XATTN_PURE_CONTROL unchanged).
+XATTN_PROMOTED_ELAYERS1 = "bjt-m-xattnpuremagbalsurdmoerankfusev1-xov-t479-elayers1-v1"
+XATTN_PROMOTED_SLIM = "bjt-m-xattnpuremagbalsurdmoerankfusev1-xov-t479-slim-v1"
+XATTN_PROMOTED_BASES: tuple[str, ...] = (XATTN_PROMOTED_ELAYERS1, XATTN_PROMOTED_SLIM)
+# Effective loss knobs to stack on promoted bases (seed=0; defaults stay OFF).
+XATTN_PROMOTED_LOSS_OVERLAYS: list[tuple[str, dict[str, str], str]] = [
+    (
+        "loss-bprhard-v1",
+        {"rec_loss_mode": "bpr_hard", "rec_n_neg": "32"},
+        "t487u promote: BPR-hard on capacity base (Acc@1 tied 0.4659 on rankfuse; check val)",
+    ),
+    (
+        "loss-amsoft-v1",
+        {"rec_loss_mode": "am_softmax", "rec_margin": "0.3", "logit_temp": "0.5"},
+        "t487u promote: AM-Softmax on capacity base (Acc@1=0.4545 + strong Acc@5 on rankfuse)",
+    ),
+    (
+        "loss-cosface-v1",
+        {"rec_loss_mode": "cosface", "rec_margin": "0.35", "logit_temp": "0.5"},
+        "t487u promote: CosFace on capacity base",
+    ),
+    (
+        "loss-focal-v1",
+        {"rec_loss_mode": "focal", "rec_focal_gamma": "2.0"},
+        "t487u promote: focal CE on capacity base",
+    ),
+    (
+        "loss-logitt05-v1",
+        {"logit_temp": "0.5"},
+        "t487u promote: CE logit_temp=0.5 on capacity base",
+    ),
+    (
+        "loss-cebpr05-v1",
+        {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.5", "rec_n_neg": "64"},
+        "t487u promote: CE+λBPR λ=0.5 (best Acc@5 among ctrl-tied losses)",
+    ),
+    (
+        "loss-listnet-v1",
+        {"rec_loss_mode": "listnet", "rec_n_neg": "128"},
+        "t487u promote: ListNet/sampled-softmax on capacity base",
+    ),
+]
 
 
 def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
@@ -1738,6 +1780,45 @@ def ensure_xattn_nomagbal_ablation(group: str = "train") -> str | None:
     return None
 
 
+def generate_promoted_loss_batch(group: str = "train", max_new: int = 24) -> list[str]:
+    """Stack effective losses on promoted elayers1/slim bases (t487u; seed=0)."""
+    if group != "train":
+        return []
+    created: list[str] = []
+    for base_name in XATTN_PROMOTED_BASES:
+        if len(created) >= max_new:
+            break
+        if not (CFG / f"{base_name}.yaml").is_file():
+            continue
+        base_kv = _parse_setting_yaml(base_name)
+        if not base_kv:
+            continue
+        if "elayers1" in base_name:
+            short = "el1"
+        elif "slim" in base_name:
+            short = "slim"
+        else:
+            short = _base_tag(base_name)[:8]
+        for tag, overrides, intent in XATTN_PROMOTED_LOSS_OVERLAYS:
+            if len(created) >= max_new:
+                break
+            # Short stable names: bjt-m-xattnel1-xov-t487p-loss-... (avoid base_tag collisions).
+            name = f"bjt-m-xattn{short}-xov-t487p-{tag}"
+            note = (
+                f"INTENT: {intent}; structural 'xov-t487p-{short}-{tag}' (Logits公式) "
+                f"on base {base_name}; seed=0"
+            )
+            if _write(name, base_kv, overrides, note):
+                try:
+                    record_design_intent(name, "Logits公式", intent)
+                except OSError:
+                    pass
+                created.append(name)
+            elif (CFG / f"{name}.yaml").is_file() and name not in created:
+                created.append(name)
+    return created[:max_new]
+
+
 def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> list[str]:
     """t462u: rankfuse control first, overlays, surdmoe/magbal/nomagbal ablations."""
     created: list[str] = []
@@ -1748,6 +1829,14 @@ def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> 
     if max_new <= 1:
         return created[:max_new]
     prefix = "bjc" if group == "causal_all" else "bjt"
+    # Prefer loss stacks on promoted capacity bases before broad xov spam.
+    created.extend(
+        s
+        for s in generate_promoted_loss_batch(group=group, max_new=max(0, max_new - len(created)))
+        if s not in created
+    )
+    if len(created) >= max_new:
+        return created[:max_new]
     control_kv = _parse_setting_yaml(control)
     if not control_kv:
         return created
