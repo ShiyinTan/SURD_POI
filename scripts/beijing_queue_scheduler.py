@@ -831,9 +831,12 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
     ]
     if xattn_only:
         # Prefer pure-base control, then one-per-recipe xov overlays (stable before timed).
+        # Control stays at head even if a prior aborted/error row made protocol_ok True —
+        # the对照 must remain runnable for the pure-xattn climb wave.
         control = "bjt-xattn-pure-base-v1"
+        live = running_settings()
         head = []
-        if setting_yaml(control).is_file() and not protocol_ok(control):
+        if setting_yaml(control).is_file() and control not in live:
             head = [control]
         rest = [s for s in merged if s not in head]
         # Dedupe timed duplicates of the same xov recipe.
