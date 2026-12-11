@@ -572,6 +572,8 @@ def save_state(state: dict) -> None:
 
 def _structural_family(name: str) -> str:
     s = (name or "").lower()
+    if "sigfuse" in s or "signal-fuse" in s:
+        return "信号融合"
     if "-cl-" in s or "infonce" in s or "contrast" in s:
         return "对比学习"
     if "-aug-" in s:
@@ -597,7 +599,7 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
     """Priority CL/aug/EMA first (t405u), then round-robin the remaining families."""
     from collections import defaultdict
 
-    priority = ["对比学习", "数据增强", "蒸馏/EMA/SWA"]
+    priority = ["信号融合", "对比学习", "数据增强", "蒸馏/EMA/SWA"]
     order = priority + [
         "标签平滑/采样",
         "多任务辅助头",
@@ -697,8 +699,14 @@ def ensure_queue(state: dict) -> None:
         if is_seed_scan_setting(s):
             continue
         if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")):
-            # Allow v2/v3 static tags and timed priority waves (...-v3-wHHMMSSN).
-            if not (re.search(r"-v[23](?:-w\d+)?$", s) or "-v2-w" in s or "-v3-w" in s):
+            # Allow structural waves: v1/v2/v3 tags and timed suffixes (...-v1-wHHMMSSN).
+            if not (
+                re.search(r"-v[123](?:-w\d+)?$", s)
+                or "-v1-w" in s
+                or "-v2-w" in s
+                or "-v3-w" in s
+                or "sigfuse" in s
+            ):
                 continue
         if protocol_ok(s) or s in front or s in climb or s in pending:
             continue

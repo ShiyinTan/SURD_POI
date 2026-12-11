@@ -62,6 +62,14 @@ aux_time_weight: 0.0
 aux_loc_bins: 256
 fusion_mode: none
 graph_edge_dropout: 0.0
+# Candidate-signal fusion (default = current additive Σ α_k f_k). Advanced modes off.
+signal_fusion_mode: sum
+use_signal_bilinear: false
+use_signal_query_scale: false
+use_signal_feature_norm: false
+signal_extra_temp: 1.0
+signal_gate_temp: 1.0
+signal_moe_top_k: 2
 # Off by default. When true, after a finished ok run only keep checkpoints/best.pt if
 # test Acc@1 / Acc@5 / NDCG@5 refreshes the historical best among protocol=sthgcn ok
 # rows in results/<city>/climb_history.csv; otherwise delete the ckpt (metrics stay).

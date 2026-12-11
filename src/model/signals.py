@@ -1,14 +1,16 @@
 """Optional candidate logits. Each flag is one learned scale.
 
-The feature is the raw log1p count, recency weight, or distance kernel, multiplied
-by a scale that starts at 1. Flags that are off register no parameter and add
-nothing. Counts come from the attached SignalIndex. The current window is added
-only for visits that are not already in that index (see hist_origin).
+Default fusion (signal_fusion_mode=sum): each raw feature (log1p count / kernel /
+mask) is multiplied by a global scalar scale (init 1) and the terms are summed
+into the POI logits — additive logit bias, not multiplicative gating across
+signals. Optional modes (default off) add query-gated / MoE / bilinear / per-sample
+scales. Counts come from the attached SignalIndex.
 """
 
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from src.data.features import ORIGIN_CURRENT, ORIGIN_TRAIN
 from src.data.signals import SIGNAL_FLAGS, civil_hour, civil_hour_of_week
@@ -162,11 +164,44 @@ class CandidateSignals(nn.Module):
         self.user_multihop_hops = int(cfg.get("user_multihop_hops", 2))
         self.offset_hours = float(cfg["utc_offset_hours"])
         self.time_popularity_alpha = float(cfg.get("time_popularity_alpha", 1.0))
+        self.signal_fusion_mode = str(cfg.get("signal_fusion_mode", "sum") or "sum").lower()
+        self.use_signal_bilinear = bool(cfg.get("use_signal_bilinear", False))
+        self.use_signal_query_scale = bool(cfg.get("use_signal_query_scale", False))
+        self.use_signal_feature_norm = bool(cfg.get("use_signal_feature_norm", False))
+        self.signal_extra_temp = float(cfg.get("signal_extra_temp", 1.0) or 1.0)
+        self.signal_gate_temp = float(cfg.get("signal_gate_temp", 1.0) or 1.0)
+        self.signal_moe_top_k = int(cfg.get("signal_moe_top_k", 2) or 2)
+        self.active_flags = [flag for flag, enabled in self.use.items() if enabled]
         inits = cfg.get("scale_init") or {}
-        for flag, enabled in self.use.items():
-            if enabled:
-                init = float(inits.get(flag, 1.0))
-                self.register_parameter(scale_name(flag), nn.Parameter(torch.tensor(float(init))))
+        for flag in self.active_flags:
+            init = float(inits.get(flag, 1.0))
+            self.register_parameter(scale_name(flag), nn.Parameter(torch.tensor(float(init))))
+        n_active = len(self.active_flags)
+        query_dim = int(cfg.get("output_dim", 0) or 0)
+        needs_query = (
+            self.signal_fusion_mode in {"query_gate", "query_moe"}
+            or self.use_signal_query_scale
+        )
+        if needs_query and query_dim < 1:
+            raise ValueError("signal query fusion needs output_dim")
+        if self.signal_fusion_mode in {"query_gate", "query_moe"} and n_active > 0:
+            self.gate_proj = nn.Linear(query_dim, n_active)
+            nn.init.zeros_(self.gate_proj.weight)
+            nn.init.zeros_(self.gate_proj.bias)
+        else:
+            self.gate_proj = None
+        if self.use_signal_query_scale and n_active > 0:
+            self.query_scale_proj = nn.Linear(query_dim, n_active)
+            nn.init.zeros_(self.query_scale_proj.weight)
+            nn.init.zeros_(self.query_scale_proj.bias)
+        else:
+            self.query_scale_proj = None
+        if self.use_signal_bilinear and n_active > 1:
+            # Upper-triangle pair coefficients, init 0 so default matches sum.
+            n_pairs = n_active * (n_active - 1) // 2
+            self.bilinear_coeff = nn.Parameter(torch.zeros(n_pairs))
+        else:
+            self.bilinear_coeff = None
 
     def parts(self, batch, index):
         """Flag name -> raw [batch, n_poi] feature, before the learned scale."""
@@ -391,9 +426,56 @@ class CandidateSignals(nn.Module):
             out["use_user_multihop"] = _tensor(rows, device)
         return out
 
-    def forward(self, batch, index):
-        total = None
-        for flag, value in self.parts(batch, index).items():
-            term = getattr(self, scale_name(flag)) * value
-            total = term if total is None else total + term
-        return total
+    def _normalize_feature(self, value: torch.Tensor) -> torch.Tensor:
+        # Per-row RMS normalize so heterogeneous signal scales are comparable.
+        rms = value.pow(2).mean(dim=-1, keepdim=True).clamp_min(1e-6).sqrt()
+        return value / rms
+
+    def _scaled_parts(self, batch, index, query=None):
+        raw = self.parts(batch, index)
+        # Preserve active_flags order; skip missing (shouldn't happen).
+        flags = [f for f in self.active_flags if f in raw]
+        values = []
+        for flag in flags:
+            value = raw[flag]
+            if self.use_signal_feature_norm:
+                value = self._normalize_feature(value)
+            values.append(value)
+        if not flags:
+            return flags, []
+        base_scales = [getattr(self, scale_name(flag)) for flag in flags]
+        if self.use_signal_query_scale and query is not None and self.query_scale_proj is not None:
+            # Per-sample positive scale; bias 0 → softplus(0)=ln(2)≈0.69, so rescale by 1/ln2 to ~1.
+            deltas = self.query_scale_proj(query)
+            sample_scales = F.softplus(deltas) / float(np.log(2.0))
+            scaled = [sample_scales[:, i : i + 1] * base_scales[i] * values[i] for i in range(len(flags))]
+        else:
+            scaled = [base_scales[i] * values[i] for i in range(len(flags))]
+        return flags, scaled
+
+    def forward(self, batch, index, query=None):
+        flags, scaled = self._scaled_parts(batch, index, query=query)
+        if not scaled:
+            return None
+        stacked = torch.stack(scaled, dim=1)  # [B, K, n_poi]
+        mode = self.signal_fusion_mode
+        if mode in {"query_gate", "query_moe"} and query is not None and self.gate_proj is not None:
+            gate_logits = self.gate_proj(query) / max(float(self.signal_gate_temp), 1e-6)
+            if mode == "query_moe":
+                k = max(1, min(int(self.signal_moe_top_k), gate_logits.shape[-1]))
+                topv, topi = gate_logits.topk(k, dim=-1)
+                mask = torch.zeros_like(gate_logits).scatter_(-1, topi, 1.0)
+                gate_logits = gate_logits.masked_fill(mask == 0, float("-inf"))
+            weights = torch.softmax(gate_logits, dim=-1).unsqueeze(-1)  # [B, K, 1]
+            total = (weights * stacked).sum(dim=1)
+        else:
+            # Default: additive sum of scaled features.
+            total = stacked.sum(dim=1)
+        if self.use_signal_bilinear and self.bilinear_coeff is not None and len(scaled) > 1:
+            pair_i = 0
+            for i in range(len(scaled)):
+                for j in range(i + 1, len(scaled)):
+                    total = total + self.bilinear_coeff[pair_i] * (scaled[i] * scaled[j])
+                    pair_i += 1
+        temp = max(float(self.signal_extra_temp), 1e-6)
+        return total / temp

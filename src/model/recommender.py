@@ -141,17 +141,17 @@ class Recommender(nn.Module):
             )
         self._signal_index = index
 
-    def extra_logits(self, batch):
+    def extra_logits(self, batch, query=None):
         if self.candidate_signals is None:
             return None
         if self._signal_index is None:
             raise RuntimeError("candidate signals are on; attach a signal index before scoring")
-        return self.candidate_signals(batch, self._signal_index)
+        return self.candidate_signals(batch, self._signal_index, query=query)
 
     def forward(self, batch):
         query = self.encode_query(batch)
         logits = query @ self.W.T + self.b
-        extra = self.extra_logits(batch)
+        extra = self.extra_logits(batch, query=query)
         if extra is not None:
             logits = logits + extra
         return logits

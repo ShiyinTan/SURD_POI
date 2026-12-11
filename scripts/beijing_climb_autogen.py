@@ -150,6 +150,21 @@ METHOD_RECIPES = STRUCTURAL_RECIPES
 HYPER_BUDGET_FRAC = 0.08
 _BOOL_TRUE = {"true", "True", "yes", "1"}
 # t405u: contrastive / aug / EMA-SWA ahead of legacy graph/fuse/arch families.
+# t411u: signal-fusion structural overlays jump the queue ahead of other families.
+SIGNAL_FUSION_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("sigfuse-querygate-v1", {"signal_fusion_mode": "query_gate", "signal_gate_temp": "1.0"}),
+    ("sigfuse-querymoe-v1", {"signal_fusion_mode": "query_moe", "signal_moe_top_k": "2", "signal_gate_temp": "0.7"}),
+    ("sigfuse-bilinear-v1", {"use_signal_bilinear": "true"}),
+    ("sigfuse-queryscale-v1", {"use_signal_query_scale": "true"}),
+    ("sigfuse-featnorm-v1", {"use_signal_feature_norm": "true"}),
+    ("sigfuse-gate-bilinear-v1", {
+        "signal_fusion_mode": "query_gate",
+        "use_signal_bilinear": "true",
+        "use_signal_feature_norm": "true",
+    }),
+    ("sigfuse-temp08-v1", {"signal_extra_temp": "0.8"}),
+]
+
 PRIORITY_FAMILIES = ("对比学习", "数据增强", "蒸馏/EMA/SWA")
 FAMILY_ORDER = list(PRIORITY_FAMILIES) + [
     fam for fam in STRUCTURAL_FAMILIES.keys() if fam not in PRIORITY_FAMILIES
@@ -424,6 +439,35 @@ def generate_structural_batch(group: str = "train", max_new: int = 48) -> list[s
             if len(created) >= max_new:
                 break
             emit_for_family(fam, max_new)
+    return created
+
+
+def generate_signal_fusion_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t411u: structural overlays that change how candidate signals enter logits."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, overrides in SIGNAL_FUSION_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            # Prefer bases that already have candidate signals on.
+            base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+            if not any(str(base_kv.get(k, "")).lower() in _BOOL_TRUE for k in (
+                "use_popularity",
+                "use_knn",
+                "use_distance",
+                "use_repeat",
+                "use_cat_cat_transition",
+            )):
+                continue
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "信号融合")
+            if name:
+                created.append(name)
     return created
 
 

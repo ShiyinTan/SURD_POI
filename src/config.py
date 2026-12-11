@@ -269,6 +269,21 @@ def load_config(path):
         ged = float(cfg["graph_edge_dropout"])
         if not 0.0 <= ged < 1.0:
             raise ValueError("graph_edge_dropout must be in [0, 1)")
+    if "signal_fusion_mode" in cfg:
+        mode = str(cfg["signal_fusion_mode"]).lower()
+        if mode not in {"sum", "query_gate", "query_moe"}:
+            raise ValueError("signal_fusion_mode must be sum|query_gate|query_moe")
+    for key in ("use_signal_bilinear", "use_signal_query_scale", "use_signal_feature_norm"):
+        if key in cfg and not isinstance(cfg[key], bool):
+            raise ValueError(f"{key} must be true or false")
+    if "signal_extra_temp" in cfg and float(cfg["signal_extra_temp"]) <= 0.0:
+        raise ValueError("signal_extra_temp must be positive")
+    if "signal_gate_temp" in cfg and float(cfg["signal_gate_temp"]) <= 0.0:
+        raise ValueError("signal_gate_temp must be positive")
+    if "signal_moe_top_k" in cfg:
+        topk = cfg["signal_moe_top_k"]
+        if isinstance(topk, bool) or int(topk) < 1:
+            raise ValueError("signal_moe_top_k must be an integer >= 1")
     if "keep_ckpt_on_breakthrough" in cfg and not isinstance(cfg["keep_ckpt_on_breakthrough"], bool):
         raise ValueError("keep_ckpt_on_breakthrough must be true or false")
     return cfg
