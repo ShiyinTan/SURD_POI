@@ -546,6 +546,54 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
     Prefer structure; CL / aug / EMA / magbal / softtopk / logit / multitask follow.
     """
     out: list[tuple[str, dict[str, str], str, str]] = []
+    # --- t479u: speed/capacity levers on rankfuse control (do NOT change base defaults) ---
+    # Base facts: synergy_seq_max_len=32, encoder_dim=32, encoder_layers=2,
+    # interaction_dim=16, xattn = 1 cross-attn block with post_ffn=false.
+    out.append(
+        (
+            "xov-t479-len16-v1",
+            {"synergy_seq_max_len": "16"},
+            "序列Synergy",
+            "t479u: synergy_seq_max_len 32→16; expect ~4× cheaper xattn scores, measure Acc vs base",
+        )
+    )
+    out.append(
+        (
+            "xov-t479-edim16-v1",
+            {"encoder_dim": "16", "attention_heads": "4"},
+            "模型容量",
+            "t479u: encoder_dim 32→16 (heads=4 keeps head_dim=4); interaction_dim stays 16; speed vs Acc",
+        )
+    )
+    out.append(
+        (
+            "xov-t479-idim8-v1",
+            {"interaction_dim": "8", "synergy_seq_heads": "2"},
+            "模型容量",
+            "t479u: interaction_dim/xattn d_e 16→8 (heads=2); history widths stay uniform16; speed vs Acc",
+        )
+    )
+    out.append(
+        (
+            "xov-t479-elayers1-v1",
+            {"encoder_layers": "1"},
+            "模型容量",
+            "t479u: encoder_layers 2→1 (xattn already 1 block, post_ffn=off; cannot thin xattn further)",
+        )
+    )
+    out.append(
+        (
+            "xov-t479-slim-v1",
+            {
+                "synergy_seq_max_len": "16",
+                "encoder_dim": "16",
+                "attention_heads": "4",
+                "encoder_layers": "1",
+            },
+            "模型容量",
+            "t479u combo: len16 + encoder_dim16 + encoder_layers1; stacked speed cut vs Acc retention",
+        )
+    )
     # --- structure first ---
     for kv, causal, tag, intent in (
         ("concat", "true", "kv-concat", "KV concat vs sum: richer multi-source keys may beat summed KV"),
