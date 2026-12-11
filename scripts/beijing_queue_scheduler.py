@@ -27,6 +27,7 @@ from scripts.run_all import (  # noqa: E402
     MAX_SURD_JOBS_PER_GPU,
     append_city_launch_log,
     append_climb_history,
+    is_xattn_pure_climb_setting,
     is_xattn_series_setting,
 )
 from scripts import beijing_schedule_log as schedule_log  # noqa: E402
@@ -734,7 +735,7 @@ def ensure_queue(state: dict) -> None:
         s = path.stem
         if is_seed_scan_setting(s):
             continue
-        if xattn_only and not is_xattn_series_setting(s):
+        if xattn_only and not is_xattn_pure_climb_setting(s):
             continue
         if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")):
             # Allow structural waves: v1/v2/v3 tags and timed suffixes (...-v1-wHHMMSSN).
@@ -804,14 +805,14 @@ def ensure_queue(state: dict) -> None:
         for s in (front + climb + pending)
         if not protocol_ok(s)
         and not is_seed_scan_setting(s)
-        and (not xattn_only or is_xattn_series_setting(s))
+        and (not xattn_only or is_xattn_pure_climb_setting(s))
     ]
     if xattn_only:
-        # Prefer pure-base control, then newest xov overlays.
+        # Prefer pure-base control, then xov overlays (newest wave names last → stable).
         control = "bjt-xattn-pure-base-v1"
         head = [control] if control in merged else []
         rest = [s for s in merged if s not in head]
-        rest.sort(key=lambda s: (0 if "xov-" in s or "xattnpure" in s else 1, s))
+        rest.sort(key=lambda s: (0 if "xov-" in s else 1, s))
         merged = head + rest
     dropped_seeds = [
         s for s in (front + climb + pending) if is_seed_scan_setting(s) and not protocol_ok(s)

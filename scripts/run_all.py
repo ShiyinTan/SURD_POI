@@ -1071,6 +1071,22 @@ def maybe_drop_non_breakthrough_ckpt(prepared, cfg, report, city_root, prior_bes
     }
 
 
+def is_xattn_pure_climb_setting(setting: str) -> bool:
+    """t442u queue gate: pure-xattn control + overlays on that base only.
+
+    Matches ``bjt-xattn-pure-base-v1``, ``*xattnpure*``, and ``*xov-*`` names tied to
+    that base. Broader seqsyn/synfuse-xattn history still uses ``is_xattn_series_setting``.
+    """
+    name = (setting or "").lower()
+    if name == "bjt-xattn-pure-base-v1" or name.endswith("-xattn-pure-base-v1"):
+        return True
+    if "xattnpure" in name:
+        return True
+    if "xov-" in name and ("xattn" in name or "xattnpure" in name):
+        return True
+    return False
+
+
 def is_xattn_series_setting(setting, config=None) -> bool:
     """True for seqsyn-* and later pure-xattn-base climb settings (t434u+ / t442u).
 
