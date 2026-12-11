@@ -208,22 +208,23 @@ class Recommender(nn.Module):
             return
         full = torch.as_tensor(teacher, dtype=torch.float32)
         # Keep a device-movable buffer for hist/cand injections.
-        if "_surd_teacher" not in self._buffers:
-            # Drop a stale plain attribute (legacy None) before registering.
-            if hasattr(self, "_surd_teacher"):
-                try:
-                    delattr(self, "_surd_teacher")
-                except Exception:
-                    pass
-            self.register_buffer("_surd_teacher", full.clone(), persistent=False)
-        else:
-            buf = self._surd_teacher
+        # Prefer direct _buffers writes: a stale plain attr named _surd_teacher
+        # makes nn.Module.register_buffer raise KeyError.
+        if "_surd_teacher" in self.__dict__ and "_surd_teacher" not in self._buffers:
+            self.__dict__.pop("_surd_teacher", None)
+        if "_surd_teacher" in self._buffers:
+            buf = self._buffers["_surd_teacher"]
             if buf is None or tuple(buf.shape) != tuple(full.shape):
                 self._buffers["_surd_teacher"] = full.clone().to(
                     device=buf.device if buf is not None else full.device
                 )
             else:
                 buf.copy_(full)
+        else:
+            try:
+                self.register_buffer("_surd_teacher", full.clone(), persistent=False)
+            except KeyError:
+                self._buffers["_surd_teacher"] = full.clone()
         if self.surd_block_gate is None:
             return
         tensor = full

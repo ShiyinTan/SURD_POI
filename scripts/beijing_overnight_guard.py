@@ -230,12 +230,29 @@ def ensure_autogen_and_queue() -> None:
         except Exception:
             designed = []
         try:
-            from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+            from scripts.beijing_climb_autogen import (
+                XATTN_PURE_CONTRASTS as _contrasts,
+                XATTN_PURE_CONTROL as _ctrl,
+            )
         except Exception:
             _ctrl = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
-        control = _ctrl
+            _contrasts = frozenset(
+                {
+                    _ctrl,
+                    "bjt-xattn-pure-magbal-surdmoe-v1",
+                    "bjt-xattn-pure-magbal-v1",
+                    "bjt-xattn-pure-nomagbal-v1",
+                }
+            )
         q = list(state.get("queue") or [])
-        head = [control] if control in q or (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []
+        seen_h: set[str] = set()
+        head: list[str] = []
+        for s in (_ctrl, *_contrasts):
+            if s in seen_h:
+                continue
+            if s in q or (ROOT / "configs" / "beijing" / f"{s}.yaml").is_file():
+                seen_h.add(s)
+                head.append(s)
         merged: list[str] = []
         for s in head + designed + q:
             if s not in merged:
@@ -268,12 +285,34 @@ def ensure_autogen_and_queue() -> None:
         xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
         if xattn_only:
             try:
-                from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+                from scripts.beijing_climb_autogen import (
+                    XATTN_PURE_CONTRASTS as _contrasts,
+                    XATTN_PURE_CONTROL as _ctrl,
+                )
             except Exception:
                 _ctrl = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
-            control = _ctrl
-            rest = [s for s in (q + front) if s != control]
-            head = [control] if (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []
+                _contrasts = frozenset(
+                    {
+                        _ctrl,
+                        "bjt-xattn-pure-magbal-surdmoe-v1",
+                        "bjt-xattn-pure-magbal-v1",
+                        "bjt-xattn-pure-nomagbal-v1",
+                    }
+                )
+            rest = [s for s in (q + front) if s not in _contrasts]
+            head = [
+                s
+                for s in (_ctrl, *_contrasts)
+                if (ROOT / "configs" / "beijing" / f"{s}.yaml").is_file()
+            ]
+            seen_h: set[str] = set()
+            head_u: list[str] = []
+            for s in head:
+                if s in seen_h:
+                    continue
+                seen_h.add(s)
+                head_u.append(s)
+            head = head_u
             seen: set[str] = set()
             deduped: list[str] = []
             for s in head + rest:

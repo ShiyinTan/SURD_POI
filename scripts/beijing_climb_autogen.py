@@ -528,6 +528,15 @@ XATTN_PURE_MAGBAL = "bjt-xattn-pure-magbal-v1"
 XATTN_PURE_NOMAGBAL = "bjt-xattn-pure-nomagbal-v1"
 # Legacy name kept for history matching / climb_history_xattn filters.
 XATTN_PURE_CONTROL_LEGACY = "bjt-xattn-pure-base-v1"
+# Base + ablations: keep claimable after transient abort/error history rows.
+XATTN_PURE_CONTRASTS = frozenset(
+    {
+        XATTN_PURE_CONTROL,
+        XATTN_PURE_SURDMOE,
+        XATTN_PURE_MAGBAL,
+        XATTN_PURE_NOMAGBAL,
+    }
+)
 
 
 def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:

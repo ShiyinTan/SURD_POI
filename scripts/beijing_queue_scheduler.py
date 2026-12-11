@@ -830,18 +830,31 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
         and (not xattn_only or is_xattn_pure_climb_setting(s))
     ]
     if xattn_only:
-        # Prefer magbal pure-xattn control, then one-per-recipe xov overlays.
-        # Control stays at head even if a prior aborted/error row made protocol_ok True —
+        # Prefer pure-xattn base+ablations, then one-per-recipe xov overlays.
+        # Contrasts stay at head even if a prior aborted/error row made protocol_ok True —
         # the对照 must remain runnable for the pure-xattn climb wave.
         try:
-            from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+            from scripts.beijing_climb_autogen import (
+                XATTN_PURE_CONTRASTS as _contrasts,
+                XATTN_PURE_CONTROL as _ctrl,
+            )
         except Exception:
             _ctrl = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
-        control = _ctrl
+            _contrasts = frozenset(
+                {
+                    _ctrl,
+                    "bjt-xattn-pure-magbal-surdmoe-v1",
+                    "bjt-xattn-pure-magbal-v1",
+                    "bjt-xattn-pure-nomagbal-v1",
+                }
+            )
         live = running_settings()
         head = []
-        if setting_yaml(control).is_file() and control not in live:
-            head = [control]
+        for s in (_ctrl, *_contrasts):
+            if s in head:
+                continue
+            if setting_yaml(s).is_file() and s not in live:
+                head.append(s)
         rest = [s for s in merged if s not in head]
         # Dedupe timed duplicates of the same xov recipe.
         seen_keys: set[str] = set()
@@ -1526,22 +1539,46 @@ def fill_once(state: dict) -> None:
     log(f"seats {counts} running={sorted(running)} q_n={len(state.get('queue') or [])}")
     xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
     try:
-        from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+        from scripts.beijing_climb_autogen import (
+            XATTN_PURE_CONTRASTS as _contrasts,
+            XATTN_PURE_CONTROL as _ctrl,
+        )
     except Exception:
         _ctrl = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
-    control = _ctrl
+        _contrasts = frozenset(
+            {
+                _ctrl,
+                "bjt-xattn-pure-magbal-surdmoe-v1",
+                "bjt-xattn-pure-magbal-v1",
+                "bjt-xattn-pure-nomagbal-v1",
+            }
+        )
 
     def _keep_queued(s: str) -> bool:
         if not isinstance(s, str) or is_seed_scan_setting(s) or s in running:
             return False
-        # Keep pure-xattn对照 even if a prior abort marked protocol_ok.
-        if xattn_only and s == control and setting_yaml(control).is_file():
+        # Keep pure-xattn base+ablations even if a prior abort marked protocol_ok.
+        if xattn_only and s in _contrasts and setting_yaml(s).is_file():
             return True
         return not protocol_ok(s)
 
     state["queue"] = [s for s in state["queue"] if _keep_queued(s)]
-    if xattn_only and setting_yaml(control).is_file() and control not in running:
-        state["queue"] = [control] + [s for s in state["queue"] if s != control]
+    if xattn_only:
+        head = [
+            s
+            for s in (_ctrl, *_contrasts)
+            if setting_yaml(s).is_file() and s not in running
+        ]
+        # Preserve order, drop dupes from (*_contrasts) after control.
+        seen_h: set[str] = set()
+        head_u: list[str] = []
+        for s in head:
+            if s in seen_h:
+                continue
+            seen_h.add(s)
+            head_u.append(s)
+        if head_u:
+            state["queue"] = head_u + [s for s in state["queue"] if s not in seen_h]
 
     if USE_SEAT_WORKERS:
         started = ensure_seat_workers()
