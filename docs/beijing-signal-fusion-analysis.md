@@ -204,12 +204,20 @@ Autogen：`SOFT_TOPK_RECIPES` → 队头家族 `软TopK`。
 
 ### 8.3 首批 Acc@1（相对 STHGCN 0.453 / lead 0.4545）
 
-> lab 首波 `magbal-*` / `synfuse-*` 跑完后回填。是否超过 lead **0.4545** 以 climb_history 为准。
+lab `climb_history`（JST 2026-12-11 ~21:50）：**v1 波**已有 20 条 ok；**无一超过 lead 0.4545**。宽度交叉 **v2**（t16/idim16/both16 × modes + gateneg）已入队头（~240 新 setting），Acc@1 待回填。
 
-| 方案族 | 代表 setting | Acc@1 | vs STHGCN | vs lead 0.4545 | 备注 |
-|--------|--------------|-------|-----------|----------------|------|
-| *(pending)* | — | — | — | — | 入队后回填 |
+百分比 = \((\mathrm{Acc@1}/0.453-1)\times100\%\)。
 
-代码：`src/model/signals.py`（norm / scale_init）、`src/model/recommender.py`（align / query_pre_scale / W init / logit_scale）、`src/model/blocks.py`（`SynergyMixer` / `history_width_profile`）、`tests/test_mag_balance_synergy.py`。
+| 方案族 | 代表 setting | Acc@1 | vs STHGCN | vs lead | 备注 |
+|--------|--------------|-------|-----------|---------|------|
+| magbal α=0.1 | `...-magbal-a01-v1-...7050` | **0.4432** | **−2.17%** | −2.49% | 首波最好；未超 lead |
+| magbal α=0.1（他底座） | `...-magbal-a01-v1-...7056` | 0.4091 | −9.69% | −9.99% | |
+| magbal align-std / α=0.3 | `...-align-std` / `...-a03` | 0.3977 | −12.20% | −12.49% | |
+| synfuse xattn v1 | `...-synfuse-xattn-v1-...` | 0.3977 | −12.20% | −12.49% | 融合首波相对最好 |
+| synfuse attn / bilinear v1 | `...-attn/bilinear-v1` | 0.3750 | −17.22% | −17.49% | |
+| synfuse mlp / mix / prodattn v1 | | 0.3523 | −22.24% | −22.49% | |
+| magbal zscore | `...-zscore-v1` | 0.27–0.26 | ~−40% | ~−40% | 明显伤 Acc@1 |
+| **v2 width×mode** | `*-t16/idim16/both16-v2` / `*-gateneg*` | *(pending)* | — | — | 已 prepend 队头 |
 
-Synergy 各模式的逐步公式（与代码一致）：见同目录 [`beijing-synergy-fusion-defs.md`](beijing-synergy-fusion-defs.md)。
+代码：`src/model/signals.py`、`recommender.py`、`blocks.py`（含 `synergy_prod_attn_gate_init`）、`tests/test_mag_balance_synergy.py`。  
+公式：[`beijing-synergy-fusion-defs.md`](beijing-synergy-fusion-defs.md)。
