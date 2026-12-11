@@ -43,6 +43,19 @@ lr: 0.001
 # Off by default. Turn on only in configs/<city>/<setting>.yaml.
 dropout: 0.0
 weight_decay: 0.0
+# Structural climb knobs (default off). Enable only in setting yamls.
+label_smoothing: 0.0
+logit_temp: 1.0
+contrastive_weight: 0.0
+contrastive_temp: 0.1
+traj_aug: none
+traj_aug_p: 0.15
+use_ema: false
+ema_decay: 0.999
+use_swa: false
+swa_start_frac: 0.75
+fusion_mode: none
+graph_edge_dropout: 0.0
 # Off by default. When true, after a finished ok run only keep checkpoints/best.pt if
 # test Acc@1 / Acc@5 / NDCG@5 refreshes the historical best among protocol=sthgcn ok
 # rows in results/<city>/climb_history.csv; otherwise delete the ckpt (metrics stay).

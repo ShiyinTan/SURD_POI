@@ -218,6 +218,40 @@ def load_config(path):
             raise ValueError("dropout must be in [0, 1)")
     if "weight_decay" in cfg and float(cfg["weight_decay"]) < 0.0:
         raise ValueError("weight_decay must be >= 0")
+    if "label_smoothing" in cfg:
+        ls = float(cfg["label_smoothing"])
+        if not 0.0 <= ls < 1.0:
+            raise ValueError("label_smoothing must be in [0, 1)")
+    if "logit_temp" in cfg and float(cfg["logit_temp"]) <= 0.0:
+        raise ValueError("logit_temp must be positive")
+    if "contrastive_weight" in cfg and float(cfg["contrastive_weight"]) < 0.0:
+        raise ValueError("contrastive_weight must be >= 0")
+    if "contrastive_temp" in cfg and float(cfg["contrastive_temp"]) <= 0.0:
+        raise ValueError("contrastive_temp must be positive")
+    if "traj_aug" in cfg:
+        mode = str(cfg["traj_aug"]).lower()
+        if mode not in {"none", "off", "false", "mask", "crop", "reorder", "dropout"}:
+            raise ValueError("traj_aug must be none|mask|crop|reorder|dropout")
+    if "traj_aug_p" in cfg:
+        p = float(cfg["traj_aug_p"])
+        if not 0.0 <= p < 1.0:
+            raise ValueError("traj_aug_p must be in [0, 1)")
+    if "use_ema" in cfg and not isinstance(cfg["use_ema"], bool):
+        raise ValueError("use_ema must be true or false")
+    if "ema_decay" in cfg:
+        decay = float(cfg["ema_decay"])
+        if not 0.0 < decay < 1.0:
+            raise ValueError("ema_decay must be in (0, 1)")
+    if "use_swa" in cfg and not isinstance(cfg["use_swa"], bool):
+        raise ValueError("use_swa must be true or false")
+    if "fusion_mode" in cfg:
+        mode = str(cfg["fusion_mode"]).lower()
+        if mode not in {"none", "off", "false", "gate", "residual", "film"}:
+            raise ValueError("fusion_mode must be none|gate|residual|film")
+    if "graph_edge_dropout" in cfg:
+        ged = float(cfg["graph_edge_dropout"])
+        if not 0.0 <= ged < 1.0:
+            raise ValueError("graph_edge_dropout must be in [0, 1)")
     if "keep_ckpt_on_breakthrough" in cfg and not isinstance(cfg["keep_ckpt_on_breakthrough"], bool):
         raise ValueError("keep_ckpt_on_breakthrough must be true or false")
     return cfg

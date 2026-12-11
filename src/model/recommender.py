@@ -52,6 +52,15 @@ class Recommender(nn.Module):
         self.user_gate = nn.Linear(int(cfg["encoder_dim"]) * len(SOURCES) + user_dim, 1)
         nn.init.zeros_(self.user_gate.weight)
         nn.init.zeros_(self.user_gate.bias)
+        self.fusion_mode = str(cfg.get("fusion_mode", "none") or "none").lower()
+        hist_dim = int(cfg["encoder_dim"]) * len(SOURCES)
+        if self.fusion_mode == "film":
+            self.user_film_gamma = nn.Linear(user_dim, hist_dim)
+            self.user_film_beta = nn.Linear(user_dim, hist_dim)
+            nn.init.zeros_(self.user_film_gamma.weight)
+            nn.init.zeros_(self.user_film_gamma.bias)
+            nn.init.zeros_(self.user_film_beta.weight)
+            nn.init.zeros_(self.user_film_beta.bias)
         self.W = nn.Parameter(torch.empty(n_poi_out, output_dim))
         self.b = nn.Parameter(torch.zeros(n_poi_out))
         nn.init.normal_(self.W, std=0.02)
@@ -89,7 +98,15 @@ class Recommender(nn.Module):
             embedding = self.user_graph_embed(
                 batch, embedding, self.user_provider.table, self._signal_index
             )
+        fusion_mode = str(getattr(self, "fusion_mode", "none") or "none").lower()
+        if fusion_mode in {"film"}:
+            # FiLM: scale/shift history from user embedding.
+            gamma = torch.tanh(self.user_film_gamma(embedding))
+            beta = self.user_film_beta(embedding)
+            history = history * (1.0 + gamma) + beta
         gate = 2.0 * torch.sigmoid(self.user_gate(torch.cat([history, embedding], dim=-1)))
+        if fusion_mode in {"residual"}:
+            gate = 0.5 + 0.5 * gate  # softer residual blend
         user = available * gate * l2_normalize(embedding)
         return torch.cat([trajectory, user], dim=-1)
 

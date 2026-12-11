@@ -63,11 +63,36 @@ def prior_loss(output_weight, labels, prior, widths, decoder):
     return weighted.sum() / chosen.numel()
 
 
-def training_step(model, decoder, batch, prior, lambda_surd):
+def training_step(
+    model,
+    decoder,
+    batch,
+    prior,
+    lambda_surd,
+    label_smoothing=0.0,
+    logit_temp=1.0,
+    contrastive_weight=0.0,
+    contrastive_temp=0.1,
+    contrast_batch=None,
+):
     logits = model(batch)
-    recommendation = F.cross_entropy(logits, batch.y)
+    temp = max(float(logit_temp), 1e-6)
+    recommendation = F.cross_entropy(
+        logits / temp,
+        batch.y,
+        label_smoothing=float(label_smoothing) if float(label_smoothing) > 0 else 0.0,
+    )
     eligible = batch.y[batch.as_of >= prior.cutoff]
     auxiliary = prior_loss(model.W, eligible, prior, model.widths, decoder)
     # Keep the redundancy head in the graph on steps where no POI has a prior.
     auxiliary = auxiliary + decoder.linear.weight.sum() * 0.0
-    return recommendation + float(lambda_surd) * auxiliary, recommendation, auxiliary
+    contrast = logits.new_zeros(())
+    weight = float(contrastive_weight)
+    if weight > 0.0 and contrast_batch is not None:
+        from src.model.structural import info_nce
+
+        anchor = model.encode_query(batch)
+        positive = model.encode_query(contrast_batch)
+        contrast = info_nce(anchor, positive, temperature=float(contrastive_temp))
+    total = recommendation + float(lambda_surd) * auxiliary + weight * contrast
+    return total, recommendation, auxiliary

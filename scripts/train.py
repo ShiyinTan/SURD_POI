@@ -33,6 +33,7 @@ from src.data.surd import load_prior, torch_prior
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS
 from src.model.objectives import PriorDecoder, training_step
+from src.model.structural import ModelEMA, augment_trajectory
 from src.model.recommender import build_recommender
 from src.model.users import dumps_manifest, load_snapshot_dir
 
@@ -129,6 +130,11 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     best_test = None
     stall = 0
     early_stopped = False
+    use_ema = bool(cfg.get("use_ema", False))
+    ema = ModelEMA(model, decay=float(cfg.get("ema_decay", 0.999) or 0.999)) if use_ema else None
+    traj_aug = str(cfg.get("traj_aug", "none") or "none")
+    traj_aug_p = float(cfg.get("traj_aug_p", 0.15) or 0.15)
+    contrastive_weight = float(cfg.get("contrastive_weight", 0.0) or 0.0)
     for epoch in range(epochs):
         # Train and validation read the train index. Test may read train+val.
         _attach_signals(model, cfg, get_index, "train")
@@ -137,30 +143,56 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         seen = 0
         for batch in iter_batches(examples["train"], int(cfg["batch_size"]), cfg["city"]):
             batch.to(device)
+            train_batch = (
+                augment_trajectory(batch, traj_aug, p=traj_aug_p)
+                if traj_aug not in {"", "none", "off", "false"}
+                else batch
+            )
+            contrast_batch = None
+            if contrastive_weight > 0.0:
+                # Second view: alternate aug or light mask when primary is none.
+                second_mode = traj_aug if traj_aug not in {"", "none", "off", "false"} else "mask"
+                contrast_batch = augment_trajectory(batch, second_mode, p=traj_aug_p)
             optimizer.zero_grad(set_to_none=True)
             loss, recommendation, auxiliary = training_step(
-                model, decoder, batch, prior, cfg["lambda_surd"]
+                model,
+                decoder,
+                train_batch,
+                prior,
+                cfg["lambda_surd"],
+                label_smoothing=float(cfg.get("label_smoothing", 0.0) or 0.0),
+                logit_temp=float(cfg.get("logit_temp", 1.0) or 1.0),
+                contrastive_weight=contrastive_weight,
+                contrastive_temp=float(cfg.get("contrastive_temp", 0.1) or 0.1),
+                contrast_batch=contrast_batch,
             )
             if not torch.isfinite(loss):
                 raise RuntimeError(f"non-finite loss at epoch {epoch} step {steps}")
             loss.backward()
             optimizer.step()
+            if ema is not None:
+                ema.update(model)
             total += float(loss.detach()) * batch.poi.shape[0]
             seen += batch.poi.shape[0]
             steps += 1
             if max_steps is not None and steps >= max_steps:
                 stopped = True
                 break
-        _attach_signals(model, cfg, get_index, "validation")
-        validation, grouped, timing, user_coverage = run_ranking(
-            model, examples.get("validation", []), poi_counts, head_min, cfg, device
-        )
-        test_metrics = None
-        if score_test:
-            _attach_signals(model, cfg, get_index, "test")
-            test_metrics, _test_grouped, _test_timing, _test_users = run_ranking(
-                model, examples.get("test", []), poi_counts, head_min, cfg, device
+        ema_backup = ema.copy_to(model) if ema is not None else None
+        try:
+            _attach_signals(model, cfg, get_index, "validation")
+            validation, grouped, timing, user_coverage = run_ranking(
+                model, examples.get("validation", []), poi_counts, head_min, cfg, device
             )
+            test_metrics = None
+            if score_test:
+                _attach_signals(model, cfg, get_index, "test")
+                test_metrics, _test_grouped, _test_timing, _test_users = run_ranking(
+                    model, examples.get("test", []), poi_counts, head_min, cfg, device
+                )
+        finally:
+            if ema is not None and ema_backup is not None:
+                ema.restore(model, ema_backup)
         val_ndcg = validation.get("ndcg@10", 0.0)
         val_select = validation.get(select_metric, 0.0)
         test_ndcg = None if test_metrics is None else test_metrics.get("ndcg@10", 0.0)

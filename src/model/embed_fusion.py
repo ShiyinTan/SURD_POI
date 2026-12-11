@@ -36,6 +36,7 @@ class TransitionEmbedFusion(nn.Module):
             raise ValueError("TransitionEmbedFusion needs at least one embed flag on")
         self.topk = int(cfg.get("embed_topk", DEFAULT_EMBED_TOPK) or DEFAULT_EMBED_TOPK)
         self.loc_cell_deg = float(cfg.get("loc_cell_deg", DEFAULT_LOC_CELL_DEG) or DEFAULT_LOC_CELL_DEG)
+        self.edge_dropout = float(cfg.get("graph_edge_dropout", 0.0) or 0.0)
         self.d_model = int(d_model)
         self.interaction_dim = int(interaction_dim)
         # Discrete loc cells (hashed). Padding idx 0 unused; cells are 0..MOD-1 shifted +1.
@@ -146,6 +147,11 @@ class TransitionEmbedFusion(nn.Module):
                             vec = _weighted_sum(self.cell_embed, emb_ids, weights, device, dtype)
                             if vec is not None:
                                 delta_l[row, step] = self.proj_l(vec)
+        if self.training and self.edge_dropout > 0.0:
+            keep = 1.0 - self.edge_dropout
+            for key in ("P", "C", "L"):
+                mask = (torch.rand(bsz, length, 1, device=device, dtype=dtype) < keep).to(dtype)
+                out[key] = out[key] * mask
         return out
 
     def synergy_deltas(self, batch, encoder, index):
