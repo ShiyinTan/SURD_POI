@@ -27,6 +27,7 @@ from scripts.run_all import (  # noqa: E402
     MAX_SURD_JOBS_PER_GPU,
     append_city_launch_log,
     append_climb_history,
+    is_xattn_series_setting,
 )
 from scripts import beijing_schedule_log as schedule_log  # noqa: E402
 
@@ -710,17 +711,20 @@ def ensure_queue(state: dict) -> None:
     pending = [s for s in (state.get("queue") or []) if isinstance(s, str)]
     front: list[str] = []
     climb: list[str] = []
+    # t442u/t444u: when flag present, only enqueue seqsyn/xattn-series settings.
+    xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
 
     # Priority Acc@5/NDCG stack on TRAIN_LEAD baseline (skip retired seed-scan names).
-    for s in PRIORITY_CLIMB:
-        if is_seed_scan_setting(s):
-            continue
-        if not setting_yaml(s).is_file() or protocol_ok(s):
-            continue
-        if s in pending:
-            pending.remove(s)
-        if s not in front:
-            front.append(s)
+    if not xattn_only:
+        for s in PRIORITY_CLIMB:
+            if is_seed_scan_setting(s):
+                continue
+            if not setting_yaml(s).is_file() or protocol_ok(s):
+                continue
+            if s in pending:
+                pending.remove(s)
+            if s not in front:
+                front.append(s)
 
     # Disk pickup: bjt-* train / bjc-* causal overlays (method candidates; not seed scans).
     # When STRUCTURAL_V2_ONLY is present, only pick unfinished *-v2 method overlays
@@ -729,6 +733,8 @@ def ensure_queue(state: dict) -> None:
     for path in sorted((ROOT / "configs" / CITY).glob("bj[tc]-*.yaml")):
         s = path.stem
         if is_seed_scan_setting(s):
+            continue
+        if xattn_only and not is_xattn_series_setting(s):
             continue
         if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")):
             # Allow structural waves: v1/v2/v3 tags and timed suffixes (...-v1-wHHMMSSN).
@@ -747,6 +753,9 @@ def ensure_queue(state: dict) -> None:
                 or "softmoe" in s
                 or "magbal" in s
                 or "synfuse" in s
+                or "seqsyn" in s
+                or "xattn" in s
+                or "xov-" in s
             ):
                 continue
         if protocol_ok(s) or s in front or s in climb or s in pending:
@@ -776,7 +785,7 @@ def ensure_queue(state: dict) -> None:
         except Exception as exc:  # noqa: BLE001
             log(f"beijing autogen skipped: {exc!r}")
 
-    if setting_yaml(LEAD).is_file() and not protocol_ok(LEAD):
+    if (not xattn_only) and setting_yaml(LEAD).is_file() and not protocol_ok(LEAD):
         if LEAD in pending:
             pending.remove(LEAD)
         if LEAD not in front:
@@ -793,8 +802,17 @@ def ensure_queue(state: dict) -> None:
     merged = [
         s
         for s in (front + climb + pending)
-        if not protocol_ok(s) and not is_seed_scan_setting(s)
+        if not protocol_ok(s)
+        and not is_seed_scan_setting(s)
+        and (not xattn_only or is_xattn_series_setting(s))
     ]
+    if xattn_only:
+        # Prefer pure-base control, then newest xov overlays.
+        control = "bjt-xattn-pure-base-v1"
+        head = [control] if control in merged else []
+        rest = [s for s in merged if s not in head]
+        rest.sort(key=lambda s: (0 if "xov-" in s or "xattnpure" in s else 1, s))
+        merged = head + rest
     dropped_seeds = [
         s for s in (front + climb + pending) if is_seed_scan_setting(s) and not protocol_ok(s)
     ]
