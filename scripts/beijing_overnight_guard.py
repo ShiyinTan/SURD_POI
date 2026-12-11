@@ -31,7 +31,7 @@ PID = RESULTS / "overnight_guard.pid"
 SCHED_PID = RESULTS / "queue_scheduler.pid"
 SCHED_HB = RESULTS / "queue_scheduler.heartbeat"
 STOP = RESULTS / "OVERNIGHT_GUARD_STOP"
-DEADLINE = datetime(2026, 12, 11, 8, 0, 0, tzinfo=JST)
+DEADLINE = datetime(2026, 12, 12, 8, 0, 0, tzinfo=JST)
 QUEUE_FLOOR = 240
 SCHED_STALE_SEC = 90
 LOOP_SEC = 8
