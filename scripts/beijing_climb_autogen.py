@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CFG = ROOT / "configs" / "beijing"
 RESULTS = ROOT / "results" / "beijing"
 CLIMB = RESULTS / "climb_history.csv"
+CLIMB_XATTN = RESULTS / "climb_history_xattn.csv"
 STHGCN = (0.453, 0.640, 0.552)
 
 DEFAULT_LEAD = {
@@ -794,11 +795,11 @@ def _structure_fingerprint(kv: dict[str, str]) -> str:
     return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:12]
 
 
-def _load_ok_rows() -> list[dict]:
+def _load_ok_rows_from(path: Path) -> list[dict]:
     rows = []
-    if not CLIMB.is_file():
+    if not path.is_file():
         return rows
-    with CLIMB.open(encoding="utf-8") as handle:
+    with path.open(encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
             if row.get("status") != "ok":
                 continue
@@ -830,6 +831,40 @@ def _load_ok_rows() -> list[dict]:
                 }
             )
     return rows
+
+
+def _load_ok_rows() -> list[dict]:
+    return _load_ok_rows_from(CLIMB)
+
+
+def _load_ok_xattn_rows() -> list[dict]:
+    """t444u: xattn-series ranking / reporting reads the small sidecar only."""
+    if CLIMB_XATTN.is_file() and CLIMB_XATTN.stat().st_size > 0:
+        return _load_ok_rows_from(CLIMB_XATTN)
+    # Fallback before first migration: filter main table.
+    try:
+        from scripts.run_all import is_xattn_series_setting
+    except Exception:
+        return []
+    return [
+        r
+        for r in _load_ok_rows_from(CLIMB)
+        if is_xattn_series_setting(r.get("setting") or "", r.get("config"))
+    ]
+
+
+def pick_xattn_lead() -> dict:
+    """Best Acc@1 among xattn-series ok rows (reads climb_history_xattn.csv)."""
+    rows = _load_ok_xattn_rows()
+    if not rows:
+        return {
+            "setting": XATTN_PURE_CONTROL,
+            "a1": float("nan"),
+            "a5": float("nan"),
+            "n5": float("nan"),
+            "config": {},
+        }
+    return max(rows, key=lambda r: (r["a1"], r["n5"], r["a5"]))
 
 
 def pick_lead(group: str) -> dict:

@@ -38,6 +38,7 @@ STATE = RESULTS / "queue_scheduler_state.json"
 PID_FILE = RESULTS / "queue_scheduler.pid"
 HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
 CLIMB_HISTORY = RESULTS / "climb_history.csv"
+CLIMB_HISTORY_XATTN = RESULTS / "climb_history_xattn.csv"
 SCHEDULE_LOG = RESULTS / "schedule_log.csv"
 CFG_DIR = ROOT / "configs" / "beijing"
 PYTHON = sys.executable
@@ -1116,14 +1117,40 @@ def write_climb_progress_md() -> Path:
         "新方法（contrastive / mixup / SWA / label smoothing 等）多数尚未落地代码",
         "FULL 超过 STHGCN 仍缺；Acc@5 / NDCG@5 明显落后于 Acc@1",
         "Osaka / 其他城市本调度器不碰；跨城迁移证据仍缺",
-        "删除 setting 目录后，细节只能靠 climb_history.csv + schedule_log.csv",
+        "删除 setting 目录后，细节靠 climb_history.csv + climb_history_xattn.csv + schedule_log.csv",
     ]
+
+    # t444u: xattn-series board reads the small sidecar only (not the full main table).
+    xattn_rows: list[dict] = []
+    if CLIMB_HISTORY_XATTN.is_file():
+        with CLIMB_HISTORY_XATTN.open(encoding="utf-8", newline="") as handle:
+            xattn_rows = list(csv.DictReader(handle))
+    xattn_ok = [
+        r
+        for r in xattn_rows
+        if (r.get("status") or "") == "ok"
+        and ((r.get("protocol") or "sthgcn") in {"", "sthgcn"})
+        and _f("test_acc@1", r) is not None
+    ]
+    xattn_by: dict[str, dict] = {}
+    for r in xattn_ok:
+        s = r.get("setting") or ""
+        if not s:
+            continue
+        prev = xattn_by.get(s)
+        if prev is None or (r.get("timestamp") or "") >= (prev.get("timestamp") or ""):
+            xattn_by[s] = r
+    xattn_ranked = sorted(
+        xattn_by.values(),
+        key=lambda r: (_f("test_acc@1", r) or 0.0),
+        reverse=True,
+    )
 
     now = datetime.now(TOKYO).strftime("%Y-%m-%d %H:%M Asia/Tokyo")
     lines = [
         "# Beijing climb progress",
         "",
-        f"_Updated: {now}. Source: `results/beijing/climb_history.csv`. Not pushed to git._",
+        f"_Updated: {now}. Sources: `climb_history.csv` (full) + `climb_history_xattn.csv` (xattn series). Not pushed to git._",
         "",
         "## Targets",
         "",
@@ -1136,6 +1163,7 @@ def write_climb_progress_md() -> Path:
         f"- running ({len(live)}): {', '.join(f'`{s}`' for s in sorted(live)[:20]) or '—'}",
         f"- queue length: **{q_n}**",
         f"- climb_history ok settings: **{len(by_setting)}**; error rows: **{len(err_rows)}**",
+        f"- climb_history_xattn ok settings: **{len(xattn_by)}** (sidecar rows={len(xattn_rows)})",
         "",
         "## Strategy in use",
         "",
@@ -1165,6 +1193,28 @@ def write_climb_progress_md() -> Path:
             f"{rel(a1, STHGCN['acc1'])} | {rel(a5, STHGCN['acc5'])} | {rel(n5, STHGCN['ndcg5'])} |"
         )
     if not ranked:
+        lines.append("| — | — | — | — | — | — | — |")
+
+    lines.extend(
+        [
+            "",
+            "## XAttn series (from `climb_history_xattn.csv` only)",
+            "",
+            "Rule: setting name contains `seqsyn` / `xattn` / `xattnpure`, or "
+            "`xov-`+`xattnpure`, or config `synergy_seq_mode=xattn` / `synergy_seq_pure`.",
+            "Main `climb_history.csv` still keeps every row; this sidecar is the fast board.",
+            "",
+            "| setting | Acc@1 | Acc@5 | NDCG@5 | %Acc@1 | %Acc@5 | %NDCG@5 |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for r in xattn_ranked[:20]:
+        a1, a5, n5 = _f("test_acc@1", r), _f("test_acc@5", r), _f("test_ndcg@5", r)
+        lines.append(
+            f"| {r.get('setting')} | {fmt(a1)} | {fmt(a5)} | {fmt(n5)} | "
+            f"{rel(a1, STHGCN['acc1'])} | {rel(a5, STHGCN['acc5'])} | {rel(n5, STHGCN['ndcg5'])} |"
+        )
+    if not xattn_ranked:
         lines.append("| — | — | — | — | — | — | — |")
 
     PROGRESS_MD.parent.mkdir(parents=True, exist_ok=True)

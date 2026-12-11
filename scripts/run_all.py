@@ -1071,29 +1071,71 @@ def maybe_drop_non_breakthrough_ckpt(prepared, cfg, report, city_root, prior_bes
     }
 
 
-def append_climb_history(city_root, report):
-    """Append one finished run into results/<city>/climb_history.csv."""
-    city_root = Path(city_root)
-    city_root.mkdir(parents=True, exist_ok=True)
-    path = city_root / "climb_history.csv"
-    row = climb_history_row(report)
+def is_xattn_series_setting(setting, config=None) -> bool:
+    """True for seqsyn-* and later pure-xattn-base climb settings (t434u+ / t442u).
+
+    Name rules (case-insensitive):
+      - contains ``seqsyn`` (t434u sequence synergy wave)
+      - contains ``xattn`` / ``xattnpure`` (explicit xattn tags / control)
+      - contains ``xov-`` together with ``xattnpure`` (t442u overlays on pure base)
+    Config rules (when a dict or JSON/repr string is available):
+      - ``synergy_seq_mode == xattn``
+      - or ``synergy_seq_pure`` truthy (pure-xattn skeleton)
+    """
+    name = (setting or "").lower()
+    if "seqsyn" in name:
+        return True
+    if "xattn" in name or "xattnpure" in name:
+        return True
+    if "xov-" in name and "xattnpure" in name:
+        return True
+    cfg = config
+    if isinstance(cfg, str) and cfg.strip():
+        text = cfg.strip()
+        try:
+            if text.startswith("{"):
+                import ast
+                import json as _json
+
+                try:
+                    cfg = _json.loads(text)
+                except Exception:
+                    cfg = ast.literal_eval(text)
+            else:
+                # flat "k=v" or yaml-ish dump — cheap substring fallback
+                low = text.lower()
+                if "synergy_seq_mode" in low and "xattn" in low:
+                    return True
+                if "synergy_seq_pure" in low and ("true" in low or ": 1" in low or ": true" in low):
+                    return True
+                cfg = None
+        except Exception:
+            cfg = None
+    if isinstance(cfg, dict):
+        if str(cfg.get("synergy_seq_mode", "") or "").lower() == "xattn":
+            return True
+        pure = str(cfg.get("synergy_seq_pure", "") or "").lower()
+        if pure in {"1", "true", "yes", "y"}:
+            return True
+    return False
+
+
+def _append_climb_csv_row(path: Path, lock_path: Path, row: dict) -> Path:
+    """Append one climb-history-shaped row under an exclusive lock."""
+    path = Path(path)
+    lock_path = Path(lock_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     columns = list(CLIMB_HISTORY_COLUMNS)
-    lock_path = city_root / "climb_history.csv.lock"
     with open(lock_path, "a+", encoding="utf-8") as lock_handle:
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
         try:
-            # Full legacy file (old header): rotate aside once, keep a copy.
             if path.is_file() and path.stat().st_size > 0:
                 with open(path, encoding="utf-8", newline="") as handle:
                     existing = next(csv.reader(handle), [])
                 if existing == list(LEGACY_CLIMB_HISTORY_COLUMNS):
-                    legacy = city_root / "climb_history_pre_sthgcn.csv"
-                    if not legacy.is_file():
-                        path.replace(legacy)
-                    else:
-                        stamp = tokyo_now().replace(":", "").replace("+", "")
-                        path.replace(city_root / f"climb_history_pre_sthgcn.{stamp}.csv")
-                else:
+                    stamp = tokyo_now().replace(":", "").replace("+", "")
+                    path.replace(path.with_name(f"{path.stem}.pre_sthgcn.{stamp}{path.suffix}"))
+                elif list(existing) != columns:
                     normalize_climb_history_csv(path)
             write_header = not path.is_file() or path.stat().st_size == 0
             with open(path, "a", encoding="utf-8", newline="") as handle:
@@ -1103,6 +1145,102 @@ def append_climb_history(city_root, report):
                 writer.writerow(row)
         finally:
             fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+    return path
+
+
+def append_xattn_climb_history(city_root, row_or_report) -> Path:
+    """Append one xattn-series row into results/<city>/climb_history_xattn.csv."""
+    city_root = Path(city_root)
+    if isinstance(row_or_report, dict) and "timestamp" in row_or_report and "test_acc@1" in row_or_report:
+        row = {col: row_or_report.get(col, "") for col in CLIMB_HISTORY_COLUMNS}
+    else:
+        row = climb_history_row(row_or_report)
+    return _append_climb_csv_row(
+        city_root / "climb_history_xattn.csv",
+        city_root / "climb_history_xattn.csv.lock",
+        row,
+    )
+
+
+def sync_xattn_climb_history_from_main(city_root) -> dict:
+    """Copy matching xattn rows from climb_history.csv → climb_history_xattn.csv.
+
+    Main table is left intact (full audit trail). The xattn file is rewritten as a
+    deduped projection (key = setting|timestamp|status|test_acc@1) so re-runs are
+    idempotent. Returns counts for reporting.
+    """
+    city_root = Path(city_root)
+    main = city_root / "climb_history.csv"
+    out = city_root / "climb_history_xattn.csv"
+    columns = list(CLIMB_HISTORY_COLUMNS)
+    selected: list[dict] = []
+    seen: set[str] = set()
+    scanned = 0
+    if main.is_file() and main.stat().st_size > 0:
+        normalize_climb_history_csv(main)
+        with open(main, encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                scanned += 1
+                setting = row.get("setting") or ""
+                cfg = row.get("config")
+                if not is_xattn_series_setting(setting, cfg):
+                    continue
+                key = "|".join(
+                    [
+                        setting,
+                        row.get("timestamp") or "",
+                        row.get("status") or "",
+                        row.get("test_acc@1") or "",
+                    ]
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                selected.append({col: row.get(col, "") for col in columns})
+    lock_path = city_root / "climb_history_xattn.csv.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_handle:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        try:
+            with open(out, "w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+                writer.writeheader()
+                for row in selected:
+                    writer.writerow(row)
+        finally:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+    return {
+        "main": str(main),
+        "xattn": str(out),
+        "scanned_main": scanned,
+        "copied": len(selected),
+        "kept_in_main": True,
+    }
+
+
+def append_climb_history(city_root, report):
+    """Append one finished run into results/<city>/climb_history.csv.
+
+    Also mirrors xattn-series rows into climb_history_xattn.csv (main table kept).
+    """
+    city_root = Path(city_root)
+    city_root.mkdir(parents=True, exist_ok=True)
+    row = climb_history_row(report)
+    path = _append_climb_csv_row(
+        city_root / "climb_history.csv",
+        city_root / "climb_history.csv.lock",
+        row,
+    )
+    # Dual-write xattn series for fast reporting (main remains the audit source).
+    try:
+        city_name = city_root.name.lower()
+        if city_name == "beijing" and is_xattn_series_setting(
+            row.get("setting") or report.get("setting"),
+            report.get("config") if isinstance(report, dict) else None,
+        ):
+            append_xattn_climb_history(city_root, row)
+    except Exception:
+        # Never block the main history write on sidecar failure.
+        pass
     return path
 
 
