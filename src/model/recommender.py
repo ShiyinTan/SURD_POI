@@ -18,6 +18,7 @@ from src.model.blocks import (
 )
 from src.data.signals import signals_enabled, user_graph_embed_enabled
 from src.model.embed_fusion import build_embed_fusion
+from src.model.logit_expr import LogitExpression
 from src.model.signals import CandidateSignals
 from src.model.user_graph_embed import UserGraphEmbed
 from src.model.users import LookupUserProvider, NullUserProvider, SnapshotUserProvider
@@ -66,6 +67,9 @@ class Recommender(nn.Module):
         nn.init.normal_(self.W, std=0.02)
         # None keeps the logit equal to q · W + b. Scales exist only for flags that are on.
         self.candidate_signals = CandidateSignals(cfg) if signals_enabled(cfg) else None
+        self.logit_expr = LogitExpression(
+            cfg, n_poi_out, output_dim, int(cfg["encoder_dim"])
+        )
         self.embed_fusion = build_embed_fusion(
             cfg,
             n_poi_in,
@@ -148,13 +152,58 @@ class Recommender(nn.Module):
             raise RuntimeError("candidate signals are on; attach a signal index before scoring")
         return self.candidate_signals(batch, self._signal_index, query=query)
 
+    def _strong_logit_expr(self) -> bool:
+        expr = self.logit_expr
+        mode = expr.mode
+        if mode not in {"", "dot", "none", "off"}:
+            return True
+        if expr.n_heads > 1 or expr.moe_experts > 0:
+            return True
+        if expr.use_logit_pathways or expr.use_residual_scale:
+            return True
+        return False
+
+    def _history_token_states(self, batch):
+        """Return (states[B,T,4*enc], valid[B,T]) for cross-attn scoring."""
+        token_deltas = None
+        if self.embed_fusion is not None:
+            if self._signal_index is None:
+                raise RuntimeError("embed fusion is on; attach a signal index before scoring")
+            token_deltas = self.embed_fusion.token_deltas(batch, self.encoder, self._signal_index)
+        hidden, full = self.encoder(batch, return_states=True, token_deltas=token_deltas)
+        del hidden
+        # Concat P/C/T/L token states along feature dim → [B, T, 4*enc]
+        states = torch.cat([full[name] for name in SOURCES], dim=-1)
+        return states, batch.valid
+
     def forward(self, batch):
         query = self.encode_query(batch)
-        logits = query @ self.W.T + self.b
-        extra = self.extra_logits(batch, query=query)
-        if extra is not None:
-            logits = logits + extra
-        return logits
+        if not self._strong_logit_expr():
+            logits = query @ self.W.T + self.b
+            extra = self.extra_logits(batch, query=query)
+            if extra is not None:
+                logits = logits + extra
+            return logits
+        flags: list[str] = []
+        stack = None
+        if self.candidate_signals is not None:
+            if self._signal_index is None:
+                raise RuntimeError("candidate signals are on; attach a signal index before scoring")
+            flags, stack = self.candidate_signals.feature_stack(
+                batch, self._signal_index, query=query
+            )
+        hist_states = hist_valid = None
+        if self.logit_expr.mode == "cross_attn":
+            hist_states, hist_valid = self._history_token_states(batch)
+        return self.logit_expr(
+            query,
+            self.W,
+            self.b,
+            flags=flags,
+            signal_stack=stack,
+            history_states=hist_states,
+            history_valid=hist_valid,
+        )
 
     def explain_one(self, query, poi_index):
         if query.ndim != 1:

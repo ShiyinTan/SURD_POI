@@ -67,9 +67,24 @@ signal_fusion_mode: sum
 use_signal_bilinear: false
 use_signal_query_scale: false
 use_signal_feature_norm: false
+use_signal_film: false
+use_signal_per_temp: false
+signal_feature_transform: none
 signal_extra_temp: 1.0
 signal_gate_temp: 1.0
 signal_moe_top_k: 2
+# Stronger logit expressions beyond qWᵀ+b+Σαf (default = linear dot). All off.
+logit_expr_mode: dot
+logit_mlp_hidden: 64
+logit_mlp_glu: false
+logit_n_heads: 1
+use_logit_head_gate: false
+use_logit_pathways: false
+logit_pathway_fuse: sum
+logit_moe_experts: 0
+logit_cross_attn_heads: 4
+use_logit_residual_scale: false
+logit_max_signals: 32
 # Off by default. When true, after a finished ok run only keep checkpoints/best.pt if
 # test Acc@1 / Acc@5 / NDCG@5 refreshes the historical best among protocol=sthgcn ok
 # rows in results/<city>/climb_history.csv; otherwise delete the ckpt (metrics stay).

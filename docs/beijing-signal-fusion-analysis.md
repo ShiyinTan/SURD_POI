@@ -1,0 +1,105 @@
+# Beijing：候选信号融合与更强 Logits（t411u / t414u）
+
+## 1. 现状：SOTA 信号是加法，不是相乘
+
+当前协议默认打分：
+
+\[
+\mathrm{logits} = q W^\top + b + \sum_k \alpha_k f_k
+\]
+
+- \(qW^\top+b\)：内容内积头。
+- \(f_k\)：各 `use_*` 候选信号（流行度、距离、转移、多跳等）。
+- \(\alpha_k\)：全局可学习标量（`scale_*`，默认 init=1）。
+
+结论：信号项是 **logit 偏置的线性叠加**，不是信号之间的乘法门控，也不是对 \(q\) 的逐元素调制。  
+SURD 的 P/C/T/L **InteractionBlocks** 里才有乘性 synergy，但那只影响 query 构造，不改变候选侧 \(\sum\alpha_k f_k\)。
+
+相关开关（默认关闭的增强融合见下节）：
+
+| 开关 | 默认 | 作用 |
+|------|------|------|
+| `signal_fusion_mode` | `sum` | `sum` / `query_gate` / `query_moe` / `full_softmax` |
+| `use_signal_bilinear` | false | \(\sum_{i<j}\beta_{ij} f_i f_j\)，\(\beta\) init 0 |
+| `use_signal_query_scale` | false | query→per-sample 正尺度 |
+| `use_signal_feature_norm` | false | 每信号按 POI 维标准化 |
+| `use_signal_film` | false | query FiLM 调制 \(f_k\) |
+| `use_signal_per_temp` | false | 每信号可学习温度 |
+| `signal_feature_transform` | `none` | `softplus` / `log1p` 后再加权 |
+| `signal_extra_temp` | 1.0 | 全局信号温度 |
+| `signal_gate_temp` | 1.0 | query_gate / MoE 温度 |
+| `signal_moe_top_k` | 2 | query_moe 保留专家数 |
+
+t411u 首批 `sigfuse-*` Acc@1 约 **0.35–0.43**，未超过当时 lead ≈ **0.4545**（相对 STHGCN Acc@1=0.453 仍在附近波动）。
+
+---
+
+## 2. t414u 假设：上限在 logits 表达能力
+
+若线性 \(\sum\alpha f\) + 内积头已饱和，应在 **打分公式** 上试更强非线性 / 交叉 / 多头，而不是继续堆同类信号或超参。  
+约束：全部 **默认关闭**，仅 setting 覆盖开启；autogen 以 top10 信号底座、seed=0、调参 <10%、队头优先、保持 12/12。
+
+---
+
+## 3. 更强 Logits 方案清单与开关名
+
+实现模块：`src/model/logit_expr.py`（`Recommender` 在非默认模式下走该头）。
+
+| # | 方案 | 主开关 | 辅助开关 | Autogen 标签 |
+|---|------|--------|----------|--------------|
+| 1 | 候选侧非线性：\([q\cdot w_c, f_{1..K}]\)→小 MLP/GLU | `logit_expr_mode=candidate_mlp` | `logit_mlp_hidden`, `logit_mlp_glu` | `logit-candmlp-v1`, `logit-candglu-v1` |
+| 2 | 信号–query 交叉：FiLM / softplus / per-temp（异于 query_gate） | `use_signal_film` 等 | `signal_feature_transform`, `use_signal_per_temp` | `logit-film-path-v1`, `logit-candmlp-film-v1`, `sigfuse-film/softplus/pertemp` |
+| 3 | 多头 / MoE / 路径分解 | `logit_n_heads`, `logit_moe_experts`, `use_logit_pathways` | `use_logit_head_gate`, `logit_pathway_fuse=sum\|mlp` | `logit-heads3-v1`, `logit-moe4-v1`, `logit-pathmlp-v1` |
+| 4 | 双塔+交互（NCF：`[q,w,q⊙w,f]`→MLP） | `logit_expr_mode=ncf` | `logit_mlp_hidden`, `logit_mlp_glu` | `logit-ncf-v1` |
+| 5 | 候选条件化 query：cross-attn（候选看历史再打分） | `logit_expr_mode=cross_attn` | `logit_cross_attn_heads` | `logit-crossattn-v1` |
+| 6 | 校准：残差缩放 / 非线性变换 / 每信号温度 | `use_logit_residual_scale` | `signal_feature_transform`, `use_signal_per_temp` | `logit-residual-v1`, `sigfuse-softplus/log1p/pertemp` |
+| 7 | 尾项：`full_softmax` 混合 + 二阶 \(\beta_{ij}f_if_j\) | `signal_fusion_mode=full_softmax` | `use_signal_bilinear` | `sigfuse-fullsm-bilinear-v1`, `logit-residual-v1` |
+
+默认保持：
+
+```yaml
+logit_expr_mode: dot
+logit_n_heads: 1
+logit_moe_experts: 0
+use_logit_pathways: false
+use_logit_residual_scale: false
+```
+
+`logit_expr_mode=dot` 且无多头/MoE/路径/残差时，仍走原 `qWᵀ+b+CandidateSignals.forward` 快路径，行为与改前一致。
+
+---
+
+## 4. 队列与协议
+
+- Autogen：`generate_logit_expr_batch` → `generate_signal_fusion_batch` → 其它 structural；`generate_never_dry` 队头约 45% 给更强 logits。
+- Scheduler 家族名：`更强Logits`（优先于信号融合 / CL / aug / EMA）。
+- STRUCTURAL_V2_ONLY 磁盘拾取放行：`logit-*`、`sigfuse*`。
+- seed=0；hyper 预算仍 `HYPER_BUDGET_FRAC=0.08`；座位目标 12/12。
+
+---
+
+## 5. 首批 Acc@1（相对 STHGCN 0.453）
+
+> 下表在 lab 首轮 `logit-*` / 相关 `sigfuse-*` 跑完后回填。百分比 = \((\mathrm{Acc@1}/0.453 - 1)\times 100\%\)。
+
+| setting | Acc@1 | vs STHGCN | Acc@5 | NDCG@5 | 备注 |
+|---------|-------|-----------|-------|--------|------|
+| *(pending)* | — | — | — | — | 部署后由 climb_history 回填 |
+
+历史参照：
+
+| 参照 | Acc@1 | vs STHGCN |
+|------|-------|-----------|
+| STHGCN Beijing | 0.453 | 0% |
+| 当时 SURD lead（约） | 0.4545 | +0.33% |
+| t411u sigfuse 首批 | ~0.35–0.43 | ~−22% ~ −5% |
+
+---
+
+## 6. 代码入口
+
+- `src/model/logit_expr.py` — 打分头
+- `src/model/signals.py` — FiLM / transform / per-temp / full_softmax / `feature_stack`
+- `src/model/recommender.py` — 强模式路由 + cross-attn 历史态
+- `scripts/beijing_climb_autogen.py` — `LOGIT_EXPR_RECIPES` / `SIGNAL_FUSION_RECIPES`
+- `tests/test_logit_expr.py` — 单元测试

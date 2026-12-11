@@ -163,6 +163,63 @@ SIGNAL_FUSION_RECIPES: list[tuple[str, dict[str, str]]] = [
         "use_signal_feature_norm": "true",
     }),
     ("sigfuse-temp08-v1", {"signal_extra_temp": "0.8"}),
+    ("sigfuse-film-v1", {"use_signal_film": "true"}),
+    ("sigfuse-softplus-v1", {"signal_feature_transform": "softplus"}),
+    ("sigfuse-log1p-v1", {"signal_feature_transform": "log1p"}),
+    ("sigfuse-pertemp-v1", {"use_signal_per_temp": "true"}),
+    ("sigfuse-fullsm-bilinear-v1", {
+        "signal_fusion_mode": "full_softmax",
+        "use_signal_bilinear": "true",
+    }),
+]
+# t414u: stronger logits beyond qWᵀ+b+Σαf — queue head over other structural families.
+LOGIT_EXPR_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("logit-candmlp-v1", {
+        "logit_expr_mode": "candidate_mlp",
+        "logit_mlp_hidden": "64",
+    }),
+    ("logit-candglu-v1", {
+        "logit_expr_mode": "candidate_mlp",
+        "logit_mlp_glu": "true",
+        "logit_mlp_hidden": "64",
+    }),
+    ("logit-ncf-v1", {
+        "logit_expr_mode": "ncf",
+        "logit_mlp_hidden": "64",
+    }),
+    ("logit-pathmlp-v1", {
+        "logit_expr_mode": "pathway_mlp",
+        "use_logit_pathways": "true",
+        "logit_pathway_fuse": "mlp",
+        "logit_mlp_hidden": "32",
+    }),
+    ("logit-heads3-v1", {
+        "logit_n_heads": "3",
+        "use_logit_head_gate": "true",
+    }),
+    ("logit-moe4-v1", {
+        "logit_moe_experts": "4",
+    }),
+    ("logit-crossattn-v1", {
+        "logit_expr_mode": "cross_attn",
+        "logit_cross_attn_heads": "4",
+        "logit_mlp_hidden": "64",
+    }),
+    ("logit-film-path-v1", {
+        "use_signal_film": "true",
+        "use_logit_pathways": "true",
+        "logit_pathway_fuse": "sum",
+    }),
+    ("logit-residual-v1", {
+        "use_logit_residual_scale": "true",
+        "use_signal_bilinear": "true",
+    }),
+    ("logit-candmlp-film-v1", {
+        "logit_expr_mode": "candidate_mlp",
+        "logit_mlp_glu": "true",
+        "use_signal_film": "true",
+        "signal_feature_transform": "softplus",
+    }),
 ]
 
 PRIORITY_FAMILIES = ("对比学习", "数据增强", "蒸馏/EMA/SWA")
@@ -442,6 +499,20 @@ def generate_structural_batch(group: str = "train", max_new: int = 48) -> list[s
     return created
 
 
+def _base_has_signals(base: dict) -> bool:
+    base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+    return any(
+        str(base_kv.get(k, "")).lower() in _BOOL_TRUE
+        for k in (
+            "use_popularity",
+            "use_knn",
+            "use_distance",
+            "use_repeat",
+            "use_cat_cat_transition",
+        )
+    )
+
+
 def generate_signal_fusion_batch(group: str = "train", max_new: int = 48) -> list[str]:
     """t411u: structural overlays that change how candidate signals enter logits."""
     bases = pick_top_bases(group=group, n=TOP_BASES_N)
@@ -454,18 +525,31 @@ def generate_signal_fusion_batch(group: str = "train", max_new: int = 48) -> lis
         for i, base in enumerate(bases):
             if len(created) >= max_new:
                 return created
-            # Prefer bases that already have candidate signals on.
-            base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
-            if not any(str(base_kv.get(k, "")).lower() in _BOOL_TRUE for k in (
-                "use_popularity",
-                "use_knn",
-                "use_distance",
-                "use_repeat",
-                "use_cat_cat_transition",
-            )):
+            if not _base_has_signals(base):
                 continue
             timed = f"{tag}-w{wave}{i % 10}"
             name = _try_write_overlay(prefix, base, timed, overrides, "信号融合")
+            if name:
+                created.append(name)
+    return created
+
+
+def generate_logit_expr_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t414u: stronger logit-expression overlays on top-N signal-bearing bases."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, overrides in LOGIT_EXPR_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            if not _base_has_signals(base):
+                continue
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "更强Logits")
             if name:
                 created.append(name)
     return created
@@ -556,8 +640,16 @@ def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]
 def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
     """Keep queue fed with structural diversity on top bases."""
     created: list[str] = []
-    methods_n = max(8, int(round(max_new * (1.0 - HYPER_BUDGET_FRAC))))
-    created.extend(generate_structural_batch(group=group, max_new=methods_n))
+    # t414u: stronger logits first, then signal-fusion, then other structural.
+    head_n = max(12, int(round(max_new * 0.45)))
+    created.extend(generate_logit_expr_batch(group=group, max_new=head_n))
+    if len(created) < max_new:
+        created.extend(
+            generate_signal_fusion_batch(group=group, max_new=max_new - len(created))
+        )
+    methods_n = max(8, int(round(max_new * (1.0 - HYPER_BUDGET_FRAC)))) - len(created)
+    if methods_n > 0 and len(created) < max_new:
+        created.extend(generate_structural_batch(group=group, max_new=min(methods_n, max_new - len(created))))
     if len(created) >= max_new:
         return created[:max_new]
     created.extend(generate_hyper_batch(group=group, max_new=max_new - len(created)))

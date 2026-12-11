@@ -572,6 +572,8 @@ def save_state(state: dict) -> None:
 
 def _structural_family(name: str) -> str:
     s = (name or "").lower()
+    if "logit-" in s or "logitexpr" in s or "candmlp" in s or "crossattn" in s:
+        return "更强Logits"
     if "sigfuse" in s or "signal-fuse" in s:
         return "信号融合"
     if "-cl-" in s or "infonce" in s or "contrast" in s:
@@ -599,7 +601,7 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
     """Priority CL/aug/EMA first (t405u), then round-robin the remaining families."""
     from collections import defaultdict
 
-    priority = ["信号融合", "对比学习", "数据增强", "蒸馏/EMA/SWA"]
+    priority = ["更强Logits", "信号融合", "对比学习", "数据增强", "蒸馏/EMA/SWA"]
     order = priority + [
         "标签平滑/采样",
         "多任务辅助头",
@@ -706,6 +708,7 @@ def ensure_queue(state: dict) -> None:
                 or "-v2-w" in s
                 or "-v3-w" in s
                 or "sigfuse" in s
+                or "logit-" in s
             ):
                 continue
         if protocol_ok(s) or s in front or s in climb or s in pending:

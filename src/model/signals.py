@@ -168,6 +168,9 @@ class CandidateSignals(nn.Module):
         self.use_signal_bilinear = bool(cfg.get("use_signal_bilinear", False))
         self.use_signal_query_scale = bool(cfg.get("use_signal_query_scale", False))
         self.use_signal_feature_norm = bool(cfg.get("use_signal_feature_norm", False))
+        self.use_signal_film = bool(cfg.get("use_signal_film", False))
+        self.use_signal_per_temp = bool(cfg.get("use_signal_per_temp", False))
+        self.signal_feature_transform = str(cfg.get("signal_feature_transform", "none") or "none").lower()
         self.signal_extra_temp = float(cfg.get("signal_extra_temp", 1.0) or 1.0)
         self.signal_gate_temp = float(cfg.get("signal_gate_temp", 1.0) or 1.0)
         self.signal_moe_top_k = int(cfg.get("signal_moe_top_k", 2) or 2)
@@ -177,10 +180,16 @@ class CandidateSignals(nn.Module):
             init = float(inits.get(flag, 1.0))
             self.register_parameter(scale_name(flag), nn.Parameter(torch.tensor(float(init))))
         n_active = len(self.active_flags)
+        if self.use_signal_per_temp and n_active > 0:
+            # Softplus keeps temps positive; init softplus^{-1}(1) ≈ 0.541 so temp≈1.
+            self.per_temp_raw = nn.Parameter(torch.full((n_active,), 0.541324854))
+        else:
+            self.per_temp_raw = None
         query_dim = int(cfg.get("output_dim", 0) or 0)
         needs_query = (
             self.signal_fusion_mode in {"query_gate", "query_moe"}
             or self.use_signal_query_scale
+            or self.use_signal_film
         )
         if needs_query and query_dim < 1:
             raise ValueError("signal query fusion needs output_dim")
@@ -196,12 +205,26 @@ class CandidateSignals(nn.Module):
             nn.init.zeros_(self.query_scale_proj.bias)
         else:
             self.query_scale_proj = None
+        if self.use_signal_film and n_active > 0:
+            self.film_gamma = nn.Linear(query_dim, n_active)
+            self.film_beta = nn.Linear(query_dim, n_active)
+            nn.init.zeros_(self.film_gamma.weight)
+            nn.init.zeros_(self.film_gamma.bias)
+            nn.init.zeros_(self.film_beta.weight)
+            nn.init.zeros_(self.film_beta.bias)
+        else:
+            self.film_gamma = None
+            self.film_beta = None
         if self.use_signal_bilinear and n_active > 1:
             # Upper-triangle pair coefficients, init 0 so default matches sum.
             n_pairs = n_active * (n_active - 1) // 2
             self.bilinear_coeff = nn.Parameter(torch.zeros(n_pairs))
         else:
             self.bilinear_coeff = None
+        if self.signal_fusion_mode in {"full_softmax", "softmax"} and n_active > 0:
+            self.global_mix = nn.Parameter(torch.zeros(n_active))
+        else:
+            self.global_mix = None
 
     def parts(self, batch, index):
         """Flag name -> raw [batch, n_poi] feature, before the learned scale."""
@@ -431,19 +454,36 @@ class CandidateSignals(nn.Module):
         rms = value.pow(2).mean(dim=-1, keepdim=True).clamp_min(1e-6).sqrt()
         return value / rms
 
+    def _transform_feature(self, value: torch.Tensor) -> torch.Tensor:
+        mode = self.signal_feature_transform
+        if mode in {"", "none", "off", "false"}:
+            return value
+        if mode == "softplus":
+            return F.softplus(value)
+        if mode == "log1p":
+            return torch.log1p(value.abs()) * torch.sign(value)
+        raise ValueError(f"unknown signal_feature_transform: {mode}")
+
     def _scaled_parts(self, batch, index, query=None):
         raw = self.parts(batch, index)
         # Preserve active_flags order; skip missing (shouldn't happen).
         flags = [f for f in self.active_flags if f in raw]
         values = []
         for flag in flags:
-            value = raw[flag]
+            value = self._transform_feature(raw[flag])
             if self.use_signal_feature_norm:
                 value = self._normalize_feature(value)
             values.append(value)
         if not flags:
             return flags, []
+        if self.use_signal_film and query is not None and self.film_gamma is not None:
+            gamma = torch.tanh(self.film_gamma(query))
+            beta = self.film_beta(query)
+            values = [values[i] * (1.0 + gamma[:, i : i + 1]) + beta[:, i : i + 1] for i in range(len(flags))]
         base_scales = [getattr(self, scale_name(flag)) for flag in flags]
+        temps = None
+        if self.use_signal_per_temp and self.per_temp_raw is not None:
+            temps = F.softplus(self.per_temp_raw).clamp_min(1e-3)
         if self.use_signal_query_scale and query is not None and self.query_scale_proj is not None:
             # Per-sample positive scale; bias 0 → softplus(0)=ln(2)≈0.69, so rescale by 1/ln2 to ~1.
             deltas = self.query_scale_proj(query)
@@ -451,7 +491,30 @@ class CandidateSignals(nn.Module):
             scaled = [sample_scales[:, i : i + 1] * base_scales[i] * values[i] for i in range(len(flags))]
         else:
             scaled = [base_scales[i] * values[i] for i in range(len(flags))]
+        if temps is not None:
+            scaled = [scaled[i] / temps[i] for i in range(len(flags))]
         return flags, scaled
+
+    def feature_stack(self, batch, index, query=None):
+        """Return (flags, stacked[B,K,N]) after scales/FiLM/transforms; or ([], None).
+
+        When bilinear is on, appends one extra channel with Σ β_ij f_i f_j so
+        stronger logit heads still see the second-order residual.
+        """
+        flags, scaled = self._scaled_parts(batch, index, query=query)
+        if not scaled:
+            return flags, None
+        stacked = torch.stack(scaled, dim=1)
+        if self.use_signal_bilinear and self.bilinear_coeff is not None and len(scaled) > 1:
+            pair_i = 0
+            extra = torch.zeros_like(scaled[0])
+            for i in range(len(scaled)):
+                for j in range(i + 1, len(scaled)):
+                    extra = extra + self.bilinear_coeff[pair_i] * (scaled[i] * scaled[j])
+                    pair_i += 1
+            stacked = torch.cat([stacked, extra.unsqueeze(1)], dim=1)
+            flags = list(flags) + ["__bilinear__"]
+        return flags, stacked
 
     def forward(self, batch, index, query=None):
         flags, scaled = self._scaled_parts(batch, index, query=query)
@@ -468,8 +531,15 @@ class CandidateSignals(nn.Module):
                 gate_logits = gate_logits.masked_fill(mask == 0, float("-inf"))
             weights = torch.softmax(gate_logits, dim=-1).unsqueeze(-1)  # [B, K, 1]
             total = (weights * stacked).sum(dim=1)
+        elif mode in {"full_softmax", "softmax"}:
+            # Global (not query-conditioned) soft mixture over signal channels.
+            if not hasattr(self, "global_mix") or self.global_mix is None:
+                # Lazily safe: if somehow missing, fall back to sum.
+                total = stacked.sum(dim=1)
+            else:
+                weights = torch.softmax(self.global_mix, dim=0).view(1, -1, 1)
+                total = (weights * stacked).sum(dim=1)
         else:
-            # Default: additive sum of scaled features.
             total = stacked.sum(dim=1)
         if self.use_signal_bilinear and self.bilinear_coeff is not None and len(scaled) > 1:
             pair_i = 0
