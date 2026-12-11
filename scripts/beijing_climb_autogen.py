@@ -22,6 +22,9 @@ CFG = ROOT / "configs" / "beijing"
 RESULTS = ROOT / "results" / "beijing"
 CLIMB = RESULTS / "climb_history.csv"
 CLIMB_XATTN = RESULTS / "climb_history_xattn.csv"
+DESIGN_INTENTS = RESULTS / "design_intents.csv"
+DESIGN_GAPS = RESULTS / "design_gaps.md"
+DESIGN_INTENT_COLUMNS = ("timestamp", "setting", "family", "intent")
 STHGCN = (0.453, 0.640, 0.552)
 
 DEFAULT_LEAD = {
@@ -463,38 +466,38 @@ def _pure_xattn_base(user_dim: int = 32) -> dict[str, str]:
 XATTN_PURE_CONTROL = "bjt-xattn-pure-base-v1"
 
 
-def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str]]:
+def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
     """Single-variable / small-combo overlays on the pure-xattn control.
 
+    Each item: (tag, overrides, family, design_intent).
     Prefer structure; CL / aug / EMA / magbal / softtopk / logit / multitask follow.
-    Pure skeleton keys are already on the control — overlays only flip the lever.
     """
-    out: list[tuple[str, dict[str, str], str]] = []
+    out: list[tuple[str, dict[str, str], str, str]] = []
     # --- structure first ---
-    for kv, causal, tag in (
-        ("concat", "true", "kv-concat"),
-        ("sum", "false", "nocausal"),
-        ("concat", "false", "concat-nocausal"),
+    for kv, causal, tag, intent in (
+        ("concat", "true", "kv-concat", "KV concat vs sum: richer multi-source keys may beat summed KV"),
+        ("sum", "false", "nocausal", "Drop causal mask: bidirectional history context helps next-POI"),
+        ("concat", "false", "concat-nocausal", "Concat KV + non-causal: max context capacity test"),
     ):
         out.append(
             (
                 f"xov-{tag}-v1",
                 {"synergy_seq_kv_mode": kv, "synergy_seq_causal": causal},
                 "序列Synergy",
+                intent,
             )
         )
-    out.append(("xov-h4-v1", {"synergy_seq_heads": "4"}, "序列Synergy"))
-    out.append(("xov-qpreferp-v1", {"synergy_seq_q_mode": "prefer_p"}, "序列Synergy"))
-    out.append(("xov-notype-v1", {"synergy_seq_use_type_emb": "false"}, "序列Synergy"))
-    out.append(("xov-postffn-v1", {"synergy_seq_post_ffn": "true"}, "序列Synergy"))
-    out.append(("xov-drop01-v1", {"synergy_seq_dropout": "0.1"}, "序列Synergy"))
-    for gate, tag in (
-        ("learnable", "gate-learn"),
-        ("pred_surd", "gate-predsurd"),
-        ("teacher_global", "gate-teacher"),
+    out.append(("xov-h4-v1", {"synergy_seq_heads": "4"}, "序列Synergy", "More heads (4) capture finer source/time attention patterns"))
+    out.append(("xov-qpreferp-v1", {"synergy_seq_q_mode": "prefer_p"}, "序列Synergy", "Query from POI token when present: POI-centric synergy"))
+    out.append(("xov-notype-v1", {"synergy_seq_use_type_emb": "false"}, "序列Synergy", "Ablate source-type emb: test if type IDs are necessary"))
+    out.append(("xov-postffn-v1", {"synergy_seq_post_ffn": "true"}, "序列Synergy", "Post-attn LN+FFN residual: sub-Transformer capacity after xattn"))
+    out.append(("xov-drop01-v1", {"synergy_seq_dropout": "0.1"}, "序列Synergy", "Mild seq dropout regularizes overfit on short Beijing trails"))
+    for gate, tag, intent in (
+        ("learnable", "gate-learn", "Learnable SURD block gate: data-driven source mix"),
+        ("pred_surd", "gate-predsurd", "Pred-SURD gate: use predicted uniqueness to weight blocks"),
+        ("teacher_global", "gate-teacher", "Teacher-global SURD gate: distill global uniqueness prior"),
     ):
-        out.append((f"xov-{tag}-v1", {"surd_block_gate_mode": gate}, "序列Synergy"))
-    # small structure combos
+        out.append((f"xov-{tag}-v1", {"surd_block_gate_mode": gate}, "序列Synergy", intent))
     out.append(
         (
             "xov-concat-h4-postffn-v1",
@@ -504,6 +507,7 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str]]:
                 "synergy_seq_post_ffn": "true",
             },
             "序列Synergy",
+            "Capacity combo: concat KV + 4 heads + post-FFN on pure xattn",
         )
     )
     out.append(
@@ -514,25 +518,26 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str]]:
                 "surd_block_gate_mode": "pred_surd",
             },
             "序列Synergy",
+            "Pred-SURD + 4 heads: gated multi-head sum-KV pure xattn",
         )
     )
-    # --- training / method overlays (defaults off on control) ---
-    for tag, ov, fam in (
-        ("xov-cl-infonce-v1", {"contrastive_weight": "0.05", "traj_aug": "mask", "traj_aug_p": "0.15"}, "对比学习"),
-        ("xov-cl-crop-v1", {"contrastive_weight": "0.08", "traj_aug": "crop", "traj_aug_p": "0.2"}, "对比学习"),
-        ("xov-aug-mask-v1", {"traj_aug": "mask", "traj_aug_p": "0.15"}, "数据增强"),
-        ("xov-aug-crop-v1", {"traj_aug": "crop", "traj_aug_p": "0.2"}, "数据增强"),
-        ("xov-ema-v1", {"use_ema": "true", "ema_decay": "0.999"}, "蒸馏/EMA/SWA"),
-        ("xov-swa-v1", {"use_swa": "true", "swa_start_frac": "0.7"}, "蒸馏/EMA/SWA"),
-        ("xov-ema-swa-v1", {"use_ema": "true", "ema_decay": "0.995", "use_swa": "true", "swa_start_frac": "0.75"}, "蒸馏/EMA/SWA"),
-        ("xov-mtask-cat-v1", {"aux_cat_weight": "0.05"}, "多任务辅助头"),
-        ("xov-mtask-time-v1", {"aux_time_weight": "0.05"}, "多任务辅助头"),
-        ("xov-logit-candmlp-v1", {"logit_expr_mode": "candidate_mlp", "logit_mlp_hidden": "64"}, "Logits公式"),
-        ("xov-logit-ncf-v1", {"logit_expr_mode": "ncf", "logit_mlp_hidden": "64"}, "Logits公式"),
+    for tag, ov, fam, intent in (
+        ("xov-cl-infonce-v1", {"contrastive_weight": "0.05", "traj_aug": "mask", "traj_aug_p": "0.15"}, "对比学习", "InfoNCE + mask aug: trajectory invariance on pure xattn"),
+        ("xov-cl-crop-v1", {"contrastive_weight": "0.08", "traj_aug": "crop", "traj_aug_p": "0.2"}, "对比学习", "InfoNCE + crop aug: local-window invariance"),
+        ("xov-aug-mask-v1", {"traj_aug": "mask", "traj_aug_p": "0.15"}, "数据增强", "Mask aug alone: robustness without contrastive loss"),
+        ("xov-aug-crop-v1", {"traj_aug": "crop", "traj_aug_p": "0.2"}, "数据增强", "Crop aug alone: short-context robustness"),
+        ("xov-ema-v1", {"use_ema": "true", "ema_decay": "0.999"}, "蒸馏/EMA/SWA", "EMA weights stabilize late-epoch Acc@1"),
+        ("xov-swa-v1", {"use_swa": "true", "swa_start_frac": "0.7"}, "蒸馏/EMA/SWA", "SWA averages late solutions for flatter minima"),
+        ("xov-ema-swa-v1", {"use_ema": "true", "ema_decay": "0.995", "use_swa": "true", "swa_start_frac": "0.75"}, "蒸馏/EMA/SWA", "EMA+SWA combo on pure xattn base"),
+        ("xov-mtask-cat-v1", {"aux_cat_weight": "0.05"}, "多任务辅助头", "Aux category head: shared encoder signal for Acc@1"),
+        ("xov-mtask-time-v1", {"aux_time_weight": "0.05"}, "多任务辅助头", "Aux time head: temporal structure auxiliary"),
+        ("xov-logit-candmlp-v1", {"logit_expr_mode": "candidate_mlp", "logit_mlp_hidden": "64"}, "Logits公式", "Candidate MLP logits: nonlinear score beyond qWᵀ+b"),
+        ("xov-logit-ncf-v1", {"logit_expr_mode": "ncf", "logit_mlp_hidden": "64"}, "Logits公式", "NCF-style logits: factorization + MLP fusion"),
         (
             "xov-magbal-z-v1",
             {"use_signal_feature_norm": "true", "signal_feature_norm_mode": "zscore"},
             "量级平衡",
+            "Z-score signal features so Σαf does not drown qWᵀ",
         ),
         (
             "xov-magbal-rms-v1",
@@ -542,11 +547,13 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str]]:
                 "signal_scale_init": "0.3",
             },
             "量级平衡",
+            "RMS feature norm + scale: balance pathway magnitudes",
         ),
         (
             "xov-softknn-v1",
             {"use_soft_knn": "true", "soft_knn_mode": "softmax", "soft_knn_temp": "1.0"},
             "软TopK",
+            "Soft KNN neighbors: differentiable graph evidence",
         ),
         (
             "xov-softembed-v1",
@@ -556,13 +563,54 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str]]:
                 "use_embed_poi_transition": "true",
             },
             "软TopK",
+            "Soft embed top-k on POI transitions: soft graph fusion",
         ),
     ):
-        out.append((tag, ov, fam))
+        out.append((tag, ov, fam, intent))
     return out
 
 
-XATTN_STRATEGY_OVERLAYS: list[tuple[str, dict[str, str], str]] = _xattn_strategy_overlays()
+XATTN_STRATEGY_OVERLAYS: list[tuple[str, dict[str, str], str, str]] = _xattn_strategy_overlays()
+
+
+def record_design_intent(setting: str, family: str, intent: str) -> None:
+    """Append one structure-hypothesis row to results/beijing/design_intents.csv."""
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    write_header = not DESIGN_INTENTS.is_file() or DESIGN_INTENTS.stat().st_size == 0
+    with DESIGN_INTENTS.open("a", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(DESIGN_INTENT_COLUMNS))
+        if write_header:
+            writer.writeheader()
+        writer.writerow(
+            {
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+09:00"),
+                "setting": setting,
+                "family": family,
+                "intent": intent,
+            }
+        )
+
+
+def write_design_gaps(*, missing: int, note: str) -> Path:
+    """Record that seats may idle because designed candidates ran out."""
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# Beijing design gaps",
+        "",
+        f"_Updated: {time.strftime('%Y-%m-%d %H:%M Asia/Tokyo')}_",
+        "",
+        f"- Missing designed candidates to fill seats/buffer: **{missing}**",
+        f"- Note: {note}",
+        "",
+        "## What would help next",
+        "",
+        "- New structure hypotheses on the pure-xattn base (not hyper-only grids)",
+        "- Clear single-variable levers with an expected Acc@1 mechanism",
+        "- Avoid duplicate timed copies of the same overlay",
+        "",
+    ]
+    DESIGN_GAPS.write_text("\n".join(lines), encoding="utf-8")
+    return DESIGN_GAPS
 
 
 def _build_seq_synergy_pure_recipes() -> list[tuple[str, dict[str, str]]]:
@@ -977,7 +1025,14 @@ def _family_of_tag(tag: str) -> str:
     return "其他"
 
 
-def _try_write_overlay(prefix: str, base: dict, tag: str, overrides: dict[str, str], fam: str) -> str | None:
+def _try_write_overlay(
+    prefix: str,
+    base: dict,
+    tag: str,
+    overrides: dict[str, str],
+    fam: str,
+    intent: str = "",
+) -> str | None:
     base_name = base["setting"]
     base_kv = base.get("kv") or _parse_setting_yaml(base_name)
     if not base_kv:
@@ -987,11 +1042,17 @@ def _try_write_overlay(prefix: str, base: dict, tag: str, overrides: dict[str, s
     name = f"{prefix}-m-{_base_tag(base_name)}-{tag}"
     if len(name) > 80:
         name = f"{prefix}-m-{_base_tag(base_name)[:10]}-{tag}-{abs(hash(base_name + tag)) % 10000}"
+    intent_line = intent or f"structural '{tag}' ({fam}) on base {base_name}"
     note = (
+        f"INTENT: {intent_line}; "
         f"structural '{tag}' ({fam}) on base {base_name}; "
         f"base Acc@1={base.get('a1')}; seed=0"
     )
     if _write(name, base_kv, overrides, note):
+        try:
+            record_design_intent(name, fam, intent_line)
+        except OSError:
+            pass
         return name
     return None
 
@@ -1210,7 +1271,15 @@ def ensure_xattn_pure_control(group: str = "train") -> str | None:
         f"t442u pure-xattn control (mean/N=32/uniform16/no-prod) on parent "
         f"{parent}; seed=0"
     )
-    if _write(name, base_kv, _pure_xattn_base(user_dim=ud), note):
+    intent = (
+        "pure-xattn control: mean readout, N=32, uniform16, no prod residual — "
+        "baseline for all structure overlays"
+    )
+    if _write(name, base_kv, _pure_xattn_base(user_dim=ud), f"INTENT: {intent}; {note}"):
+        try:
+            record_design_intent(name, "序列Synergy", intent)
+        except OSError:
+            pass
         return name
     # _write returns False if identical file already exists
     if (CFG / f"{name}.yaml").is_file():
@@ -1219,7 +1288,7 @@ def ensure_xattn_pure_control(group: str = "train") -> str | None:
 
 
 def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> list[str]:
-    """t442u: climb ON the pure-xattn control — control first, then strategy overlays."""
+    """t442u/t447u: control first, then unique designed overlays (no timed grid spam)."""
     created: list[str] = []
     control = ensure_xattn_pure_control(group=group)
     if not control:
@@ -1236,15 +1305,14 @@ def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> 
         "a1": float("nan"),
         "kv": control_kv,
     }
-    wave = time.strftime("%H%M%S")
-    for tag, overrides, fam in XATTN_STRATEGY_OVERLAYS:
+    ud = int(float(control_kv.get("user_dim") or 32))
+    for tag, overrides, fam, intent in XATTN_STRATEGY_OVERLAYS:
         if len(created) >= max_new:
             break
-        # Keep pure skeleton pinned; overlay only the strategy keys.
-        pinned = dict(_pure_xattn_base(user_dim=int(float(control_kv.get("user_dim") or 32))))
+        pinned = dict(_pure_xattn_base(user_dim=ud))
         pinned.update(overrides)
-        timed = f"{tag}-w{wave}"
-        name = _try_write_overlay(prefix, base, timed, pinned, fam)
+        # Stable tag (no -wHHMMSS) so re-runs do not invent duplicate grids.
+        name = _try_write_overlay(prefix, base, tag, pinned, fam, intent=intent)
         if name:
             created.append(name)
     return created[:max_new]
@@ -1360,31 +1428,52 @@ def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]
     return tuple((x / t - 1.0) * 100.0 for x, t in zip((a1, a5, n5), STHGCN))
 
 
-def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
-    """t442u: feed queue ONLY around the pure-xattn climb base (no unrelated families)."""
-    created = generate_seq_synergy_pure_batch(group=group, max_new=max_new)
-    if len(created) >= max_new:
-        return created[:max_new]
+def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
+    """Existing unfinished designed settings (control + stable xov), for small queues."""
+    from scripts.run_all import is_xattn_pure_climb_setting
+
     control = ensure_xattn_pure_control(group=group)
-    if not control:
-        return created
-    prefix = "bjc" if group == "causal_all" else "bjt"
-    control_kv = _parse_setting_yaml(control)
-    if not control_kv:
-        return created
-    base = {"setting": control, "a1": float("nan"), "kv": control_kv}
-    wave = time.strftime("%H%M%S")
-    ud = int(float(control_kv.get("user_dim") or 32))
-    for i, (tag, overrides, fam) in enumerate(XATTN_STRATEGY_OVERLAYS):
-        if len(created) >= max_new:
+    out: list[str] = []
+    if control and (CFG / f"{control}.yaml").is_file():
+        out.append(control)
+    # Prefer stable tags (no -w/-r timed suffixes) among xattnpure overlays.
+    stable: list[str] = []
+    timed: list[str] = []
+    for path in sorted(CFG.glob("bjt-m-xattnpurebasev1-xov-*.yaml")):
+        name = path.stem
+        if not is_xattn_pure_climb_setting(name):
+            continue
+        if re.search(r"-w\d+$", name) or re.search(r"-r\d+", name):
+            timed.append(name)
+        else:
+            stable.append(name)
+    for name in stable + timed:
+        if name in out:
+            continue
+        out.append(name)
+        if len(out) >= max_n:
             break
-        pinned = dict(_pure_xattn_base(user_dim=ud))
-        pinned.update(overrides)
-        timed = f"{tag}-r{wave}{i % 10}"
-        name = _try_write_overlay(prefix, base, timed, pinned, fam)
-        if name:
-            created.append(name)
-    return created[:max_new]
+    return out[:max_n]
+
+
+def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
+    """t447u: unique designed overlays on pure-xattn; no timed refill spam.
+
+    Prefer returning already-written designed yamls that still need a run; only
+    create missing stable overlays. Callers should write_design_gaps when empty.
+    """
+    pending = list_designed_pending(group=group, max_n=max_new)
+    if len(pending) >= max_new:
+        return pending[:max_new]
+    created = generate_seq_synergy_pure_batch(group=group, max_new=max_new)
+    # Merge: pending first (already on disk), then newly created.
+    out: list[str] = []
+    for s in pending + created:
+        if s not in out:
+            out.append(s)
+        if len(out) >= max_new:
+            break
+    return out[:max_new]
 
 
 def generate_stability_batch(group: str = "train", max_new: int = 24) -> list[str]:
