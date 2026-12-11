@@ -153,3 +153,57 @@ Autogen：`SOFT_TOPK_RECIPES` → 队头家族 `软TopK`。
 | setting | Acc@1 | vs STHGCN | 备注 |
 |---------|-------|-----------|------|
 | *(pending)* | — | — | climb_history 回填 |
+
+---
+
+## 8. t424u：量级平衡 + SURD Synergy 融合
+
+动机（见 `docs/beijing-logits-terms.md`）：北京 lead 上 \(\sum\alpha f\) 常比 \(qW^\top+b\) 大约一个量级；synergy 块默认 \(\prod_s\mathrm{low}_s\)，且三源/四源宽度仅 8。
+
+约束：全部 **默认关闭**；仅 setting 覆盖；autogen top10 底座、seed=0、hyper&lt;10%、队头、12/12。
+
+### 8.1 新开关表
+
+**A) 量级平衡**
+
+| 开关 | 默认 | 作用 |
+|------|------|------|
+| `signal_feature_norm_mode` | `rms` | `rms` / `zscore` / `rank`；zscore/rank 会自动打开特征归一 |
+| `use_signal_feature_norm` | false | 与上配合；仅 rms 时需显式 true |
+| `signal_scale_init` | 1.0 | 全体 \(\alpha_k\) 初值（`scale_init` 仍可按 flag 覆盖） |
+| `signal_dot_align_mode` | `none` | `std_match`：按 batch std 把 \(\sum\alpha f\) 对齐到 \(qW^\top+b\)；`layernorm`；`temperature`（可学习） |
+| `query_pre_scale` | 1.0 | 编码后 \(q\) 乘常数，抬高内容项 |
+| `w_init_std` | 0.02 | \(W\) 初始化标准差 |
+| `use_dot_logit_scale` | false | 可学习正温度乘在 \(qW^\top+b\) 上 |
+
+**B) Synergy 融合 / 宽度**
+
+| 开关 | 默认 | 作用 |
+|------|------|------|
+| `synergy_fuse_mode` | `prod` | `prod` / `attn` / `xattn` / `bilinear` / `mlp` / `softmax_mix` / `prod_attn` |
+| `synergy_attn_heads` | 2 | attn / xattn / prod_attn 头数 |
+| `synergy_bilinear_rank` | 4 | 低秩双线性 rank |
+| `history_width_profile` | `none` | `triples16`：三源+四源→16（history=264）；`uniform16`：全块 16（history=256）；须同步 `output_dim=sum+user_dim` |
+
+`prod` 路径与改前一致；宽度 profile 未设时不改 `history_widths` / `output_dim`。
+
+### 8.2 Autogen / 队列
+
+| 家族 | 标签前缀 | 生成器 | 队列优先级 |
+|------|----------|--------|------------|
+| 量级平衡 | `magbal-*` | `generate_mag_balance_batch` / `MAG_BALANCE_RECIPES` | 队头第 1 |
+| Synergy融合 | `synfuse-*` | `generate_synergy_fuse_batch` / `SYNERGY_FUSE_RECIPES` | 队头第 2 |
+
+`generate_never_dry`：约 45% 名额先给 magbal + synfuse，再 soft-topk / logits / sigfuse。Scheduler `_balance_structural_families` 同步把这两族放在硬排水首位；`STRUCTURAL_V2_ONLY` 放行 `magbal`/`synfuse`。
+
+例：`magbal-zscore-v1`、`magbal-a01-v1`、`magbal-align-std-v1`、`magbal-qboost-align-v1`；`synfuse-attn-v1`、`synfuse-mlp-t16-v1`（`output_dim=296` @ `user_dim=32`）、`synfuse-attn-u16-v1`（`output_dim=288`）。
+
+### 8.3 首批 Acc@1（相对 STHGCN 0.453 / lead 0.4545）
+
+> lab 首波 `magbal-*` / `synfuse-*` 跑完后回填。是否超过 lead **0.4545** 以 climb_history 为准。
+
+| 方案族 | 代表 setting | Acc@1 | vs STHGCN | vs lead 0.4545 | 备注 |
+|--------|--------------|-------|-----------|----------------|------|
+| *(pending)* | — | — | — | — | 入队后回填 |
+
+代码：`src/model/signals.py`（norm / scale_init）、`src/model/recommender.py`（align / query_pre_scale / W init / logit_scale）、`src/model/blocks.py`（`SynergyMixer` / `history_width_profile`）、`tests/test_mag_balance_synergy.py`。

@@ -177,13 +177,22 @@ class CandidateSignals(nn.Module):
         self.signal_fusion_mode = str(cfg.get("signal_fusion_mode", "sum") or "sum").lower()
         self.use_signal_bilinear = bool(cfg.get("use_signal_bilinear", False))
         self.use_signal_query_scale = bool(cfg.get("use_signal_query_scale", False))
-        self.use_signal_feature_norm = bool(cfg.get("use_signal_feature_norm", False))
+        self.signal_feature_norm_mode = str(
+            cfg.get("signal_feature_norm_mode", "rms") or "rms"
+        ).lower()
+        # zscore/rank turn norm on even if the legacy bool is false; rms still needs the bool.
+        if self.signal_feature_norm_mode in {"zscore", "z", "standard", "rank", "rank_norm"}:
+            self.use_signal_feature_norm = True
+        else:
+            self.use_signal_feature_norm = bool(cfg.get("use_signal_feature_norm", False))
         self.use_signal_film = bool(cfg.get("use_signal_film", False))
         self.use_signal_per_temp = bool(cfg.get("use_signal_per_temp", False))
         self.signal_feature_transform = str(cfg.get("signal_feature_transform", "none") or "none").lower()
         self.signal_extra_temp = float(cfg.get("signal_extra_temp", 1.0) or 1.0)
         self.signal_gate_temp = float(cfg.get("signal_gate_temp", 1.0) or 1.0)
         self.signal_moe_top_k = int(cfg.get("signal_moe_top_k", 2) or 2)
+        # Global default for every scale_* when scale_init dict omits a flag (default 1).
+        self.signal_scale_init = float(cfg.get("signal_scale_init", 1.0) or 1.0)
         if self.use_learnable_distance_temp:
             # softplus^{-1}(1) ≈ 0.541 → bandwidth multiplier ≈ 1 at init
             self.distance_temp_raw = nn.Parameter(torch.tensor(0.541324854))
@@ -198,7 +207,12 @@ class CandidateSignals(nn.Module):
         self.active_flags = [flag for flag, enabled in self.use.items() if enabled]
         inits = cfg.get("scale_init") or {}
         for flag in self.active_flags:
-            init = float(inits.get(flag, 1.0))
+            if flag in inits:
+                init = float(inits[flag])
+            elif flag[len("use_") :] in inits:
+                init = float(inits[flag[len("use_") :]])
+            else:
+                init = float(self.signal_scale_init)
             self.register_parameter(scale_name(flag), nn.Parameter(torch.tensor(float(init))))
         n_active = len(self.active_flags)
         if self.use_signal_per_temp and n_active > 0:
@@ -491,9 +505,23 @@ class CandidateSignals(nn.Module):
         return out
 
     def _normalize_feature(self, value: torch.Tensor) -> torch.Tensor:
-        # Per-row RMS normalize so heterogeneous signal scales are comparable.
-        rms = value.pow(2).mean(dim=-1, keepdim=True).clamp_min(1e-6).sqrt()
-        return value / rms
+        """Per-row POI-axis normalize. Modes: rms (legacy), zscore, rank."""
+        mode = str(getattr(self, "signal_feature_norm_mode", "rms") or "rms").lower()
+        if mode in {"", "none", "off", "false", "rms"}:
+            # Per-row RMS normalize so heterogeneous signal scales are comparable.
+            rms = value.pow(2).mean(dim=-1, keepdim=True).clamp_min(1e-6).sqrt()
+            return value / rms
+        if mode in {"zscore", "z", "standard"}:
+            mean = value.mean(dim=-1, keepdim=True)
+            std = value.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+            return (value - mean) / std
+        if mode in {"rank", "rank_norm"}:
+            # Average ranks for ties via double argsort; map to [0, 1].
+            n = value.shape[-1]
+            ranks = value.argsort(dim=-1).argsort(dim=-1).to(dtype=value.dtype)
+            denom = float(max(n - 1, 1))
+            return ranks / denom
+        raise ValueError(f"unknown signal_feature_norm_mode: {mode}")
 
     def _transform_feature(self, value: torch.Tensor) -> torch.Tensor:
         mode = self.signal_feature_transform

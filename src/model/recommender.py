@@ -13,8 +13,8 @@ from src.model.blocks import (
     InteractionBlocks,
     SourceEncoder,
     block_signature,
-    history_widths,
     l2_normalize,
+    resolve_history_widths,
 )
 from src.data.signals import signals_enabled, user_graph_embed_enabled
 from src.model.embed_fusion import build_embed_fusion
@@ -27,7 +27,7 @@ from src.model.users import LookupUserProvider, NullUserProvider, SnapshotUserPr
 class Recommender(nn.Module):
     def __init__(self, n_poi_in, n_category_in, n_poi_out, cfg, user_provider):
         super().__init__()
-        widths = history_widths(cfg.get("history_widths"))
+        widths = resolve_history_widths(cfg)
         user_dim = int(cfg["user_dim"])
         output_dim = int(cfg["output_dim"])
         if sum(widths) + user_dim != output_dim:
@@ -48,7 +48,14 @@ class Recommender(nn.Module):
             int(cfg["max_history"]),
             dropout=float(cfg.get("dropout", 0.0) or 0.0),
         )
-        self.blocks = InteractionBlocks(int(cfg["encoder_dim"]), int(cfg["interaction_dim"]), widths)
+        self.blocks = InteractionBlocks(
+            int(cfg["encoder_dim"]),
+            int(cfg["interaction_dim"]),
+            widths,
+            synergy_fuse_mode=str(cfg.get("synergy_fuse_mode", "prod") or "prod"),
+            synergy_attn_heads=int(cfg.get("synergy_attn_heads", 2) or 2),
+            synergy_bilinear_rank=int(cfg.get("synergy_bilinear_rank", 4) or 4),
+        )
         self.user_provider = user_provider
         self.user_gate = nn.Linear(int(cfg["encoder_dim"]) * len(SOURCES) + user_dim, 1)
         nn.init.zeros_(self.user_gate.weight)
@@ -64,7 +71,25 @@ class Recommender(nn.Module):
             nn.init.zeros_(self.user_film_beta.bias)
         self.W = nn.Parameter(torch.empty(n_poi_out, output_dim))
         self.b = nn.Parameter(torch.zeros(n_poi_out))
-        nn.init.normal_(self.W, std=0.02)
+        w_std = float(cfg.get("w_init_std", 0.02) or 0.02)
+        nn.init.normal_(self.W, std=max(w_std, 1e-8))
+        # Optional query / dot magnitude knobs (default off = identity).
+        self.query_pre_scale = float(cfg.get("query_pre_scale", 1.0) or 1.0)
+        self.signal_dot_align_mode = str(cfg.get("signal_dot_align_mode", "none") or "none").lower()
+        self.use_dot_logit_scale = bool(cfg.get("use_dot_logit_scale", False))
+        if self.use_dot_logit_scale:
+            # softplus^{-1}(1) ≈ 0.541 so scale≈1 at init.
+            self.dot_logit_scale_raw = nn.Parameter(torch.tensor(0.541324854))
+        else:
+            self.dot_logit_scale_raw = None
+        if self.signal_dot_align_mode in {"temperature", "temp", "learnable_temp"}:
+            self.signal_align_temp_raw = nn.Parameter(torch.tensor(0.541324854))
+        else:
+            self.signal_align_temp_raw = None
+        if self.signal_dot_align_mode in {"layernorm", "ln"}:
+            self.signal_align_ln = nn.LayerNorm(n_poi_out)
+        else:
+            self.signal_align_ln = None
         # None keeps the logit equal to q · W + b. Scales exist only for flags that are on.
         self.candidate_signals = CandidateSignals(cfg) if signals_enabled(cfg) else None
         self.logit_expr = LogitExpression(
@@ -129,7 +154,40 @@ class Recommender(nn.Module):
         if fusion_mode in {"residual"}:
             gate = 0.5 + 0.5 * gate  # softer residual blend
         user = available * gate * l2_normalize(embedding)
-        return torch.cat([trajectory, user], dim=-1)
+        query = torch.cat([trajectory, user], dim=-1)
+        scale = float(getattr(self, "query_pre_scale", 1.0) or 1.0)
+        if scale != 1.0:
+            query = query * scale
+        return query
+
+    def _align_signal_extra(self, extra, dot_logits):
+        """Rescale Σαf toward qWᵀ+b magnitude. Default mode leaves extra unchanged."""
+        mode = str(getattr(self, "signal_dot_align_mode", "none") or "none").lower()
+        if extra is None or mode in {"", "none", "off", "false"}:
+            return extra
+        if mode in {"std", "std_match", "std_norm"}:
+            dot_std = dot_logits.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+            extra_std = extra.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+            return extra * (dot_std / extra_std)
+        if mode in {"layernorm", "ln"}:
+            if self.signal_align_ln is not None:
+                return self.signal_align_ln(extra)
+            mean = extra.mean(dim=-1, keepdim=True)
+            std = extra.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+            return (extra - mean) / std
+        if mode in {"temperature", "temp", "learnable_temp"}:
+            if self.signal_align_temp_raw is None:
+                return extra
+            temp = torch.nn.functional.softplus(self.signal_align_temp_raw).clamp_min(1e-3)
+            return extra / temp
+        raise ValueError(f"unknown signal_dot_align_mode: {mode}")
+
+    def _dot_logits(self, query):
+        logits = query @ self.W.T + self.b
+        if self.use_dot_logit_scale and self.dot_logit_scale_raw is not None:
+            scale = torch.nn.functional.softplus(self.dot_logit_scale_raw).clamp_min(1e-3)
+            logits = logits * scale
+        return logits
 
     def attach_signals(self, index):
         needs_index = (
@@ -179,8 +237,9 @@ class Recommender(nn.Module):
     def forward(self, batch):
         query = self.encode_query(batch)
         if not self._strong_logit_expr():
-            logits = query @ self.W.T + self.b
+            logits = self._dot_logits(query)
             extra = self.extra_logits(batch, query=query)
+            extra = self._align_signal_extra(extra, logits)
             if extra is not None:
                 logits = logits + extra
             return logits
@@ -192,6 +251,13 @@ class Recommender(nn.Module):
             flags, stack = self.candidate_signals.feature_stack(
                 batch, self._signal_index, query=query
             )
+            # Align stacked channels toward current dot logits when requested.
+            if stack is not None and self.signal_dot_align_mode not in {"", "none", "off", "false"}:
+                dot = self._dot_logits(query)
+                aligned = []
+                for i in range(stack.shape[1]):
+                    aligned.append(self._align_signal_extra(stack[:, i], dot))
+                stack = torch.stack(aligned, dim=1)
         hist_states = hist_valid = None
         if self.logit_expr.mode == "cross_attn":
             hist_states, hist_valid = self._history_token_states(batch)
