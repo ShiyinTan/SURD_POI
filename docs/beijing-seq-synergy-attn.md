@@ -86,3 +86,19 @@ STHGCN Acc@1 = **0.453**。队头 80×`seqsyn-*`；座位 **12/12**。
 
 新增：`synergy_seq_q_mode`（`first`/`prefer_p`）、`synergy_seq_post_ffn`、`synergy_seq_dropout`。  
 配方 tag：`seqsyn-pure-*-v3`（KV/因果/头数/Q/type/SURD/postffn/dropout）。
+
+---
+
+## t450u：xattn 底座默认带量级平衡（magbal-a01）
+
+**仅在 xattn setting 配方里打开；`city.yaml` / 代码全局默认仍为 OFF（`signal_scale_init=1.0`）。**
+
+| 项 | 值 |
+|---|---|
+| 最优历史 magbal | `bjt-m-knndistancekm7p0-magbal-a01-v1-*`，Acc@1 **0.4432** |
+| 选用参数 | **仅** `signal_scale_init: 0.1`（无 feature_norm） |
+| 新对照底座 | `bjt-xattn-pure-magbal-v1`（pure xattn + magbal-a01） |
+| 消融对照 | `bjt-xattn-pure-nomagbal-v1`（同骨架，`signal_scale_init: 1.0`） |
+| 继承 | 所有 `xov-*` 从 magbal 底座写出，默认带 `signal_scale_init=0.1` |
+
+意图：把 \(\Sigma\alpha f\) 相对 \(qW^\top\) 压一个数量级，避免信号通路淹没 query。

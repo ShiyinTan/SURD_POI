@@ -432,16 +432,24 @@ SEQ_SYNERGY_RECIPES: list[tuple[str, dict[str, str]]] = [
 ]
 
 
-def _pure_xattn_base(user_dim: int = 32) -> dict[str, str]:
-    """t441u/t442u fixed skeleton: mean readout, N=32, pure xattn, uniform16, idim=16.
+# Best magbal from climb_history: magbal-a01-v1 → Acc@1 0.4432 on knn lead
+# (only signal_scale_init=0.1; city.yaml default remains 1.0 / OFF for non-xattn).
+XATTN_MAGBAL_OVERRIDES: dict[str, str] = {
+    "signal_scale_init": "0.1",
+}
+
+
+def _pure_xattn_base(user_dim: int = 32, *, with_magbal: bool = True) -> dict[str, str]:
+    """t441u/t450u skeleton: mean readout, N=32, pure xattn, uniform16, idim=16.
 
     Explicit control defaults (also the off-state for overlays):
     sum KV, causal on, heads=2, type emb on, post_ffn off, gate none, drop 0.
+    t450u: with_magbal=True pins magbal-a01 (signal_scale_init=0.1) on xattn bases only.
     """
     from src.model.blocks import UNIFORM16_HISTORY_WIDTHS
 
     ud = int(user_dim)
-    return {
+    out = {
         "synergy_seq_mode": "xattn",
         "synergy_seq_pure": "true",
         "synergy_seq_mix_prod": "false",
@@ -460,10 +468,19 @@ def _pure_xattn_base(user_dim: int = 32) -> dict[str, str]:
         "surd_block_gate_mode": "none",
         "seed": "0",
     }
+    if with_magbal:
+        out.update(XATTN_MAGBAL_OVERRIDES)
+    else:
+        # Explicit default (city.yaml) so overlays cannot inherit a stale 0.1.
+        out["signal_scale_init"] = "1.0"
+    return out
 
 
-# Canonical control setting for the t442u climb (one对照 on the pure skeleton).
-XATTN_PURE_CONTROL = "bjt-xattn-pure-base-v1"
+# Canonical control: pure xattn + magbal-a01. Ablation: same skeleton without magbal.
+XATTN_PURE_CONTROL = "bjt-xattn-pure-magbal-v1"
+XATTN_PURE_NOMAGBAL = "bjt-xattn-pure-nomagbal-v1"
+# Legacy name kept for history matching / climb_history_xattn filters.
+XATTN_PURE_CONTROL_LEGACY = "bjt-xattn-pure-base-v1"
 
 
 def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
@@ -534,26 +551,10 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
         ("xov-logit-candmlp-v1", {"logit_expr_mode": "candidate_mlp", "logit_mlp_hidden": "64"}, "Logits公式", "Candidate MLP logits: nonlinear score beyond qWᵀ+b"),
         ("xov-logit-ncf-v1", {"logit_expr_mode": "ncf", "logit_mlp_hidden": "64"}, "Logits公式", "NCF-style logits: factorization + MLP fusion"),
         (
-            "xov-magbal-z-v1",
-            {"use_signal_feature_norm": "true", "signal_feature_norm_mode": "zscore"},
-            "量级平衡",
-            "Z-score signal features so Σαf does not drown qWᵀ",
-        ),
-        (
-            "xov-magbal-rms-v1",
-            {
-                "use_signal_feature_norm": "true",
-                "signal_feature_norm_mode": "rms",
-                "signal_scale_init": "0.3",
-            },
-            "量级平衡",
-            "RMS feature norm + scale: balance pathway magnitudes",
-        ),
-        (
             "xov-softknn-v1",
             {"use_soft_knn": "true", "soft_knn_mode": "softmax", "soft_knn_temp": "1.0"},
             "软TopK",
-            "Soft KNN neighbors: differentiable graph evidence",
+            "Soft KNN neighbors: differentiable graph evidence (on magbal-a01 base)",
         ),
         (
             "xov-softembed-v1",
@@ -563,7 +564,7 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
                 "use_embed_poi_transition": "true",
             },
             "软TopK",
-            "Soft embed top-k on POI transitions: soft graph fusion",
+            "Soft embed top-k on POI transitions (on magbal-a01 base)",
         ),
     ):
         out.append((tag, ov, fam, intent))
@@ -1244,51 +1245,82 @@ def generate_seq_synergy_batch(group: str = "train", max_new: int = 48) -> list[
     return created
 
 
-def ensure_xattn_pure_control(group: str = "train") -> str | None:
-    """Write the single对照 setting for the pure-xattn climb base (t442u)."""
-    prefix = "bjc" if group == "causal_all" else "bjt"
-    name = f"{prefix}-xattn-pure-base-v1"
-    if group == "train":
-        name = XATTN_PURE_CONTROL
-    if (CFG / f"{name}.yaml").is_file():
-        return name
+def _parent_kv_for_xattn(group: str = "train") -> tuple[dict[str, str], str]:
     lead = pick_lead(group)
     bases = pick_top_bases(group=group, n=1)
     base_kv = None
-    parent = lead.get("setting")
+    parent = lead.get("setting") or ""
     if bases:
         base_kv = bases[0].get("kv") or _parse_setting_yaml(bases[0]["setting"])
         parent = bases[0]["setting"]
     if not base_kv:
         base_kv = _parse_setting_yaml(lead["setting"])
-        parent = lead.get("setting")
+        parent = lead.get("setting") or ""
+    if not base_kv:
+        return {}, parent
+    return {str(k): str(v) for k, v in base_kv.items()}, parent
+
+
+def ensure_xattn_pure_control(group: str = "train") -> str | None:
+    """Write the magbal-a01 pure-xattn control (t450u)."""
+    name = XATTN_PURE_CONTROL if group == "train" else "bjc-xattn-pure-magbal-v1"
+    if (CFG / f"{name}.yaml").is_file():
+        return name
+    base_kv, parent = _parent_kv_for_xattn(group)
     if not base_kv:
         return None
-    # Normalize values to strings for yaml write.
-    base_kv = {str(k): str(v) for k, v in base_kv.items()}
     ud = int(float(base_kv.get("user_dim") or 32))
     note = (
-        f"t442u pure-xattn control (mean/N=32/uniform16/no-prod) on parent "
-        f"{parent}; seed=0"
+        f"t450u pure-xattn+magbal-a01 control (mean/N=32/uniform16/no-prod, "
+        f"signal_scale_init=0.1) on parent {parent}; seed=0"
     )
     intent = (
-        "pure-xattn control: mean readout, N=32, uniform16, no prod residual — "
-        "baseline for all structure overlays"
+        "pure-xattn + magbal-a01 (signal_scale_init=0.1): shrink Σαf vs qWᵀ; "
+        "best magbal Acc@1=0.4432 on knn lead; baseline for all xov overlays"
     )
-    if _write(name, base_kv, _pure_xattn_base(user_dim=ud), f"INTENT: {intent}; {note}"):
+    if _write(name, base_kv, _pure_xattn_base(user_dim=ud, with_magbal=True), f"INTENT: {intent}; {note}"):
         try:
             record_design_intent(name, "序列Synergy", intent)
         except OSError:
             pass
         return name
-    # _write returns False if identical file already exists
+    if (CFG / f"{name}.yaml").is_file():
+        return name
+    return None
+
+
+def ensure_xattn_nomagbal_ablation(group: str = "train") -> str | None:
+    """Single ablation: same pure-xattn skeleton without magbal (signal_scale_init=1.0)."""
+    name = XATTN_PURE_NOMAGBAL if group == "train" else "bjc-xattn-pure-nomagbal-v1"
+    if (CFG / f"{name}.yaml").is_file():
+        return name
+    base_kv, parent = _parent_kv_for_xattn(group)
+    if not base_kv:
+        return None
+    ud = int(float(base_kv.get("user_dim") or 32))
+    intent = (
+        "ABLATION: pure-xattn without magbal (signal_scale_init=1.0) — "
+        "isolate magbal-a01 contribution vs magbal control"
+    )
+    note = f"t450u nomagbal ablation on parent {parent}; seed=0"
+    if _write(
+        name,
+        base_kv,
+        _pure_xattn_base(user_dim=ud, with_magbal=False),
+        f"INTENT: {intent}; {note}",
+    ):
+        try:
+            record_design_intent(name, "量级平衡", intent)
+        except OSError:
+            pass
+        return name
     if (CFG / f"{name}.yaml").is_file():
         return name
     return None
 
 
 def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> list[str]:
-    """t442u/t447u: control first, then unique designed overlays (no timed grid spam)."""
+    """t450u: magbal control first, designed overlays, one nomagbal ablation."""
     created: list[str] = []
     control = ensure_xattn_pure_control(group=group)
     if not control:
@@ -1309,12 +1341,17 @@ def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> 
     for tag, overrides, fam, intent in XATTN_STRATEGY_OVERLAYS:
         if len(created) >= max_new:
             break
-        pinned = dict(_pure_xattn_base(user_dim=ud))
+        # Pin magbal skeleton; overlay only the strategy keys.
+        pinned = dict(_pure_xattn_base(user_dim=ud, with_magbal=True))
         pinned.update(overrides)
         # Stable tag (no -wHHMMSS) so re-runs do not invent duplicate grids.
         name = _try_write_overlay(prefix, base, tag, pinned, fam, intent=intent)
         if name:
             created.append(name)
+    if len(created) < max_new:
+        abl = ensure_xattn_nomagbal_ablation(group=group)
+        if abl and abl not in created:
+            created.append(abl)
     return created[:max_new]
 
 
@@ -1438,7 +1475,7 @@ def _xov_recipe_key(setting: str) -> str:
 
 
 def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
-    """Existing unfinished designed settings (control + one yaml per xov recipe)."""
+    """Existing unfinished designed settings (magbal control + one yaml per xov)."""
     from scripts.run_all import is_xattn_pure_climb_setting
 
     control = ensure_xattn_pure_control(group=group)
@@ -1446,16 +1483,21 @@ def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
     if control and (CFG / f"{control}.yaml").is_file():
         out.append(control)
     # Prefer stable tags (no -w/-r); keep at most one yaml per recipe key.
+    # t450u magbal base tag is xattnpuremagbalv1; keep legacy xattnpurebasev1 for drain.
     stable: list[str] = []
     timed: list[str] = []
-    for path in sorted(CFG.glob("bjt-m-xattnpurebasev1-xov-*.yaml")):
-        name = path.stem
-        if not is_xattn_pure_climb_setting(name):
-            continue
-        if re.search(r"-w\d+$", name) or re.search(r"-r\d+", name):
-            timed.append(name)
-        else:
-            stable.append(name)
+    for pattern in (
+        "bjt-m-xattnpuremagbalv1-xov-*.yaml",
+        "bjt-m-xattnpurebasev1-xov-*.yaml",
+    ):
+        for path in sorted(CFG.glob(pattern)):
+            name = path.stem
+            if not is_xattn_pure_climb_setting(name):
+                continue
+            if re.search(r"-w\d+$", name) or re.search(r"-r\d+", name):
+                timed.append(name)
+            else:
+                stable.append(name)
     seen_keys: set[str] = set()
     for name in stable + timed:
         key = _xov_recipe_key(name)
@@ -1465,6 +1507,10 @@ def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
         out.append(name)
         if len(out) >= max_n:
             break
+    # Single nomagbal ablation near the end of the designed set (if present).
+    abl = XATTN_PURE_NOMAGBAL if group == "train" else "bjc-xattn-pure-nomagbal-v1"
+    if len(out) < max_n and (CFG / f"{abl}.yaml").is_file() and abl not in out:
+        out.append(abl)
     return out[:max_n]
 
 

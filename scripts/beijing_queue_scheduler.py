@@ -830,10 +830,14 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
         and (not xattn_only or is_xattn_pure_climb_setting(s))
     ]
     if xattn_only:
-        # Prefer pure-base control, then one-per-recipe xov overlays (stable before timed).
+        # Prefer magbal pure-xattn control, then one-per-recipe xov overlays.
         # Control stays at head even if a prior aborted/error row made protocol_ok True —
         # the对照 must remain runnable for the pure-xattn climb wave.
-        control = "bjt-xattn-pure-base-v1"
+        try:
+            from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+        except Exception:
+            _ctrl = "bjt-xattn-pure-magbal-v1"
+        control = _ctrl
         live = running_settings()
         head = []
         if setting_yaml(control).is_file() and control not in live:
@@ -1521,7 +1525,11 @@ def fill_once(state: dict) -> None:
         ensure_queue(state, design_focused=True)
     log(f"seats {counts} running={sorted(running)} q_n={len(state.get('queue') or [])}")
     xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
-    control = "bjt-xattn-pure-base-v1"
+    try:
+        from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+    except Exception:
+        _ctrl = "bjt-xattn-pure-magbal-v1"
+    control = _ctrl
 
     def _keep_queued(s: str) -> bool:
         if not isinstance(s, str) or is_seed_scan_setting(s) or s in running:

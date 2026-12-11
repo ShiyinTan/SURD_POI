@@ -9,16 +9,27 @@ from pathlib import Path
 
 from scripts.run_all import (
     CLIMB_HISTORY_COLUMNS,
+    is_xattn_pure_climb_setting,
     is_xattn_series_setting,
     sync_xattn_climb_history_from_main,
 )
 
 
 class XattnClimbHistoryTests(unittest.TestCase):
+    def test_pure_climb_gate_includes_magbal_names(self) -> None:
+        # Torch-free gate only; magbal kv content is exercised on lab / integration.
+        self.assertTrue(is_xattn_pure_climb_setting("bjt-xattn-pure-magbal-v1"))
+        self.assertTrue(is_xattn_pure_climb_setting("bjt-xattn-pure-nomagbal-v1"))
+        self.assertTrue(is_xattn_pure_climb_setting("bjt-xattn-pure-base-v1"))
+        self.assertTrue(is_xattn_pure_climb_setting("bjt-m-xattnpuremagbalv1-xov-h4-v1"))
+        self.assertFalse(is_xattn_pure_climb_setting("bjt-m-foo-seqsyn-xattn-sum-v1"))
+
     def test_name_rules(self) -> None:
         self.assertTrue(is_xattn_series_setting("bjt-m-foo-seqsyn-xattn-sum-v1"))
         self.assertTrue(is_xattn_series_setting("bjt-xattn-pure-base-v1"))
-        self.assertTrue(is_xattn_series_setting("bjt-m-xattnpurebasev1-xov-postffn-v1-w1"))
+        self.assertTrue(is_xattn_series_setting("bjt-xattn-pure-magbal-v1"))
+        self.assertTrue(is_xattn_series_setting("bjt-xattn-pure-nomagbal-v1"))
+        self.assertTrue(is_xattn_series_setting("bjt-m-xattnpuremagbalv1-xov-postffn-v1"))
         self.assertFalse(is_xattn_series_setting("bjt-m-foo-seqread-mean-v1"))
         self.assertFalse(is_xattn_series_setting("bjt-1p0em5-lr-0p0028"))
 

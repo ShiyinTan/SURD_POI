@@ -1072,13 +1072,29 @@ def maybe_drop_non_breakthrough_ckpt(prepared, cfg, report, city_root, prior_bes
 
 
 def is_xattn_pure_climb_setting(setting: str) -> bool:
-    """t442u queue gate: pure-xattn control + overlays on that base only.
+    """t442u/t450u queue gate: pure-xattn control (+magbal) + overlays on that base.
 
-    Matches ``bjt-xattn-pure-base-v1``, ``*xattnpure*``, and ``*xov-*`` names tied to
-    that base. Broader seqsyn/synfuse-xattn history still uses ``is_xattn_series_setting``.
+    Matches ``bjt-xattn-pure-magbal-v1``, ``bjt-xattn-pure-nomagbal-v1``, legacy
+    ``bjt-xattn-pure-base-v1``, ``*xattnpure*``, and ``*xov-*`` names tied to that base.
+    Broader seqsyn/synfuse-xattn history still uses ``is_xattn_series_setting``.
     """
     name = (setting or "").lower()
-    if name == "bjt-xattn-pure-base-v1" or name.endswith("-xattn-pure-base-v1"):
+    if name in (
+        "bjt-xattn-pure-magbal-v1",
+        "bjt-xattn-pure-nomagbal-v1",
+        "bjt-xattn-pure-base-v1",
+        "bjc-xattn-pure-magbal-v1",
+        "bjc-xattn-pure-nomagbal-v1",
+        "bjc-xattn-pure-base-v1",
+    ):
+        return True
+    if name.endswith(
+        (
+            "-xattn-pure-magbal-v1",
+            "-xattn-pure-nomagbal-v1",
+            "-xattn-pure-base-v1",
+        )
+    ):
         return True
     if "xattnpure" in name:
         return True
@@ -1088,12 +1104,12 @@ def is_xattn_pure_climb_setting(setting: str) -> bool:
 
 
 def is_xattn_series_setting(setting, config=None) -> bool:
-    """True for seqsyn-* and later pure-xattn-base climb settings (t434u+ / t442u).
+    """True for seqsyn-* and later pure-xattn-base climb settings (t434u+ / t450u).
 
     Name rules (case-insensitive):
       - contains ``seqsyn`` (t434u sequence synergy wave)
-      - contains ``xattn`` / ``xattnpure`` (explicit xattn tags / control)
-      - contains ``xov-`` together with ``xattnpure`` (t442u overlays on pure base)
+      - contains ``xattn`` / ``xattnpure`` (explicit xattn tags / control / magbal)
+      - contains ``xov-`` together with ``xattnpure`` (overlays on pure base)
     Config rules (when a dict or JSON/repr string is available):
       - ``synergy_seq_mode == xattn``
       - or ``synergy_seq_pure`` truthy (pure-xattn skeleton)

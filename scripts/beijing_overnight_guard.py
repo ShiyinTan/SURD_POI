@@ -229,7 +229,11 @@ def ensure_autogen_and_queue() -> None:
             designed = list_designed_pending(group="train", max_n=QUEUE_HARD_CAP)
         except Exception:
             designed = []
-        control = "bjt-xattn-pure-base-v1"
+        try:
+            from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+        except Exception:
+            _ctrl = "bjt-xattn-pure-magbal-v1"
+        control = _ctrl
         q = list(state.get("queue") or [])
         head = [control] if control in q or (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []
         merged: list[str] = []
@@ -263,7 +267,11 @@ def ensure_autogen_and_queue() -> None:
         front = [s for s in created if s not in q]
         xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
         if xattn_only:
-            control = "bjt-xattn-pure-base-v1"
+            try:
+                from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+            except Exception:
+                _ctrl = "bjt-xattn-pure-magbal-v1"
+            control = _ctrl
             rest = [s for s in (q + front) if s != control]
             head = [control] if (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []
             seen: set[str] = set()
