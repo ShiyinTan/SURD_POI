@@ -47,6 +47,9 @@ class Recommender(nn.Module):
             int(cfg["ffn_dim"]),
             int(cfg["max_history"]),
             dropout=float(cfg.get("dropout", 0.0) or 0.0),
+            readout_mode=str(cfg.get("encoder_readout_mode", "last") or "last"),
+            readout_k=int(cfg.get("encoder_readout_k", 8) or 8),
+            time_gap_pos=bool(cfg.get("encoder_time_gap_pos", False)),
         )
         self.blocks = InteractionBlocks(
             int(cfg["encoder_dim"]),
