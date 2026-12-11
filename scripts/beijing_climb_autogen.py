@@ -435,17 +435,34 @@ def generate_priority_batch(group: str = "train", max_new: int = 48) -> list[str
     prefix = "bjc" if group == "causal_all" else "bjt"
     created: list[str] = []
     wave = time.strftime("%H%M%S")
-    for fam in PRIORITY_FAMILIES:
-        recipes = STRUCTURAL_FAMILIES.get(fam) or []
-        for tag, overrides in recipes:
+    # Round-robin families so EMA is not starved by long CL recipe lists.
+    fam_recipes = {
+        fam: list(STRUCTURAL_FAMILIES.get(fam) or []) for fam in PRIORITY_FAMILIES
+    }
+    max_len = max((len(v) for v in fam_recipes.values()), default=0)
+    idx = 0
+    while len(created) < max_new and max_len > 0:
+        progressed = False
+        for fam in PRIORITY_FAMILIES:
+            recipes = fam_recipes[fam]
+            if idx >= len(recipes):
+                continue
+            tag, overrides = recipes[idx]
             for i, base in enumerate(bases):
                 if len(created) >= max_new:
                     return created
-                # Timed suffix guarantees a fresh yaml even if the static tag exists.
                 timed = f"{tag}-w{wave}{i % 10}"
                 name = _try_write_overlay(prefix, base, timed, overrides, fam)
                 if name:
                     created.append(name)
+                    progressed = True
+                    break
+        idx += 1
+        if idx >= max_len and not progressed:
+            break
+        if idx >= max_len:
+            idx = 0
+            wave = time.strftime("%H%M%S")
     return created
 
 
