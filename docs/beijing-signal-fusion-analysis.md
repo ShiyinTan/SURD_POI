@@ -80,11 +80,19 @@ use_logit_residual_scale: false
 
 ## 5. 首批 Acc@1（相对 STHGCN 0.453）
 
-> 下表在 lab 首轮 `logit-*` / 相关 `sigfuse-*` 跑完后回填。百分比 = \((\mathrm{Acc@1}/0.453 - 1)\times 100\%\)。
+百分比 = \((\mathrm{Acc@1}/0.453 - 1)\times 100\%\)。数据来自 lab `climb_history.csv`（JST 2026-12-11 20:58–21:03 首波 `logit-*`）。
 
-| setting | Acc@1 | vs STHGCN | Acc@5 | NDCG@5 | 备注 |
-|---------|-------|-----------|-------|--------|------|
-| *(pending)* | — | — | — | — | 部署后由 climb_history 回填 |
+| 方案族 | 代表 setting | Acc@1 | vs STHGCN | Acc@5 | NDCG@5 | best_epoch |
+|--------|--------------|-------|-----------|-------|--------|------------|
+| candidate_mlp (GLU) | `...-logit-candglu-v1-w2057520` | **0.4318** | **−4.68%** | 0.5682 | 0.4984 | 18 |
+| pathway_mlp | `...-logit-pathmlp-v1-w2057520` | **0.4318** | **−4.68%** | 0.5682 | 0.5033 | 21 |
+| candidate_mlp (plain) | `...-logit-candmlp-v1-w2057527` | 0.4205 | −7.18% | 0.5227 | 0.4740 | 1† |
+| NCF | `...-logit-ncf-v1-w2057523` | 0.2841 | −37.29% | 0.4886 | 0.4009 | 44 |
+| NCF (弱底座) | `...-logit-ncf-v1-w2057520` | 0.2614 | −42.30% | 0.5000 | 0.3939 | 9 |
+
+† 部分 plain `candidate_mlp` 在首波出现 `best_epoch=1` / 秒级收尾，疑似显存峰值导致早停或不完整训练；随后已对 candmlp/NCF/cross-attn 做 POI chunk 以降峰值。GLU / pathway 首波更可信。
+
+首波结论：更强 logits **尚未超过** STHGCN 0.453 或 SURD lead ≈0.4545；相对最好的是 **candglu / pathmlp ≈0.4318（−4.68%）**，NCF 明显退化。多头/MoE/cross-attn/FiLM 组合仍在队头继续跑。
 
 历史参照：
 
@@ -93,6 +101,7 @@ use_logit_residual_scale: false
 | STHGCN Beijing | 0.453 | 0% |
 | 当时 SURD lead（约） | 0.4545 | +0.33% |
 | t411u sigfuse 首批 | ~0.35–0.43 | ~−22% ~ −5% |
+| t414u 更强 logits 首波 best | 0.4318 | −4.68% |
 
 ---
 

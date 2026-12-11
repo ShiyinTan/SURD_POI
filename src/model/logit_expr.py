@@ -232,20 +232,31 @@ class LogitExpression(nn.Module):
         if self.mode == "candidate_mlp":
             assert self.cand_mlp is not None
             sig = self._pad_signals(signal_stack, content.shape[1], content.shape[0], content.device, content.dtype)
-            feats = torch.cat([content.unsqueeze(-1), sig], dim=-1)
-            out = self.cand_mlp(feats).squeeze(-1)
-            return out + moe_term
+            # Chunk over POIs to keep peak activation memory bounded.
+            outs = []
+            chunk = 64
+            for start in range(0, content.shape[1], chunk):
+                end = min(start + chunk, content.shape[1])
+                feats = torch.cat(
+                    [content[:, start:end].unsqueeze(-1), sig[:, start:end]], dim=-1
+                )
+                outs.append(self.cand_mlp(feats).squeeze(-1))
+            return torch.cat(outs, dim=-1) + moe_term
 
         if self.mode == "ncf":
             assert self.ncf_mlp is not None
             bsz, dim = query.shape
             n_poi = W.shape[0]
-            q = query.unsqueeze(1).expand(bsz, n_poi, dim)
-            w = W.unsqueeze(0).expand(bsz, n_poi, dim)
             sig = self._pad_signals(signal_stack, n_poi, bsz, query.device, query.dtype)
-            feats = torch.cat([q, w, q * w, sig], dim=-1)
-            out = self.ncf_mlp(feats).squeeze(-1)
-            return out + moe_term
+            outs = []
+            chunk = 32
+            for start in range(0, n_poi, chunk):
+                end = min(start + chunk, n_poi)
+                q = query.unsqueeze(1).expand(bsz, end - start, dim)
+                w = W[start:end].unsqueeze(0).expand(bsz, end - start, dim)
+                feats = torch.cat([q, w, q * w, sig[:, start:end]], dim=-1)
+                outs.append(self.ncf_mlp(feats).squeeze(-1))
+            return torch.cat(outs, dim=-1) + moe_term
 
         if self.mode == "pathway_mlp" or (self.mode == "dot" and self.use_logit_pathways):
             return self._pathway_scores(flags, scaled_list, content) + moe_term
@@ -269,15 +280,24 @@ class LogitExpression(nn.Module):
             else:
                 key_padding = None
             bsz, n_poi, dim = query.shape[0], W.shape[0], query.shape[1]
-            # Attend: queries = candidate rows W, KV = history
-            cand = W.unsqueeze(0).expand(bsz, n_poi, dim)
-            # Process in chunks if needed — for ~500 POI full pass is fine.
-            attn_out, _ = self.cross_attn(
-                query=cand, key=hist, value=hist, key_padding_mask=key_padding, need_weights=False
-            )
-            q = query.unsqueeze(1).expand(bsz, n_poi, dim)
-            feats = torch.cat([attn_out, q, cand], dim=-1)
-            out = self.cross_mlp(feats).squeeze(-1)
+            # Attend in POI chunks: queries = candidate rows W, KV = history.
+            outs = []
+            chunk = 64
+            q_exp = query.unsqueeze(1)
+            for start in range(0, n_poi, chunk):
+                end = min(start + chunk, n_poi)
+                cand = W[start:end].unsqueeze(0).expand(bsz, end - start, dim)
+                attn_out, _ = self.cross_attn(
+                    query=cand,
+                    key=hist,
+                    value=hist,
+                    key_padding_mask=key_padding,
+                    need_weights=False,
+                )
+                q = q_exp.expand(bsz, end - start, dim)
+                feats = torch.cat([attn_out, q, cand], dim=-1)
+                outs.append(self.cross_mlp(feats).squeeze(-1))
+            out = torch.cat(outs, dim=-1)
             if signal_stack is not None:
                 out = out + signal_stack.sum(dim=1)
             return out + moe_term

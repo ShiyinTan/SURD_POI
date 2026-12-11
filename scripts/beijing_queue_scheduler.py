@@ -639,7 +639,15 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
                 buckets[k] = buckets[k][:cap]
     out: list[str] = []
     seen: set[str] = set()
-    # Drain priority families first (round-robin among the three).
+    # t414u: drain 更强Logits absolutely first (do not round-robin with sigfuse/CL).
+    head_fam = "更强Logits"
+    if buckets.get(head_fam):
+        for s in buckets[head_fam]:
+            if s not in seen:
+                out.append(s)
+                seen.add(s)
+        buckets[head_fam] = []
+    # Drain remaining priority families (round-robin among the rest).
     while sum(1 for k in priority if buckets.get(k)) and sum(
         1 for s in out if _structural_family(s) in priority
     ) < pri_target:
