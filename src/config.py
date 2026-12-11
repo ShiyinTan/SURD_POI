@@ -405,6 +405,10 @@ def load_config(path):
             val = cfg[key]
             if isinstance(val, bool) or int(val) < 1:
                 raise ValueError(f"{key} must be an integer >= 1")
+    if "synergy_prod_attn_gate_init" in cfg and not isinstance(
+        cfg["synergy_prod_attn_gate_init"], (int, float)
+    ):
+        raise ValueError("synergy_prod_attn_gate_init must be a number")
     if "signal_extra_temp" in cfg and float(cfg["signal_extra_temp"]) <= 0.0:
         raise ValueError("signal_extra_temp must be positive")
     if "signal_gate_temp" in cfg and float(cfg["signal_gate_temp"]) <= 0.0:

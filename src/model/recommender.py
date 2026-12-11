@@ -55,6 +55,9 @@ class Recommender(nn.Module):
             synergy_fuse_mode=str(cfg.get("synergy_fuse_mode", "prod") or "prod"),
             synergy_attn_heads=int(cfg.get("synergy_attn_heads", 2) or 2),
             synergy_bilinear_rank=int(cfg.get("synergy_bilinear_rank", 4) or 4),
+            synergy_prod_attn_gate_init=float(
+                cfg.get("synergy_prod_attn_gate_init", 0.0) or 0.0
+            ),
         )
         self.user_provider = user_provider
         self.user_gate = nn.Linear(int(cfg["encoder_dim"]) * len(SOURCES) + user_dim, 1)

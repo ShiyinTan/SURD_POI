@@ -183,9 +183,13 @@ Autogen：`SOFT_TOPK_RECIPES` → 队头家族 `软TopK`。
 | `synergy_fuse_mode` | `prod` | `prod` / `attn` / `xattn` / `bilinear` / `mlp` / `softmax_mix` / `prod_attn` |
 | `synergy_attn_heads` | 2 | attn / xattn / prod_attn 头数 |
 | `synergy_bilinear_rank` | 4 | 低秩双线性 rank |
+| `synergy_prod_attn_gate_init` | 0.0 | `prod_attn` 的 `res_gate` 初值；`-8` ≈ 开训纯 prod |
 | `history_width_profile` | `none` | `triples16`：三源+四源→16（history=264）；`uniform16`：全块 16（history=256）；须同步 `output_dim=sum+user_dim` |
+| `interaction_dim` | 8 | mixer/`low_s` 内部维；设 16 = 宽度轴 (b) |
 
 `prod` 路径与改前一致；宽度 profile 未设时不改 `history_widths` / `output_dim`。
+
+宽度×模式交叉（v2）：**(a) t16** / **(b) idim16** / **(c) both16** × `{attn,xattn,bilinear,mlp,prod_attn}`，另加 prod 对照与 `prodattn-gateneg`。详见 [`beijing-synergy-fusion-defs.md`](beijing-synergy-fusion-defs.md) §0.6。
 
 ### 8.2 Autogen / 队列
 
@@ -207,3 +211,5 @@ Autogen：`SOFT_TOPK_RECIPES` → 队头家族 `软TopK`。
 | *(pending)* | — | — | — | — | 入队后回填 |
 
 代码：`src/model/signals.py`（norm / scale_init）、`src/model/recommender.py`（align / query_pre_scale / W init / logit_scale）、`src/model/blocks.py`（`SynergyMixer` / `history_width_profile`）、`tests/test_mag_balance_synergy.py`。
+
+Synergy 各模式的逐步公式（与代码一致）：见同目录 [`beijing-synergy-fusion-defs.md`](beijing-synergy-fusion-defs.md)。

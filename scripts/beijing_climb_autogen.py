@@ -261,7 +261,10 @@ MAG_BALANCE_RECIPES: list[tuple[str, dict[str, str]]] = [
     }),
 ]
 
-# t424u-B: SURD synergy block fusion alternatives + higher-order width upgrades.
+# t424u-B / t425u follow-up: synergy fusion × width axes.
+# Axes: (a) triples16 → higher-order block out w=16; (b) interaction_dim=16;
+#       (c) both. Crossed with attn/xattn/bilinear/mlp/prod_attn (+ prod controls,
+#       prod_attn with strongly negative res_gate ≈ pure prod at start).
 def _synergy_width_ov(profile: str, user_dim: int = 32) -> dict[str, str]:
     from src.model.blocks import HISTORY_WIDTH_PROFILES
 
@@ -277,23 +280,72 @@ def _synergy_width_ov(profile: str, user_dim: int = 32) -> dict[str, str]:
     }
 
 
-SYNERGY_FUSE_RECIPES: list[tuple[str, dict[str, str]]] = [
-    ("synfuse-attn-v1", {"synergy_fuse_mode": "attn"}),
-    ("synfuse-xattn-v1", {"synergy_fuse_mode": "xattn"}),
-    ("synfuse-bilinear-v1", {"synergy_fuse_mode": "bilinear"}),
-    ("synfuse-mlp-v1", {"synergy_fuse_mode": "mlp"}),
-    ("synfuse-mix-v1", {"synergy_fuse_mode": "softmax_mix"}),
-    ("synfuse-prodattn-v1", {"synergy_fuse_mode": "prod_attn"}),
-    ("synfuse-attn-t16-v1", {**{"synergy_fuse_mode": "attn"}, **_synergy_width_ov("triples16")}),
-    ("synfuse-xattn-t16-v1", {**{"synergy_fuse_mode": "xattn"}, **_synergy_width_ov("triples16")}),
-    ("synfuse-mlp-t16-v1", {**{"synergy_fuse_mode": "mlp"}, **_synergy_width_ov("triples16")}),
-    ("synfuse-prod-t16-v1", {**{"synergy_fuse_mode": "prod"}, **_synergy_width_ov("triples16")}),
-    ("synfuse-attn-u16-v1", {**{"synergy_fuse_mode": "attn"}, **_synergy_width_ov("uniform16")}),
-    ("synfuse-prodattn-t16-v1", {
-        **{"synergy_fuse_mode": "prod_attn"},
-        **_synergy_width_ov("triples16"),
-    }),
-]
+def _synergy_axis_ov(axis: str, user_dim: int = 32) -> dict[str, str]:
+    """axis: base|t16|idim16|both16."""
+    if axis in {"", "base", "none"}:
+        return {}
+    if axis == "t16":
+        return _synergy_width_ov("triples16", user_dim=user_dim)
+    if axis == "idim16":
+        return {"interaction_dim": "16"}
+    if axis == "both16":
+        ov = _synergy_width_ov("triples16", user_dim=user_dim)
+        ov["interaction_dim"] = "16"
+        return ov
+    raise ValueError(f"unknown synergy width axis: {axis}")
+
+
+def _build_synergy_fuse_recipes() -> list[tuple[str, dict[str, str]]]:
+    modes = ("attn", "xattn", "bilinear", "mlp", "prod_attn")
+    axes = (
+        ("", "base"),       # default w / interaction_dim from base
+        ("t16", "t16"),     # (a) triples16
+        ("idim16", "idim16"),  # (b) interaction_dim=16
+        ("both16", "both16"),  # (c) both
+    )
+    recipes: list[tuple[str, dict[str, str]]] = []
+    # Mode × axis cross.
+    for mode in modes:
+        for axis_key, axis_tag in axes:
+            tag = f"synfuse-{mode}-{axis_tag}-v2" if axis_tag != "base" else f"synfuse-{mode}-v2"
+            ov: dict[str, str] = {"synergy_fuse_mode": mode}
+            ov.update(_synergy_axis_ov(axis_key))
+            recipes.append((tag, ov))
+    # Width-only prod controls (a/b/c) so width effects are not confounded with fuse mode.
+    for axis_key, axis_tag in axes[1:]:
+        recipes.append(
+            (f"synfuse-prod-{axis_tag}-v2", {
+                "synergy_fuse_mode": "prod",
+                **_synergy_axis_ov(axis_key),
+            })
+        )
+    # prod_attn with strongly negative res_gate (λ≈0 ≈ pure prod at start).
+    for axis_key, axis_tag in axes:
+        tag = (
+            f"synfuse-prodattn-gateneg-{axis_tag}-v2"
+            if axis_tag != "base"
+            else "synfuse-prodattn-gateneg-v2"
+        )
+        ov = {
+            "synergy_fuse_mode": "prod_attn",
+            "synergy_prod_attn_gate_init": "-8.0",
+        }
+        ov.update(_synergy_axis_ov(axis_key))
+        recipes.append((tag, ov))
+    # Keep a couple of v1 aliases for continuity with the first enqueue wave.
+    recipes.extend(
+        [
+            ("synfuse-mix-v1", {"synergy_fuse_mode": "softmax_mix"}),
+            ("synfuse-attn-u16-v1", {
+                "synergy_fuse_mode": "attn",
+                **_synergy_width_ov("uniform16"),
+            }),
+        ]
+    )
+    return recipes
+
+
+SYNERGY_FUSE_RECIPES: list[tuple[str, dict[str, str]]] = _build_synergy_fuse_recipes()
 
 # t414u: stronger logits beyond qWᵀ+b+Σαf — queue head over other structural families.
 LOGIT_EXPR_RECIPES: list[tuple[str, dict[str, str]]] = [
@@ -739,11 +791,13 @@ def generate_synergy_fuse_batch(group: str = "train", max_new: int = 48) -> list
                 return created
             overrides = dict(base_overrides)
             base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+            ud = int(float(base_kv.get("user_dim") or overrides.get("user_dim") or 32))
             # Recompute output_dim from this base's user_dim when a width profile is set.
             if "history_width_profile" in overrides:
-                ud = int(float(base_kv.get("user_dim") or overrides.get("user_dim") or 32))
                 profile = str(overrides["history_width_profile"])
-                overrides.update(_synergy_width_ov(profile, user_dim=ud))
+                width_ov = _synergy_width_ov(profile, user_dim=ud)
+                overrides["history_width_profile"] = width_ov["history_width_profile"]
+                overrides["output_dim"] = width_ov["output_dim"]
             timed = f"{tag}-w{wave}{i % 10}"
             name = _try_write_overlay(prefix, base, timed, overrides, "Synergy融合")
             if name:

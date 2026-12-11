@@ -89,6 +89,8 @@ signal_moe_top_k: 2
 synergy_fuse_mode: prod
 synergy_attn_heads: 2
 synergy_bilinear_rank: 4
+# prod_attn only: res_gate init. 0 → λ≈0.5; strongly negative (e.g. -8) → λ≈0 ≈ pure prod at start.
+synergy_prod_attn_gate_init: 0.0
 # Optional width profile: none uses history_widths; triples16 / uniform16 raise higher-order dims.
 # Changing widths changes q dim — keep output_dim = sum(widths)+user_dim.
 history_width_profile: none

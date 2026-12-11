@@ -85,6 +85,26 @@ class SynergyFuseTests(unittest.TestCase):
             self.assertEqual(traj.shape, (3, sum(widths)), msg=mode)
             self.assertTrue(torch.isfinite(traj).all(), msg=mode)
 
+    def test_prod_attn_gate_neg_near_zero_lambda(self) -> None:
+        widths = (12,) + (8,) * 15
+        blocks = InteractionBlocks(
+            32, 8, widths, synergy_fuse_mode="prod_attn", synergy_prod_attn_gate_init=-8.0
+        )
+        gate = float(blocks.mixers["PC"].res_gate)
+        self.assertLess(gate, -5.0)
+        import torch.nn.functional as F
+
+        lam = float(torch.sigmoid(torch.tensor(gate)))
+        self.assertLess(lam, 0.01)
+
+    def test_interaction_dim_16_forward(self) -> None:
+        widths = TRIPLES16_HISTORY_WIDTHS
+        blocks = InteractionBlocks(32, 16, widths, synergy_fuse_mode="attn")
+        hidden = {s: torch.randn(2, 32) for s in ("P", "C", "T", "L")}
+        traj, _ = blocks(hidden)
+        self.assertEqual(traj.shape, (2, sum(widths)))
+        self.assertEqual(blocks.mixers["PC"].d, 16)
+
     def test_width_profiles_and_output_dim(self) -> None:
         t16 = resolve_history_widths({"history_width_profile": "triples16"})
         self.assertEqual(t16, TRIPLES16_HISTORY_WIDTHS)
@@ -97,15 +117,24 @@ class SynergyFuseTests(unittest.TestCase):
         self.assertEqual(len(default), 16)
 
     def test_autogen_synergy_recipes_set_output_dim(self) -> None:
-        from scripts.beijing_climb_autogen import SYNERGY_FUSE_RECIPES, _synergy_width_ov
+        from scripts.beijing_climb_autogen import (
+            SYNERGY_FUSE_RECIPES,
+            _synergy_axis_ov,
+            _synergy_width_ov,
+        )
 
-        self.assertGreaterEqual(len(SYNERGY_FUSE_RECIPES), 8)
+        self.assertGreaterEqual(len(SYNERGY_FUSE_RECIPES), 20)
         ov = _synergy_width_ov("triples16", user_dim=32)
         self.assertEqual(ov["history_width_profile"], "triples16")
         self.assertEqual(ov["output_dim"], "296")
+        both = _synergy_axis_ov("both16", user_dim=32)
+        self.assertEqual(both["interaction_dim"], "16")
+        self.assertEqual(both["output_dim"], "296")
         tags = {t for t, _ in SYNERGY_FUSE_RECIPES}
-        self.assertIn("synfuse-attn-v1", tags)
-        self.assertIn("synfuse-attn-t16-v1", tags)
+        self.assertIn("synfuse-attn-t16-v2", tags)
+        self.assertIn("synfuse-mlp-idim16-v2", tags)
+        self.assertIn("synfuse-xattn-both16-v2", tags)
+        self.assertIn("synfuse-prodattn-gateneg-v2", tags)
 
 
 if __name__ == "__main__":

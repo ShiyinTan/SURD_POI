@@ -227,7 +227,15 @@ class SourceEncoder(nn.Module):
 class SynergyMixer(nn.Module):
     """Optional multi-source fusion replacing ∏ low_s (default prod keeps old path)."""
 
-    def __init__(self, mode, interaction_dim, n_sources, n_heads=2, rank=4):
+    def __init__(
+        self,
+        mode,
+        interaction_dim,
+        n_sources,
+        n_heads=2,
+        rank=4,
+        prod_attn_gate_init=0.0,
+    ):
         super().__init__()
         self.mode = str(mode or "prod").lower()
         self.d = int(interaction_dim)
@@ -275,7 +283,8 @@ class SynergyMixer(nn.Module):
         else:
             self.mix_logits = None
         if self.mode == "prod_attn":
-            self.res_gate = nn.Parameter(torch.tensor(0.0))
+            # Default 0 → λ=sigmoid(0)=0.5. Strongly negative (e.g. -8) → λ≈0 ≈ pure prod.
+            self.res_gate = nn.Parameter(torch.tensor(float(prod_attn_gate_init)))
         else:
             self.res_gate = None
 
@@ -353,6 +362,7 @@ class InteractionBlocks(nn.Module):
         synergy_fuse_mode="prod",
         synergy_attn_heads=2,
         synergy_bilinear_rank=4,
+        synergy_prod_attn_gate_init=0.0,
     ):
         super().__init__()
         self.widths = tuple(widths)
@@ -382,6 +392,7 @@ class InteractionBlocks(nn.Module):
                     n_sources=len(name),
                     n_heads=synergy_attn_heads,
                     rank=synergy_bilinear_rank,
+                    prod_attn_gate_init=synergy_prod_attn_gate_init,
                 )
 
     def forward(self, hidden, synergy_add=None):
