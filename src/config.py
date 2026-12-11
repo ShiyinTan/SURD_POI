@@ -353,6 +353,32 @@ def load_config(path):
         tgt = str(cfg["surd_hist_token_targets"]).lower()
         if tgt not in {"p", "poi", "p_only", "all", "pctl"}:
             raise ValueError("surd_hist_token_targets must be p|all")
+    if "surd_moe_mode" in cfg:
+        sm = str(cfg["surd_moe_mode"]).lower()
+        if sm not in {
+            "none",
+            "off",
+            "false",
+            "",
+            "0",
+            "sample",
+            "hist",
+            "candidate",
+            "cand",
+            "both",
+            "sample_cand",
+            "all",
+        }:
+            raise ValueError("surd_moe_mode must be none|sample|candidate|both")
+    if "surd_moe_temp" in cfg and float(cfg["surd_moe_temp"]) <= 0.0:
+        raise ValueError("surd_moe_temp must be positive")
+    if "surd_moe_pool" in cfg:
+        sp = str(cfg["surd_moe_pool"]).lower()
+        if sp not in {"mean", "avg", "average", "attn", "attention"}:
+            raise ValueError("surd_moe_pool must be mean|attn")
+    for key in ("surd_moe_lb_weight", "surd_moe_zloss_weight"):
+        if key in cfg and float(cfg[key]) < 0.0:
+            raise ValueError(f"{key} must be >= 0")
     if "contrastive_weight" in cfg and float(cfg["contrastive_weight"]) < 0.0:
         raise ValueError("contrastive_weight must be >= 0")
     if "contrastive_temp" in cfg and float(cfg["contrastive_temp"]) <= 0.0:

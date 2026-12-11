@@ -82,8 +82,14 @@ def claim_next(gpu: int) -> str | None:
             q = [s for s in (state.get("queue") or []) if isinstance(s, str)]
             chosen = None
             new_q: list[str] = []
+            from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL
+
             for s in q:
-                if is_seed_scan_setting(s) or protocol_ok(s) or not setting_yaml(s).is_file():
+                # Keep xattn对照 runnable even if a prior abort set protocol_ok.
+                keep_control = s == XATTN_PURE_CONTROL
+                if is_seed_scan_setting(s) or not setting_yaml(s).is_file():
+                    continue
+                if protocol_ok(s) and not keep_control:
                     continue
                 if chosen is None:
                     chosen = s

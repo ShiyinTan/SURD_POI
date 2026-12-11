@@ -105,23 +105,20 @@ STHGCN Acc@1 = **0.453**。队头 80×`seqsyn-*`；座位 **12/12**。
 
 ---
 
-## t455u：per-POI SURD 注入 + 可选 rec 损失（默认关闭）
+## t458u：xattn 默认 = magbal + 稠密 SURD MoE
 
-### SURD 开关
+**对照底座** `bjt-xattn-pure-magbal-surdmoe-v1`（仅 setting 打开；`city.yaml` 仍 `surd_moe_mode=none`）。
 
-| 键 | 默认 | 含义 |
+| 键 | 默认底座值 | 含义 |
 |---|---|---|
-| `use_surd_cand_bias` | `false` | \(f_k=\mathrm{MLP}(T[k])\) 加到全词表 logits（无 label 泄漏） |
-| `use_surd_hist_token` | `false` | 历史 step 的 \(T[\mathrm{poi}_t]\) 投影加到 P（或 PCTL）token |
-| `surd_block_gate_mode=teacher_hist` | — | 用历史 POI teacher 均值做 16 块门控（非 label） |
+| `signal_scale_init` | `0.1` | magbal-a01 |
+| `surd_moe_mode` | `both` | 样本侧池化 + 候选侧块门控 |
+| `surd_moe_temp` | `1.0` | \(\omega=16\cdot\mathrm{softmax}(z/\tau)\) |
+| `surd_moe_pool` | `mean` | 历史有效步 mean（可 `attn`） |
+| `surd_moe_lb_weight` | `0` | 稠密下默认关 |
+| `surd_moe_zloss_weight` | `0` | 默认关 |
+| `rec_loss_mode` | `ce` | 全词表 CE；BPR 等仅作 xov 实验 |
 
-### `rec_loss_mode`
+消融：`bjt-xattn-pure-magbal-v1`（无 MoE）、`bjt-xattn-pure-nomagbal-v1`。
 
-| 值 | 含义 |
-|---|---|
-| `ce`（默认） | 全词表 softmax CE |
-| `bpr` | 采样负样本 softplus BPR |
-| `sampled_softmax` | pos+neg 局部 CE / InfoNCE-rec |
-| `margin` | pairwise hinge |
-| `ce_bpr` | \((1-\alpha)\)CE \(+\alpha\) BPR |
-| `focal` | focal CE |
+Teacher \(T\in\mathbb{R}^{V\times 26}\) 仅由 train、`target_time < prior_cutoff` 统计（无 val/test 泄漏）。

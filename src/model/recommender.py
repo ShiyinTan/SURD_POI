@@ -164,9 +164,13 @@ class Recommender(nn.Module):
         self.use_surd_cand_bias = bool(cfg.get("use_surd_cand_bias", False))
         self.use_surd_hist_token = bool(cfg.get("use_surd_hist_token", False))
         self.surd_hist_token_targets = str(cfg.get("surd_hist_token_targets", "p") or "p").lower()
+        # Dense SURD MoE over 16 blocks (t458u). none|sample|candidate|both.
+        self.surd_moe_mode = str(cfg.get("surd_moe_mode", "none") or "none").lower()
         self._surd_teacher = None
         self.surd_cand_bias = None
         self.surd_hist_token = None
+        self.surd_moe = None
+        self._surd_moe_aux: dict = {}
         if self.use_surd_cand_bias:
             from src.model.surd_inject import SurdCandBias
 
@@ -180,6 +184,16 @@ class Recommender(nn.Module):
             self.surd_hist_token = SurdHistTokenProj(
                 enc_dim=int(cfg["encoder_dim"]),
                 hidden=int(cfg.get("surd_hist_token_hidden", 32) or 32),
+            )
+        if self.surd_moe_mode not in {"", "none", "off", "false", "0"}:
+            from src.model.surd_inject import SurdMoERouter
+
+            self.surd_moe = SurdMoERouter(
+                hidden=int(cfg.get("surd_moe_hidden", 32) or 32),
+                temperature=float(cfg.get("surd_moe_temp", 1.0) or 1.0),
+                pool=str(cfg.get("surd_moe_pool", "mean") or "mean"),
+                lb_weight=float(cfg.get("surd_moe_lb_weight", 0.0) or 0.0),
+                zloss_weight=float(cfg.get("surd_moe_zloss_weight", 0.0) or 0.0),
             )
 
     def attach_surd_prior(self, prior) -> None:
@@ -215,6 +229,33 @@ class Recommender(nn.Module):
         from src.model.surd_inject import mean_history_teacher
 
         return mean_history_teacher(teacher, batch.poi, batch.valid)
+
+    def _surd_moe_omegas(self, batch):
+        """Dense MoE ω for sample and/or candidate. Returns (ω_s[B,16]|None, ω_c[V,16]|None)."""
+        self._surd_moe_aux = {}
+        if self.surd_moe is None:
+            return None, None
+        teacher = getattr(self, "_surd_teacher", None)
+        if teacher is None:
+            return None, None
+        mode = self.surd_moe_mode
+        omega_s = omega_c = None
+        aux_acc: dict = {}
+        if mode in {"sample", "hist", "both", "sample_cand", "all"}:
+            s_bar = self.surd_moe.pool_history(teacher, batch.poi, batch.valid)
+            omega_s, aux_s = self.surd_moe.route(s_bar)
+            aux_acc.update({f"sample_{k}": v for k, v in aux_s.items()})
+        if mode in {"candidate", "cand", "both", "sample_cand", "all"}:
+            omega_c, aux_c = self.surd_moe.route(teacher)
+            aux_acc.update({f"cand_{k}": v for k, v in aux_c.items()})
+        self._surd_moe_aux = aux_acc
+        return omega_s, omega_c
+
+    def surd_moe_aux_loss(self) -> torch.Tensor:
+        """Optional LB / z-loss (default weights 0 → zero)."""
+        if self.surd_moe is None:
+            return self.W.new_zeros(())
+        return self.surd_moe.aux_loss(self._surd_moe_aux, self.W.new_zeros(()))
 
     def _inject_hist_surd_tokens(self, full, batch):
         """Add projected history-POI SURD into encoder token states (no label)."""
@@ -388,6 +429,28 @@ class Recommender(nn.Module):
 
     def forward(self, batch):
         query = self.encode_query(batch)
+        omega_s, omega_c = self._surd_moe_omegas(batch)
+        use_moe = omega_s is not None or omega_c is not None
+        if use_moe and not self._strong_logit_expr():
+            from src.model.surd_inject import blockwise_gated_logits
+
+            logits = blockwise_gated_logits(
+                query,
+                self.W,
+                self.b,
+                self.widths,
+                self.user_dim,
+                omega_sample=omega_s,
+                omega_cand=omega_c,
+            )
+            if self.use_dot_logit_scale and self.dot_logit_scale_raw is not None:
+                scale = torch.nn.functional.softplus(self.dot_logit_scale_raw).clamp_min(1e-3)
+                logits = logits * scale
+            extra = self.extra_logits(batch, query=query)
+            extra = self._align_signal_extra(extra, logits)
+            if extra is not None:
+                logits = logits + extra
+            return self._add_surd_cand_bias(logits)
         if not self._strong_logit_expr():
             logits = self._dot_logits(query)
             extra = self.extra_logits(batch, query=query)

@@ -203,5 +203,15 @@ def training_step(
         if needs_query and query is not None
         else logits.new_zeros(())
     )
-    total = recommendation + float(lambda_surd) * auxiliary + weight * contrast + hard + multi
+    moe_aux = logits.new_zeros(())
+    if hasattr(model, "surd_moe_aux_loss"):
+        moe_aux = model.surd_moe_aux_loss()
+    total = (
+        recommendation
+        + float(lambda_surd) * auxiliary
+        + weight * contrast
+        + hard
+        + multi
+        + moe_aux
+    )
     return total, recommendation, auxiliary

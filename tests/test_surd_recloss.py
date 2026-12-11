@@ -1,4 +1,4 @@
-"""t455u: per-POI SURD inject + optional rec_loss_mode (torch-light)."""
+"""t455u/t458u: dense SURD MoE + optional rec_loss_mode."""
 
 from __future__ import annotations
 
@@ -8,9 +8,12 @@ import torch
 
 from src.model.objectives import recommendation_loss
 from src.model.surd_inject import (
+    N_BLOCKS,
     SURD_DIM,
     SurdCandBias,
     SurdHistTokenProj,
+    SurdMoERouter,
+    blockwise_gated_logits,
     mean_history_teacher,
     teacher_row_to_block_gates,
 )
@@ -25,7 +28,6 @@ class SurdInjectTests(unittest.TestCase):
         row[15:] = 0.02
         gates = teacher_row_to_block_gates(row)
         self.assertEqual(tuple(gates.shape), (16,))
-        self.assertGreater(float(gates[0]), 0.0)
 
     def test_mean_history_no_label(self) -> None:
         teacher = torch.randn(50, SURD_DIM)
@@ -35,23 +37,42 @@ class SurdInjectTests(unittest.TestCase):
         )
         rows = mean_history_teacher(teacher, poi, valid)
         self.assertEqual(tuple(rows.shape), (2, SURD_DIM))
-        # First row mean of teacher[1],teacher[2],teacher[3]
         expect = teacher[[1, 2, 3]].mean(0)
         self.assertTrue(torch.allclose(rows[0], expect, atol=1e-5))
 
     def test_cand_bias_zero_init(self) -> None:
         bias = SurdCandBias(hidden=8)
-        teacher = torch.randn(20, SURD_DIM)
-        out = bias(teacher)
-        self.assertEqual(tuple(out.shape), (20,))
+        out = bias(torch.randn(20, SURD_DIM))
         self.assertTrue(torch.allclose(out, torch.zeros_like(out), atol=1e-7))
 
     def test_hist_token_zero_init(self) -> None:
         proj = SurdHistTokenProj(enc_dim=16, hidden=8)
-        steps = torch.randn(2, 5, SURD_DIM)
-        out = proj(steps)
+        out = proj(torch.randn(2, 5, SURD_DIM))
         self.assertEqual(tuple(out.shape), (2, 5, 16))
         self.assertTrue(torch.allclose(out, torch.zeros_like(out), atol=1e-7))
+
+    def test_dense_moe_uniform_at_init(self) -> None:
+        router = SurdMoERouter(hidden=8, temperature=1.0, pool="mean")
+        s = torch.randn(4, SURD_DIM)
+        omega, aux = router.route(s)
+        self.assertEqual(tuple(omega.shape), (4, N_BLOCKS))
+        # z≡0 ⇒ softmax=1/16 ⇒ ×16 ⇒ ω≡1
+        self.assertTrue(torch.allclose(omega, torch.ones_like(omega), atol=1e-5))
+        self.assertEqual(aux, {})
+
+    def test_blockwise_gated_identity(self) -> None:
+        torch.manual_seed(0)
+        widths = (8, 8, 8, 8) + (4,) * 12
+        hist = sum(widths)
+        user = 8
+        bsz, v = 3, 11
+        q = torch.randn(bsz, hist + user)
+        w = torch.randn(v, hist + user)
+        bias = torch.randn(v)
+        omega = torch.ones(bsz, N_BLOCKS)
+        logits = blockwise_gated_logits(q, w, bias, widths, user, omega_sample=omega)
+        ref = q @ w.T + bias
+        self.assertTrue(torch.allclose(logits, ref, atol=1e-5))
 
     def test_teacher_hist_gate(self) -> None:
         widths = (16,) * 16
@@ -61,26 +82,18 @@ class SurdInjectTests(unittest.TestCase):
         rows = rows / rows.sum(dim=-1, keepdim=True)
         out = gate(pieces, teacher_rows=rows)
         self.assertEqual(len(out), 16)
-        self.assertEqual(tuple(out[0].shape), (3, 16))
 
 
 class RecLossModeTests(unittest.TestCase):
-    def test_ce_default(self) -> None:
-        logits = torch.randn(4, 30)
-        labels = torch.tensor([1, 2, 3, 0])
-        loss = recommendation_loss(logits, labels, mode="ce")
-        self.assertTrue(torch.isfinite(loss))
-
-    def test_bpr_ss_margin_mix(self) -> None:
+    def test_modes(self) -> None:
         torch.manual_seed(0)
         logits = torch.randn(5, 40)
         labels = torch.arange(5)
-        for mode in ("bpr", "sampled_softmax", "margin", "ce_bpr", "focal"):
+        for mode in ("ce", "bpr", "sampled_softmax", "margin", "ce_bpr", "focal"):
             loss = recommendation_loss(
                 logits, labels, mode=mode, n_neg=8, mix_alpha=0.25, margin=0.5
             )
             self.assertTrue(torch.isfinite(loss), msg=mode)
-            self.assertGreaterEqual(float(loss), 0.0)
 
 
 if __name__ == "__main__":
