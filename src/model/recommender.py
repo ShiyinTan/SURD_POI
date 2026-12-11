@@ -169,7 +169,8 @@ class Recommender(nn.Module):
         self.surd_hist_token_targets = str(cfg.get("surd_hist_token_targets", "p") or "p").lower()
         # Dense SURD MoE over 16 blocks (t458u). none|sample|candidate|both.
         self.surd_moe_mode = str(cfg.get("surd_moe_mode", "none") or "none").lower()
-        self._surd_teacher = None
+        # Do NOT assign self._surd_teacher = None here: attach_surd_prior registers
+        # it as a buffer; a plain attribute of the same name makes register_buffer raise.
         self.surd_cand_bias = None
         self.surd_hist_token = None
         self.surd_moe = None
@@ -207,13 +208,22 @@ class Recommender(nn.Module):
             return
         full = torch.as_tensor(teacher, dtype=torch.float32)
         # Keep a device-movable buffer for hist/cand injections.
-        if not hasattr(self, "_surd_teacher") or self._surd_teacher is None:
+        if "_surd_teacher" not in self._buffers:
+            # Drop a stale plain attribute (legacy None) before registering.
+            if hasattr(self, "_surd_teacher"):
+                try:
+                    delattr(self, "_surd_teacher")
+                except Exception:
+                    pass
             self.register_buffer("_surd_teacher", full.clone(), persistent=False)
         else:
-            if self._surd_teacher.shape != full.shape:
-                self._surd_teacher = full.clone().to(device=self._surd_teacher.device)
+            buf = self._surd_teacher
+            if buf is None or tuple(buf.shape) != tuple(full.shape):
+                self._buffers["_surd_teacher"] = full.clone().to(
+                    device=buf.device if buf is not None else full.device
+                )
             else:
-                self._surd_teacher.copy_(full)
+                buf.copy_(full)
         if self.surd_block_gate is None:
             return
         tensor = full
