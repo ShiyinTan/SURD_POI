@@ -480,6 +480,8 @@ def _pure_xattn_base(
     t450u: with_magbal pins magbal-a01 (signal_scale_init=0.1) on xattn bases only.
     t458u: with_surd_moe pins dense sample+cand MoE (city.yaml still none).
     t462u: with_rankfuse pins scale-invariant rankfuse (city.yaml still sum).
+    t489u: encoder_layers=1 + ListNet(rec_n_neg=128) pinned on xattn bases
+    (city.yaml still encoder_layers=2 / rec_loss_mode=ce).
     """
     from src.model.blocks import UNIFORM16_HISTORY_WIDTHS
 
@@ -489,6 +491,7 @@ def _pure_xattn_base(
         "synergy_seq_pure": "true",
         "synergy_seq_mix_prod": "false",
         "synergy_seq_max_len": "32",
+        "encoder_layers": "1",
         "encoder_readout_mode": "mean",
         "interaction_dim": "16",
         "history_width_profile": "uniform16",
@@ -503,6 +506,8 @@ def _pure_xattn_base(
         "surd_block_gate_mode": "none",
         "surd_moe_mode": "none",
         "logit_fuse_mode": "sum",
+        "rec_loss_mode": "listnet",
+        "rec_n_neg": "128",
         "seed": "0",
     }
     if with_magbal:
@@ -519,8 +524,10 @@ def _pure_xattn_base(
     return out
 
 
-# Canonical control (t462u): magbal + dense SURD MoE + scale-invariant rankfuse.
-XATTN_PURE_CONTROL = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
+# Canonical control (t489u/base-v2): magbal + SURD MoE + rankfuse + elayers1 + ListNet.
+XATTN_PURE_CONTROL = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v2"
+# Previous control (t462u): same fusion stack but encoder_layers=2 + full-vocab CE.
+XATTN_PURE_CONTROL_V1 = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
 # Ablation: previous default without rankfuse.
 XATTN_PURE_SURDMOE = "bjt-xattn-pure-magbal-surdmoe-v1"
 # Ablations: magbal without SURD MoE; skeleton without magbal (and without MoE).
@@ -532,6 +539,7 @@ XATTN_PURE_CONTROL_LEGACY = "bjt-xattn-pure-base-v1"
 XATTN_PURE_CONTRASTS = frozenset(
     {
         XATTN_PURE_CONTROL,
+        XATTN_PURE_CONTROL_V1,
         XATTN_PURE_SURDMOE,
         XATTN_PURE_MAGBAL,
         XATTN_PURE_NOMAGBAL,
@@ -588,9 +596,74 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
     Prefer structure; CL / aug / EMA / magbal / softtopk / logit / multitask follow.
     """
     out: list[tuple[str, dict[str, str], str, str]] = []
-    # --- t479u: speed/capacity levers on rankfuse control (do NOT change base defaults) ---
-    # Base facts: synergy_seq_max_len=32, encoder_dim=32, encoder_layers=2,
-    # interaction_dim=16, xattn = 1 cross-attn block with post_ffn=false.
+    # --- t489u: structure-first climbs on base-v2 (elayers1+listnet already in control) ---
+    out.append(
+        (
+            "xov-t489-postffn-v1",
+            {"synergy_seq_post_ffn": "true"},
+            "模型结构",
+            "t489u: enable post-attn LN+FFN residual on base-v2 (structure > loss retune)",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-ffn512-v1",
+            {"ffn_dim": "512"},
+            "模型容量",
+            "t489u: SourceEncoder FFN 256→512 on base-v2",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-gate-learnable-v1",
+            {"surd_block_gate_mode": "learnable"},
+            "模型结构",
+            "t489u: learnable SURD block gate on base-v2 (candidate-side routing)",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-moe-attnpool-v1",
+            {"surd_moe_pool": "attn"},
+            "模型结构",
+            "t489u: SURD MoE hist pool mean→attn on base-v2",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-bprhard-v1",
+            {"rec_loss_mode": "bpr_hard", "rec_n_neg": "32"},
+            "Logits公式",
+            "t489u: swap ListNet→BPR-hard on base-v2 (val-aware; Acc@1 grain≈0.011)",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-amsoft-v1",
+            {"rec_loss_mode": "am_softmax", "rec_margin": "0.3", "logit_temp": "0.5"},
+            "Logits公式",
+            "t489u: swap ListNet→AM-Softmax on base-v2",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-ema-v1",
+            {"use_ema": "true", "ema_decay": "0.999"},
+            "训练稳定",
+            "t489u: EMA weights on base-v2 (default was OFF)",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-swa-v1",
+            {"use_swa": "true", "swa_start_frac": "0.75"},
+            "训练稳定",
+            "t489u: SWA on base-v2 (default was OFF)",
+        )
+    )
+    # --- t479u: speed/capacity levers (historical; base-v2 already has encoder_layers=1) ---
+    # Base-v2 facts: synergy_seq_max_len=32, encoder_dim=32, encoder_layers=1,
+    # interaction_dim=16, listnet, xattn = 1 cross-attn block with post_ffn=false.
     out.append(
         (
             "xov-t479-len16-v1",
@@ -1649,11 +1722,11 @@ def _parent_kv_for_xattn(group: str = "train") -> tuple[dict[str, str], str]:
 
 
 def ensure_xattn_pure_control(group: str = "train") -> str | None:
-    """Write magbal + dense SURD MoE + rankfuse control (t462u)."""
+    """Write magbal + SURD MoE + rankfuse + elayers1 + ListNet control (t489u)."""
     name = (
         XATTN_PURE_CONTROL
         if group == "train"
-        else "bjc-xattn-pure-magbal-surdmoe-rankfuse-v1"
+        else "bjc-xattn-pure-magbal-surdmoe-rankfuse-v2"
     )
     if (CFG / f"{name}.yaml").is_file():
         return name
@@ -1662,13 +1735,13 @@ def ensure_xattn_pure_control(group: str = "train") -> str | None:
         return None
     ud = int(float(base_kv.get("user_dim") or 32))
     note = (
-        f"t462u pure-xattn+magbal+surdmoe+rankfuse control "
-        f"(scale-invariant soft-rank RRF) on parent {parent}; seed=0"
+        f"t489u pure-xattn control v2 (magbal+surdmoe+rankfuse+elayers1+listnet) "
+        f"on parent {parent}; seed=0"
     )
     intent = (
-        "DEFAULT xattn strategy: magbal-a01 + dense SURD MoE both + "
-        "rankfuse (per-pathway soft-rank / τ·std, φ=RRF, softmax w≈0.5/0.5; "
-        "neither a nor s can swallow the other by magnitude)"
+        "DEFAULT xattn v2 (t489u): magbal-a01 + dense SURD MoE both + "
+        "rankfuse + encoder_layers=1 + ListNet(rec_n_neg=128); "
+        "promoted from elayers1+listnet (Acc@1=0.4773); other new knobs stay OFF"
     )
     if _write(
         name,
