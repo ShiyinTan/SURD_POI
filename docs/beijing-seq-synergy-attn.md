@@ -125,41 +125,52 @@ Teacher \(T\in\mathbb{R}^{V\times 26}\) 仅由 train、`target_time < prior_cuto
 
 ---
 
-## t460u：按「排序」合成 a 与 s（`logit_fuse_mode`，默认 OFF）
+## t462u：默认 xattn = magbal + SURD MoE + scale-invariant rankfuse
 
-### 现状与维度
+**目的**：避免 \(a=qW^\top+b\) 与 \(s=\sum\alpha_k f_k\) 中任一路靠量级吞噬另一路。
+
+### 维度与公式
 
 \[
-a = qW^\top + b \in \mathbb{R}^{B\times V},\quad
-s = \sum_k \alpha_k f_k \in \mathbb{R}^{B\times V},\quad
-\ell = a + s
+a,s\in\mathbb{R}^{B\times V},\quad V{=}498
 \]
 
-北京 \(V{=}498\)。magbal-a01 把 \(\alpha\) 初值压到 \(0.1\)，缓解 \(s\) 淹没 \(a\)，但仍是**分数相加**；当两路 top-1 不一致时，量级缩放无法表达「按排名协商」。
+1. **尺度无关软排名**（对 \(a\)、\(s\) 各自；分块防 OOM）：
 
-### 模式（全局 `city.yaml` 默认 `sum`；仅 xattn xov setting 打开）
+\[
+r_i = 1 + \sum_{j\neq i}\sigma\!\Big(\frac{x_j-x_i}{\tau\cdot\mathrm{std}(x)}\Big)
+\]
 
-| `logit_fuse_mode` | 公式（示意） | 训练 / 推理 |
-|---|---|---|
-| `sum`（默认） | \(\ell=a+s\) | 恒等 |
-| `soft_rrf` | \(r_a(i)=\sum_j\sigma((a_j-a_i)/\tau)\)（分块）；\(\ell=w_a/(k+r_a)+w_s/(k+r_s)\) | 训练 soft；`logit_fuse_hard_eval` 时推理硬排名 |
-| `soft_logrank` | \(\ell=-[w_a\log r_a+w_s\log r_s]\) | 同上 |
-| `norm_sum` | \(\tilde a,\tilde s=\) per-sample `log_softmax`/`zscore`/`quantile`；\(\ell=w_a\tilde a+w_s\tilde s\) | 可学 \(w\) 或 `logit_fuse_gate=sample` |
-| `twostage` | \(s\) 召回 top-\(K\)，\(a\) 池内重排（STE mask + 池外 \(-10^4\)） | \(K=\)`logit_fuse_topk` |
+\(\tau\) 可退火（大→小，`tau_start→tau_end`）。
 
-软排名内存：按 `logit_fuse_chunk` 分块，峰值 \(O(BN\cdot\mathrm{chunk})\) 而非 \(BN^2\)。
+2. **有界合成**（两边进入同量级空间，无法靠幅度压制）：
 
-### 与 magbal / Acc@1 假设
+\[
+\ell = \frac{w_a\,\phi(r_a)+w_s\,\phi(r_s)}{\tau_f},\quad
+\phi(r)=\frac{1}{k+r}\ \text{(RRF)} \ \text{或}\ -\log r
+\]
 
-- magbal 仍作用于 \(\alpha\)（\(s\) 的尺度）；fuse 在 \(a,s\) **之后**工作，二者正交。
-- **soft_rrf**：假设两路排序信号互补，RRF 对量级不敏感 → Acc@1 可能高于单纯 α=0.1 相加。
-- **norm_sum**：假设对齐后加权和即可，比 RRF 更平滑、更易与 CE 配合。
-- **twostage**：假设 \(s\) 覆盖、\(a\) 精排；\(K=50\) 时若正样本常落在信号 top-50，Acc@1 受益，否则被 mask 伤。
+\((w_a,w_s)=\mathrm{softmax}(\cdot)\)，起步 \(0.5/0.5\)。可选残差 \(\varepsilon\cdot(\mathrm{z}(a)+\mathrm{z}(s))\) 默认 \(\varepsilon{=}0\)。
 
-### 入队变体（叠在 magbal-surdmoe 底座）
+3. **训练**：在 \(\ell\) 上 CE；**推理**可硬排名 RRF（`logit_fuse_hard_eval`）。
 
-| setting tag | 开关 |
+### 默认底座开关（仅 setting；`city.yaml` 仍 `logit_fuse_mode=sum`）
+
+| 键 | 默认底座值 |
 |---|---|
-| `xov-logfuse-softrrf-v1` | `soft_rrf` + learn_w + hard_eval |
-| `xov-logfuse-normls-v1` | `norm_sum` + `log_softmax` + learn_w |
-| `xov-logfuse-twostage-v1` | `twostage` recall_by=signal topk=50 |
+| `signal_scale_init` | `0.1`（magbal；与 rankfuse 正交：magbal 缩 \(s\)，rankfuse 消量级） |
+| `surd_moe_mode` | `both` |
+| `logit_fuse_mode` | `rankfuse` |
+| `logit_fuse_phi` | `rrf` |
+| `logit_fuse_scale_invariant` | `true` |
+| `logit_fuse_w_softmax` | `true`（\(w\approx0.5/0.5\)） |
+| `logit_fuse_hard_eval` | `true` |
+| `logit_fuse_tau_start/end` | `2.0 → 0.5`（30 epoch） |
+| `logit_fuse_residual` | `0` |
+
+对照底座：`bjt-xattn-pure-magbal-surdmoe-rankfuse-v1`  
+消融：`bjt-xattn-pure-magbal-surdmoe-v1`（无 rankfuse）、`…-magbal-v1`、`…-nomagbal-v1`。
+
+### 与 magbal
+
+magbal 只压 \(\alpha\) 初值；rankfuse 在 \(a,s\) **之后**做排序合成。单测要求 \(s\leftarrow100s\) 时 rankfuse 输出不变——这是 magbal 做不到的「不被吞噬」保证。

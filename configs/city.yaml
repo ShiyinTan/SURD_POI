@@ -156,14 +156,22 @@ logit_moe_experts: 0
 logit_cross_attn_heads: 4
 use_logit_residual_scale: false
 logit_max_signals: 32
-# Rank-aware fusion of a=qWᵀ+b and s=Σαf (default sum = legacy add). All off globally;
-# enable only via xattn overlay settings (t460u).
+# Rank-aware fusion of a=qWᵀ+b and s=Σαf (default sum = legacy add). Global OFF;
+# xattn rankfuse base enables via setting yaml only (t462u).
 logit_fuse_mode: sum
+logit_fuse_phi: rrf
 logit_fuse_tau: 1.0
+logit_fuse_tau_start: 1.0
+logit_fuse_tau_end: 1.0
+logit_fuse_tau_anneal_epochs: 0
 logit_fuse_rrf_k: 60.0
 logit_fuse_w_a: 1.0
 logit_fuse_w_s: 1.0
 logit_fuse_learn_w: false
+logit_fuse_w_softmax: false
+logit_fuse_scale_invariant: true
+logit_fuse_out_temp: 1.0
+logit_fuse_residual: 0.0
 logit_fuse_norm: log_softmax
 logit_fuse_gate: none
 logit_fuse_hard_eval: false

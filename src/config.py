@@ -616,10 +616,36 @@ def load_config(path):
             "twostage",
             "two_stage",
             "recall_rerank",
+            "rankfuse",
+            "scale_rrf",
+            "anti_swallow",
         }:
             raise ValueError(
-                "logit_fuse_mode must be sum|soft_rrf|soft_logrank|norm_sum|twostage"
+                "logit_fuse_mode must be sum|rankfuse|soft_rrf|soft_logrank|norm_sum|twostage"
             )
+    if "logit_fuse_phi" in cfg:
+        phi = str(cfg["logit_fuse_phi"]).lower()
+        if phi not in {"rrf", "reciprocal", "log", "logrank", "neglog", "-log", "inv", "one_over"}:
+            raise ValueError("logit_fuse_phi must be rrf|logrank|inv")
+    for key in (
+        "logit_fuse_out_temp",
+        "logit_fuse_tau_start",
+        "logit_fuse_tau_end",
+    ):
+        if key in cfg and float(cfg[key]) <= 0.0:
+            raise ValueError(f"{key} must be positive")
+    if "logit_fuse_tau_anneal_epochs" in cfg:
+        ep = cfg["logit_fuse_tau_anneal_epochs"]
+        if isinstance(ep, bool) or int(ep) < 0:
+            raise ValueError("logit_fuse_tau_anneal_epochs must be an integer >= 0")
+    if "logit_fuse_residual" in cfg and float(cfg["logit_fuse_residual"]) < 0.0:
+        raise ValueError("logit_fuse_residual must be >= 0")
+    for key in (
+        "logit_fuse_scale_invariant",
+        "logit_fuse_w_softmax",
+    ):
+        if key in cfg and not isinstance(cfg[key], bool):
+            raise ValueError(f"{key} must be true or false")
     if "logit_fuse_norm" in cfg:
         nmode = str(cfg["logit_fuse_norm"]).lower()
         if nmode not in {
