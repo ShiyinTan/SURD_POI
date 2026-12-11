@@ -702,6 +702,14 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
     )
     out.append(
         (
+            "xov-t487-approxndcg-v2",
+            {"rec_loss_mode": "approx_ndcg", "logit_temp": "1.0"},
+            "Logits公式",
+            "t487u: approx-NDCG v2 after soft-rank sign fix; listwise vs CE Acc@1",
+        )
+    )
+    out.append(
+        (
             "xov-t487-ce-bpr-a02-v1",
             {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.2", "rec_n_neg": "64"},
             "Logits公式",
