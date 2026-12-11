@@ -640,6 +640,44 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
             "Logits公式",
             "CE+BPR mix α=0.3 on MoE base: keep Acc@1 CE + pairwise push",
         ),
+        # --- t460u: rank-aware a⊕s fusion (NOT default; sum remains control) ---
+        (
+            "xov-logfuse-softrrf-v1",
+            {
+                "logit_fuse_mode": "soft_rrf",
+                "logit_fuse_tau": "1.0",
+                "logit_fuse_rrf_k": "60",
+                "logit_fuse_learn_w": "true",
+                "logit_fuse_hard_eval": "true",
+            },
+            "Logits公式",
+            "Soft-rank RRF of a=qWᵀ+b and s=Σαf (train soft / eval hard); "
+            "hypothesis: rank fusion beats magbal-scaled add when pathways disagree on top-1",
+        ),
+        (
+            "xov-logfuse-normls-v1",
+            {
+                "logit_fuse_mode": "norm_sum",
+                "logit_fuse_norm": "log_softmax",
+                "logit_fuse_learn_w": "true",
+            },
+            "Logits公式",
+            "Per-sample log_softmax normalize a and s then learnable weighted sum; "
+            "hypothesis: unit-free ranks align pathways better than α=0.1 magbal scale",
+        ),
+        (
+            "xov-logfuse-twostage-v1",
+            {
+                "logit_fuse_mode": "twostage",
+                "logit_fuse_recall_by": "signal",
+                "logit_fuse_topk": "50",
+                "logit_fuse_tau": "1.0",
+                "logit_fuse_learn_w": "true",
+            },
+            "Logits公式",
+            "Two-stage: s recalls top-50, a reranks inside pool (STE mask + CE); "
+            "hypothesis: signal for coverage, content head for Acc@1 precision",
+        ),
     ):
         out.append((tag, ov, fam, intent))
     return out

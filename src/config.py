@@ -596,6 +596,67 @@ def load_config(path):
             val = cfg[key]
             if isinstance(val, bool) or int(val) < 0:
                 raise ValueError(f"{key} must be a non-negative integer")
+    if "logit_fuse_mode" in cfg:
+        lf = str(cfg["logit_fuse_mode"]).lower()
+        if lf not in {
+            "",
+            "none",
+            "off",
+            "false",
+            "sum",
+            "add",
+            "soft_rrf",
+            "softrrf",
+            "rrf",
+            "soft_logrank",
+            "softlogrank",
+            "logrank",
+            "norm_sum",
+            "normsum",
+            "twostage",
+            "two_stage",
+            "recall_rerank",
+        }:
+            raise ValueError(
+                "logit_fuse_mode must be sum|soft_rrf|soft_logrank|norm_sum|twostage"
+            )
+    if "logit_fuse_norm" in cfg:
+        nmode = str(cfg["logit_fuse_norm"]).lower()
+        if nmode not in {
+            "log_softmax",
+            "logsoftmax",
+            "ls",
+            "softmax",
+            "zscore",
+            "z",
+            "standard",
+            "quantile",
+            "cdf",
+            "rank_cdf",
+        }:
+            raise ValueError(
+                "logit_fuse_norm must be log_softmax|softmax|zscore|quantile"
+            )
+    if "logit_fuse_tau" in cfg and float(cfg["logit_fuse_tau"]) <= 0.0:
+        raise ValueError("logit_fuse_tau must be positive")
+    if "logit_fuse_rrf_k" in cfg and float(cfg["logit_fuse_rrf_k"]) < 0.0:
+        raise ValueError("logit_fuse_rrf_k must be >= 0")
+    if "logit_fuse_topk" in cfg:
+        topk = cfg["logit_fuse_topk"]
+        if isinstance(topk, bool) or int(topk) < 1:
+            raise ValueError("logit_fuse_topk must be an integer >= 1")
+    if "logit_fuse_chunk" in cfg:
+        chunk = cfg["logit_fuse_chunk"]
+        if isinstance(chunk, bool) or int(chunk) < 1:
+            raise ValueError("logit_fuse_chunk must be an integer >= 1")
+    if "logit_fuse_recall_by" in cfg:
+        rb = str(cfg["logit_fuse_recall_by"]).lower()
+        if rb not in {"signal", "s", "extra", "model", "a", "content", "dot"}:
+            raise ValueError("logit_fuse_recall_by must be signal|model")
+    if "logit_fuse_learn_w" in cfg and not isinstance(cfg["logit_fuse_learn_w"], bool):
+        raise ValueError("logit_fuse_learn_w must be true or false")
+    if "logit_fuse_hard_eval" in cfg and not isinstance(cfg["logit_fuse_hard_eval"], bool):
+        raise ValueError("logit_fuse_hard_eval must be true or false")
     if "keep_ckpt_on_breakthrough" in cfg and not isinstance(cfg["keep_ckpt_on_breakthrough"], bool):
         raise ValueError("keep_ckpt_on_breakthrough must be true or false")
     return cfg

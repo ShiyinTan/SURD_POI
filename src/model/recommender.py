@@ -19,6 +19,7 @@ from src.model.blocks import (
 from src.data.signals import signals_enabled, user_graph_embed_enabled
 from src.model.embed_fusion import build_embed_fusion
 from src.model.logit_expr import LogitExpression
+from src.model.logit_fuse import LogitFuse
 from src.model.signals import CandidateSignals
 from src.model.user_graph_embed import UserGraphEmbed
 from src.model.users import LookupUserProvider, NullUserProvider, SnapshotUserProvider
@@ -129,6 +130,8 @@ class Recommender(nn.Module):
         self.logit_expr = LogitExpression(
             cfg, n_poi_out, output_dim, int(cfg["encoder_dim"])
         )
+        # Rank-aware a⊕s fusion (default sum = legacy add). Opt-in via logit_fuse_mode.
+        self.logit_fuse = LogitFuse(cfg)
         self.embed_fusion = build_embed_fusion(
             cfg,
             n_poi_in,
@@ -448,15 +451,13 @@ class Recommender(nn.Module):
                 logits = logits * scale
             extra = self.extra_logits(batch, query=query)
             extra = self._align_signal_extra(extra, logits)
-            if extra is not None:
-                logits = logits + extra
+            logits = self.logit_fuse(logits, extra)
             return self._add_surd_cand_bias(logits)
         if not self._strong_logit_expr():
             logits = self._dot_logits(query)
             extra = self.extra_logits(batch, query=query)
             extra = self._align_signal_extra(extra, logits)
-            if extra is not None:
-                logits = logits + extra
+            logits = self.logit_fuse(logits, extra)
             return self._add_surd_cand_bias(logits)
         flags: list[str] = []
         stack = None

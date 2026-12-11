@@ -122,3 +122,44 @@ STHGCN Acc@1 = **0.453**。队头 80×`seqsyn-*`；座位 **12/12**。
 消融：`bjt-xattn-pure-magbal-v1`（无 MoE）、`bjt-xattn-pure-nomagbal-v1`。
 
 Teacher \(T\in\mathbb{R}^{V\times 26}\) 仅由 train、`target_time < prior_cutoff` 统计（无 val/test 泄漏）。
+
+---
+
+## t460u：按「排序」合成 a 与 s（`logit_fuse_mode`，默认 OFF）
+
+### 现状与维度
+
+\[
+a = qW^\top + b \in \mathbb{R}^{B\times V},\quad
+s = \sum_k \alpha_k f_k \in \mathbb{R}^{B\times V},\quad
+\ell = a + s
+\]
+
+北京 \(V{=}498\)。magbal-a01 把 \(\alpha\) 初值压到 \(0.1\)，缓解 \(s\) 淹没 \(a\)，但仍是**分数相加**；当两路 top-1 不一致时，量级缩放无法表达「按排名协商」。
+
+### 模式（全局 `city.yaml` 默认 `sum`；仅 xattn xov setting 打开）
+
+| `logit_fuse_mode` | 公式（示意） | 训练 / 推理 |
+|---|---|---|
+| `sum`（默认） | \(\ell=a+s\) | 恒等 |
+| `soft_rrf` | \(r_a(i)=\sum_j\sigma((a_j-a_i)/\tau)\)（分块）；\(\ell=w_a/(k+r_a)+w_s/(k+r_s)\) | 训练 soft；`logit_fuse_hard_eval` 时推理硬排名 |
+| `soft_logrank` | \(\ell=-[w_a\log r_a+w_s\log r_s]\) | 同上 |
+| `norm_sum` | \(\tilde a,\tilde s=\) per-sample `log_softmax`/`zscore`/`quantile`；\(\ell=w_a\tilde a+w_s\tilde s\) | 可学 \(w\) 或 `logit_fuse_gate=sample` |
+| `twostage` | \(s\) 召回 top-\(K\)，\(a\) 池内重排（STE mask + 池外 \(-10^4\)） | \(K=\)`logit_fuse_topk` |
+
+软排名内存：按 `logit_fuse_chunk` 分块，峰值 \(O(BN\cdot\mathrm{chunk})\) 而非 \(BN^2\)。
+
+### 与 magbal / Acc@1 假设
+
+- magbal 仍作用于 \(\alpha\)（\(s\) 的尺度）；fuse 在 \(a,s\) **之后**工作，二者正交。
+- **soft_rrf**：假设两路排序信号互补，RRF 对量级不敏感 → Acc@1 可能高于单纯 α=0.1 相加。
+- **norm_sum**：假设对齐后加权和即可，比 RRF 更平滑、更易与 CE 配合。
+- **twostage**：假设 \(s\) 覆盖、\(a\) 精排；\(K=50\) 时若正样本常落在信号 top-50，Acc@1 受益，否则被 mask 伤。
+
+### 入队变体（叠在 magbal-surdmoe 底座）
+
+| setting tag | 开关 |
+|---|---|
+| `xov-logfuse-softrrf-v1` | `soft_rrf` + learn_w + hard_eval |
+| `xov-logfuse-normls-v1` | `norm_sum` + `log_softmax` + learn_w |
+| `xov-logfuse-twostage-v1` | `twostage` recall_by=signal topk=50 |
