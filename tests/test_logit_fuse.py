@@ -63,15 +63,16 @@ class SoftRankTests(unittest.TestCase):
 
 class RankFuseTests(unittest.TestCase):
     def _rankfuse_cfg(self, **kw):
-        return _cfg(
+        base = dict(
             logit_fuse_mode="rankfuse",
             logit_fuse_w_softmax=True,
             logit_fuse_phi="rrf",
             logit_fuse_rrf_k=60.0,
             logit_fuse_scale_invariant=True,
             logit_fuse_chunk=8,
-            **kw,
         )
+        base.update(kw)
+        return _cfg(**base)
 
     def test_scale_invariance_s_times_100(self) -> None:
         """s ← 100·s must not change rankfuse output (anti-swallow)."""
