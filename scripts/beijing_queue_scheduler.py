@@ -1520,11 +1520,20 @@ def fill_once(state: dict) -> None:
     if qn < min(QUEUE_HARD_CAP, free + QUEUE_BUFFER):
         ensure_queue(state, design_focused=True)
     log(f"seats {counts} running={sorted(running)} q_n={len(state.get('queue') or [])}")
-    state["queue"] = [
-        s
-        for s in state["queue"]
-        if not protocol_ok(s) and not is_seed_scan_setting(s) and s not in running
-    ]
+    xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
+    control = "bjt-xattn-pure-base-v1"
+
+    def _keep_queued(s: str) -> bool:
+        if not isinstance(s, str) or is_seed_scan_setting(s) or s in running:
+            return False
+        # Keep pure-xattn对照 even if a prior abort marked protocol_ok.
+        if xattn_only and s == control and setting_yaml(control).is_file():
+            return True
+        return not protocol_ok(s)
+
+    state["queue"] = [s for s in state["queue"] if _keep_queued(s)]
+    if xattn_only and setting_yaml(control).is_file() and control not in running:
+        state["queue"] = [control] + [s for s in state["queue"] if s != control]
 
     if USE_SEAT_WORKERS:
         started = ensure_seat_workers()
