@@ -1515,12 +1515,30 @@ def ensure_seat_workers() -> list[tuple[int, int, int]]:
 
 def fill_once(state: dict) -> None:
     ensure_queue(state)
-    # Drop seed-scan names continuously.
+    # Drop seed-scan names continuously. Keep xattn base+ablations even if a
+    # prior abort row made protocol_ok True (claim path has the same exception).
+    xattn_only_pre = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
+    try:
+        from scripts.beijing_climb_autogen import XATTN_PURE_CONTRASTS as _contrasts_pre
+    except Exception:
+        _contrasts_pre = frozenset(
+            {
+                "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1",
+                "bjt-xattn-pure-magbal-surdmoe-v1",
+                "bjt-xattn-pure-magbal-v1",
+                "bjt-xattn-pure-nomagbal-v1",
+            }
+        )
     before = list(state.get("queue") or [])
     state["queue"] = [
         s
         for s in before
-        if isinstance(s, str) and not is_seed_scan_setting(s) and not protocol_ok(s)
+        if isinstance(s, str)
+        and not is_seed_scan_setting(s)
+        and (
+            not protocol_ok(s)
+            or (xattn_only_pre and s in _contrasts_pre and setting_yaml(s).is_file())
+        )
     ]
     deleted = cleanup_finished_launcher_outs()
     if deleted:
