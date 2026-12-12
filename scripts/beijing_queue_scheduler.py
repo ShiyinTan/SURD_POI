@@ -35,16 +35,174 @@ HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
 CLIMB_HISTORY = RESULTS / "climb_history.csv"
 PYTHON = sys.executable
 CITY = "beijing"
-GPUS = (0, 1, 2, 3)
-POLL_SEC = 15
+GPUS = (0, 1, 2, 3)  # Beijing owns all GPUs
+POLL_SEC = 1
+QUEUE_FLOOR = 60
 _CLIMB_OK_CACHE: set[str] | None = None
 _CLIMB_OK_MTIME: float | None = None
 
+TRAIN_LEAD = "bjt-1p0em5-lr-0p0028"
+CAUSAL_LEAD = "tt-l015-b96-ig-catcat-l01-causal-all-unified"
 LEAD = "tokyo-transfer"
 
 # Ordered after lead clears. Prioritized by Tokyo observed gains (batch / λ / distance / lr),
 # then secondary session, then seeds. Skip Tokyo flats/hurts (catcat, embed, mh-norm, testctx,
 # wd, dropout) — those yamls are intentionally not in this queue.
+PRIORITY_CLIMB = [
+    # Acc@1 full-GPU
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p03",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p06",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p09",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p11",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p13",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p18",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p2",
+    "tt-l015-b96-ig-catcat-l01-a1x-lr0p0015",
+    "tt-l015-b96-ig-catcat-l01-a1x-lr0p0018",
+    "tt-l015-b96-ig-catcat-l01-a1x-lr0p0022",
+    "tt-l015-b96-ig-catcat-l01-a1x-lr0p0028",
+    "tt-l015-b96-ig-catcat-l01-a1x-lr0p0032",
+    "tt-l015-b96-ig-catcat-l01-a1x-lr0p0045",
+    "tt-l015-b96-ig-catcat-l01-a1x-lr0p005",
+    "tt-l015-b96-ig-catcat-l01-a1x-b48",
+    "tt-l015-b96-ig-catcat-l01-a1x-b56",
+    "tt-l015-b96-ig-catcat-l01-a1x-b72",
+    "tt-l015-b96-ig-catcat-l01-a1x-b88",
+    "tt-l015-b96-ig-catcat-l01-a1x-b104",
+    "tt-l015-b96-ig-catcat-l01-a1x-b112",
+    "tt-l015-b96-ig-catcat-l01-a1x-b144",
+    "tt-l015-b96-ig-catcat-l01-a1x-drop0p02",
+    "tt-l015-b96-ig-catcat-l01-a1x-drop0p03",
+    "tt-l015-b96-ig-catcat-l01-a1x-drop0p08",
+    "tt-l015-b96-ig-catcat-l01-a1x-drop0p12",
+    "tt-l015-b96-ig-catcat-l01-a1x-drop0p2",
+    "tt-l015-b96-ig-catcat-l01-a1x-wd5p0em6",
+    "tt-l015-b96-ig-catcat-l01-a1x-wd3p0em5",
+    "tt-l015-b96-ig-catcat-l01-a1x-wd5p0em5",
+    "tt-l015-b96-ig-catcat-l01-a1x-wd2p0em4",
+    "tt-l015-b96-ig-catcat-l01-a1x-ffn64",
+    "tt-l015-b96-ig-catcat-l01-a1x-ffn96",
+    "tt-l015-b96-ig-catcat-l01-a1x-ffn128",
+    "tt-l015-b96-ig-catcat-l01-a1x-ffn192",
+    "tt-l015-b96-ig-catcat-l01-a1x-layers1",
+    "tt-l015-b96-ig-catcat-l01-a1x-layers3",
+    "tt-l015-b96-ig-catcat-l01-a1x-udim16",
+    "tt-l015-b96-ig-catcat-l01-a1x-udim24",
+    "tt-l015-b96-ig-catcat-l01-a1x-udim48",
+    "tt-l015-b96-ig-catcat-l01-a1x-hist20",
+    "tt-l015-b96-ig-catcat-l01-a1x-hist30",
+    "tt-l015-b96-ig-catcat-l01-a1x-hist40",
+    "tt-l015-b96-ig-catcat-l01-a1x-hist60",
+    "tt-l015-b96-ig-catcat-l01-a1x-pat15",
+    "tt-l015-b96-ig-catcat-l01-a1x-pat20",
+    "tt-l015-b96-ig-catcat-l01-a1x-pat40",
+    "tt-l015-b96-ig-catcat-l01-a1x-pat50",
+    "tt-l015-b96-ig-catcat-l01-a1x-ep60",
+    "tt-l015-b96-ig-catcat-l01-a1x-ep80",
+    "tt-l015-b96-ig-catcat-l01-a1x-ep120",
+    "tt-l015-b96-ig-catcat-l01-a1x-ep150",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-session",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-session-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-trans",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-trans-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-cattrans",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-cattrans-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-ucattrans",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-ucattrans-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-usertrans",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-usertrans-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-hour",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-hour-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-timepop",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-timepop-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-catwalk",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-catwalk-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-how",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-how-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-knn",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-knn-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-collab",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-collab-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-recency",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-recency-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-mh",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-mh-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-embpoi",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-embpoi-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-embcat",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-embcat-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-ugraph",
+    "tt-l015-b96-ig-catcat-l01-a1x-sig-ugraph-l012",
+    "tt-l015-b96-ig-catcat-l01-a1x-sessgap3",
+    "tt-l015-b96-ig-catcat-l01-a1x-sessgap4",
+    "tt-l015-b96-ig-catcat-l01-a1x-sessgap8",
+    "tt-l015-b96-ig-catcat-l01-a1x-sessgap12",
+    "tt-l015-b96-ig-catcat-l01-a1x-d3p0",
+    "tt-l015-b96-ig-catcat-l01-a1x-d6p0",
+    "tt-l015-b96-ig-catcat-l01-a1x-d7p0",
+    "tt-l015-b96-ig-catcat-l01-a1x-d12p0",
+    "tt-l015-b96-ig-catcat-l01-a1x-d20p0",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p08-d0p05",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p12-d0p05",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p12-d0p1",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p15-d0p05",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p1-d0p08",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p08-lr0p0025",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p12-lr0p0025",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p08-lr0p002",
+    "tt-l015-b96-ig-catcat-l01-a1x-l0p15-lr0p0025",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed1",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed2",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed3",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed4",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed5",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed6",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed7",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed8",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed9",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed10",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed11",
+    "tt-l015-b96-ig-catcat-l01-a1x-seed12",
+    "tt-l015-b96-ig-catcat-l01-a1x-trainval",
+    "tt-l015-b96-ig-catcat-l01-a1x-small-session",
+    "tt-l015-b96-ig-catcat-l01-a1x-small-trans",
+    "bjt-l01-lr-0p0015",
+    "bjt-l01-lr-0p0018",
+    "bjt-l01-lr-0p0022",
+    "bjt-l01-lr-0p0028",
+    "bjt-l01-lr-0p0032",
+    "bjt-l01-lr-0p0045",
+    "bjt-l01-lr-0p005",
+    "bjt-l01-lambdasurd-0p03",
+    "bjt-l01-lambdasurd-0p06",
+    "bjt-l01-lambdasurd-0p09",
+    "bjt-l01-lambdasurd-0p11",
+    "bjt-l01-lambdasurd-0p13",
+    "bjt-l01-lambdasurd-0p18",
+    "bjt-l01-lambdasurd-0p2",
+    "bjt-l01-lambdasurd-0p22",
+    "bjt-l01-batchsize-48",
+    "bjt-l01-batchsize-56",
+    "bjt-l01-batchsize-72",
+    "bjt-l01-batchsize-88",
+    "bjt-l01-batchsize-104",
+    "bjt-l01-batchsize-112",
+    "bjt-l01-batchsize-144",
+    "bjt-l01-batchsize-160",
+    "bjt-l01-distancekm-3p0",
+    "bjt-l01-distancekm-4p0",
+    "bjt-l01-distancekm-6p0",
+    "bjt-l01-distancekm-7p0",
+    "bjt-l01-distancekm-9p0",
+    "bjt-l01-distancekm-12p0",
+    "bjt-l01-distancekm-20p0",
+    "bjt-l01-dropout-0p02",
+    "bjt-l01-dropout-0p03",
+    "bjt-l01-dropout-0p08",
+    "bjt-l01-dropout-0p12",
+    TRAIN_LEAD,
+]
+
 SWEEPS = [
     # Wave1 (Tokyo-informed)
     "tt-batch128",
@@ -194,6 +352,70 @@ def _climb_history_ok_settings(force: bool = False) -> set[str]:
     return ok
 
 
+
+def setting_terminal(setting: str) -> bool:
+    """True when this setting should not be relaunched (ok or permanent error)."""
+    path = run_json(setting)
+    if not path.is_file():
+        return False
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False
+    status = report.get("status")
+    if status == "ok":
+        return True
+    if status != "error":
+        return False
+    err = str(report.get("error") or "")
+    # Permanent config / missing-artifact failures: do not churn seats.
+    permanent_markers = (
+        "ValueError: sum(history_widths)",
+        "output_dim",
+        "FileNotFoundError",
+        "AssertionError",
+        "must be",
+    )
+    if any(m in err for m in permanent_markers):
+        return True
+    # Cap retries: if error recorded, treat as terminal to stop infinite relaunch churn.
+    # (Transient OOM is rare here; prefer fill stability overnight.)
+    return True
+
+
+def pack_batch(settings: list[str], running: dict) -> list[str]:
+    """Pack consecutive seed-only / bjt-ms siblings into one batch seat job."""
+    if not settings:
+        return []
+    head = settings[0]
+    batch = [head]
+    # pack following queue items that are seed siblings of head
+    def base_key(s: str) -> str:
+        m = re.match(r"^bjt-ms-(.+)-s\d+$", s)
+        if m:
+            return "ms:" + m.group(1)
+        m = re.match(r"^(.+)-seed-?\d+$", s)
+        if m:
+            return "seed:" + m.group(1)
+        m = re.match(r"^(.+)-s\d+$", s)
+        if m and "topseed" in s:
+            return "top:" + m.group(1)
+        return s
+
+    key = base_key(head)
+    if key == head:
+        return [head]
+    for s in settings[1:]:
+        if s in running:
+            continue
+        if base_key(s) != key:
+            break
+        batch.append(s)
+        if len(batch) >= 4:
+            break
+    return batch
+
+
 def protocol_ok(setting: str) -> bool:
     path = run_json(setting)
     if path.is_file():
@@ -202,6 +424,9 @@ def protocol_ok(setting: str) -> bool:
         except json.JSONDecodeError:
             report = {}
         if report.get("status") == "ok" and report.get("protocol") == "sthgcn":
+            return True
+        # Stop infinite relaunch of finished failures (seat churn root cause).
+        if setting_terminal(setting):
             return True
     return setting in _climb_history_ok_settings()
 
@@ -304,28 +529,70 @@ def save_state(state: dict) -> None:
 def ensure_queue(state: dict) -> None:
     pending = [s for s in (state.get("queue") or []) if isinstance(s, str)]
     front: list[str] = []
-    sweeps: list[str] = []
+    climb: list[str] = []
+
+    # Priority Acc@5/NDCG stack on TRAIN_LEAD baseline.
+    for s in PRIORITY_CLIMB:
+        if not setting_yaml(s).is_file() or protocol_ok(s):
+            continue
+        if s in pending:
+            pending.remove(s)
+        if s not in front:
+            front.append(s)
+
+    # Disk pickup: bjt-* train / bjc-* causal overlays.
+    for path in sorted((ROOT / "configs" / CITY).glob("bj[tc]-*.yaml")):
+        s = path.stem
+        if protocol_ok(s) or s in front or s in climb or s in pending:
+            continue
+        climb.append(s)
+
+    # Autogen when residual queue thin (continuous climb).
+    stop_autogen = (RESULTS / "STOP_AUTOGEN").is_file() or os.environ.get("BEIJING_STOP_AUTOGEN") == "1"
+    remaining = [s for s in front + climb + pending if not protocol_ok(s) and setting_yaml(s).is_file()]
+    if not stop_autogen and len(remaining) < QUEUE_FLOOR:
+        try:
+            from scripts.beijing_climb_autogen import generate_never_dry as generate_batch
+
+            created = []
+            for group in ("train",):
+                created.extend(generate_batch(group, max_new=24))
+            for s in created:
+                if s not in climb and s not in pending and setting_yaml(s).is_file() and not protocol_ok(s):
+                    climb.append(s)
+            if created:
+                log(f"beijing autogen created {len(created)}: {', '.join(created[:8])}...")
+        except Exception as exc:  # noqa: BLE001
+            log(f"beijing autogen skipped: {exc!r}")
 
     if setting_yaml(LEAD).is_file() and not protocol_ok(LEAD):
         if LEAD in pending:
             pending.remove(LEAD)
-        front.append(LEAD)
+        if LEAD not in front:
+            front.insert(0, LEAD)
 
-    if protocol_ok(LEAD):
-        for s in SWEEPS:
-            if not setting_yaml(s).is_file() or protocol_ok(s):
-                continue
-            if s in pending:
-                pending.remove(s)
-            if s not in front and s not in sweeps:
-                sweeps.append(s)
-        if sweeps and not state.get("_sweeps_logged"):
-            log(f"{LEAD} ok; unlocking {len(sweeps)} Tokyo-transfer lever sweeps")
-            state["_sweeps_logged"] = True
-
-    # Drop already-ok leftovers.
+    # Do not unlock legacy SWEEPS after reconnect — stay on catcat-l01 stack.
     pending = [s for s in pending if not protocol_ok(s) and setting_yaml(s).is_file()]
-    state["queue"] = front + sweeps + pending
+    def _is_a5_first_name(s: str) -> bool:
+        return any(tag in s for tag in ("-a5bal-", "-n5bal-", "-a5sig-", "-sm-a5", "-sm-n5", "-a5-l", "-a5-b", "-a5-d", "-a5-lr", "-a5-session", "-a5-drop", "-a5-wd", "-n5-"))
+    front = [s for s in front if not _is_a5_first_name(s)]
+    climb = [s for s in climb if not _is_a5_first_name(s)]
+    pending = [s for s in pending if not _is_a5_first_name(s)]
+    # multiseed front: unfinished bjt-ms-* verifies before other climb
+    try:
+        from scripts.beijing_multiseed_board import prioritize_seed_queue, ensure_seed_yamls
+        created = ensure_seed_yamls()
+        for s in created:
+            if s not in front and setting_yaml(s).is_file() and not protocol_ok(s):
+                front.insert(0, s)
+        merged = front + climb + pending
+        state["queue"] = prioritize_seed_queue(merged, created)
+        log(f"multiseed front created={len(created)}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"multiseed front skipped: {exc!r}")
+        # drop terminal failures
+    merged = [s for s in (front + climb + pending) if not protocol_ok(s)]
+    state["queue"] = merged
 
 
 def launcher_out_path(setting: str) -> Path:
@@ -444,9 +711,15 @@ def run_one(setting: str, gpu: int) -> int:
         setting,
         "--gpus",
         str(gpu),
-        "--reprepare",
         "--keep-ckpt-on-breakthrough",
     ]
+    # Only reprepare when prepared artifacts are missing (prepare ~28s of ~50s jobs).
+    try:
+        from scripts.run_all import prepared_ready
+        if not prepared_ready(RESULTS / setting / "prepared"):
+            cmd.append("--reprepare")
+    except Exception:
+        cmd.append("--reprepare")
     code = 1
     try:
         with open(out, "a", encoding="utf-8") as handle:
@@ -467,17 +740,40 @@ def run_one(setting: str, gpu: int) -> int:
 
 
 def launch(setting: str, gpu: int) -> int:
+    return launch_batch([setting], gpu)
+
+
+def launch_batch(settings: list[str], gpu: int) -> int:
+    """Launch one setting or a seed batch; track pid on all members."""
     RESULTS.mkdir(parents=True, exist_ok=True)
-    log(f"LAUNCH beijing/{setting} gpu={gpu}")
+    if not settings:
+        raise ValueError("empty batch")
+    primary = settings[0]
+    if len(settings) == 1:
+        log(f"LAUNCH beijing/{primary} gpu={gpu}")
+        cmd = [PYTHON, str(Path(__file__).resolve()), "--run-one", primary, str(gpu)]
+    else:
+        joined = ",".join(settings)
+        log(f"LAUNCH_BATCH n={len(settings)} gpu={gpu} settings={joined}")
+        cmd = [
+            PYTHON,
+            str(ROOT / "scripts" / "beijing_batch_worker.py"),
+            "--gpu",
+            str(gpu),
+            "--settings",
+            joined,
+        ]
     proc = subprocess.Popen(
-        [PYTHON, str(Path(__file__).resolve()), "--run-one", setting, str(gpu)],
+        cmd,
         cwd=str(ROOT),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
         env={**os.environ, "PYTHONUNBUFFERED": "1"},
     )
-    launcher_pid_path(setting).write_text(str(proc.pid) + "\n", encoding="utf-8")
+    nl = chr(10)
+    for s in settings:
+        launcher_pid_path(s).write_text(str(proc.pid) + nl, encoding="utf-8")
     return proc.pid
 
 
@@ -504,27 +800,31 @@ def fill_once(state: dict) -> None:
         while counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU:
             if not city_may_launch(CITY, g):
                 break
-            nxt = None
-            for s in state["queue"]:
-                if s in running or protocol_ok(s) or not setting_yaml(s).is_file():
-                    continue
-                nxt = s
-                break
-            if nxt is None:
+            cand = [
+                s
+                for s in state["queue"]
+                if s not in running and not protocol_ok(s) and setting_yaml(s).is_file()
+            ]
+            if not cand:
                 ensure_queue(state)
-                nxt = next(
-                    (s for s in state["queue"] if s not in running and not protocol_ok(s)),
-                    None,
-                )
-            if nxt is None:
-                return
-            pid = launch(nxt, g)
+                cand = [
+                    s
+                    for s in state["queue"]
+                    if s not in running and not protocol_ok(s) and setting_yaml(s).is_file()
+                ]
+            if not cand:
+                break
+            batch = pack_batch(cand, running)
+            pid = launch_batch(batch, g)
             state.setdefault("launched", []).append(
-                {"setting": nxt, "gpu": g, "pid": pid, "at": tokyo_now()}
+                {"setting": batch[0], "batch": batch, "gpu": g, "pid": pid, "at": tokyo_now()}
             )
-            running[nxt] = g
+            for s in batch:
+                running[s] = g
+                if s in state["queue"]:
+                    state["queue"].remove(s)
             counts[g] = counts.get(g, 0) + 1
-            time.sleep(2)
+            # no sleep: fill all empty seats immediately
 
 
 def main(argv: list[str] | None = None) -> int:

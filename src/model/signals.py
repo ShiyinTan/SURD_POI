@@ -20,6 +20,9 @@ def scale_name(flag):
 
 def _add_origin(origin, kind):
     # The train index already stores train visits. train_val also stores validation.
+    # causal_all stores every split; window rows must not be double-counted.
+    if kind == "causal_all":
+        return False
     if kind == "train_val":
         return int(origin) == ORIGIN_CURRENT
     return int(origin) != ORIGIN_TRAIN
@@ -158,6 +161,7 @@ class CandidateSignals(nn.Module):
         self.trans_decay_hours = float(cfg.get("trans_decay_hours", 24))
         self.user_multihop_hops = int(cfg.get("user_multihop_hops", 2))
         self.offset_hours = float(cfg["utc_offset_hours"])
+        self.time_popularity_alpha = float(cfg.get("time_popularity_alpha", 1.0))
         inits = cfg.get("scale_init") or {}
         for flag, enabled in self.use.items():
             if enabled:
@@ -173,6 +177,11 @@ class CandidateSignals(nn.Module):
         out = {}
         if self.use["use_popularity"]:
             out["use_popularity"] = _tensor([index.log_popularity(int(stamp)) for stamp in as_of], device)
+        if self.use.get("use_time_popularity"):
+            alpha = self.time_popularity_alpha
+            out["use_time_popularity"] = _tensor(
+                [index.log_time_popularity(int(stamp), alpha=alpha) for stamp in as_of], device
+            )
         if self.use["use_user_popularity"]:
             rows = []
             for row, stamp, user in zip(range(len(as_of)), as_of, uid):

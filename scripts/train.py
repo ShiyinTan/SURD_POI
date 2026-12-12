@@ -63,10 +63,15 @@ def _signal_getter(data_dir):
 def _attach_signals(model, cfg, get_index, split):
     if not signal_index_needed(cfg):
         return None
-    kind = "train"
-    if split == "test" and cfg.get("test_context", "train") == "train_val":
-        kind = "train_val"
-    model.attach_signals(get_index(kind))
+    from src.data.signals import resolve_signal_kind
+
+    kind = resolve_signal_kind(cfg, split)
+    index = get_index(kind)
+    if kind == "causal_all":
+        index.set_query_policy(cfg.get("causal_train_val_mode", "include_all"))
+    else:
+        index.set_query_policy("strict_time")
+    model.attach_signals(index)
     return kind
 
 

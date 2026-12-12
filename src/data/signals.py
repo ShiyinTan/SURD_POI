@@ -17,7 +17,14 @@ import numpy as np
 from src.data.features import _finite_pair, to_unix
 from src.data.massive_steps import ordered_trails
 
-SIGNAL_VERSION = "v3"
+SIGNAL_VERSION = "v4"
+# Split codes stored on causal_all indexes (train/val always visible under include_all).
+SPLIT_TRAIN = 0
+SPLIT_VAL = 1
+SPLIT_TEST = 2
+SPLIT_NAME = {"train": SPLIT_TRAIN, "validation": SPLIT_VAL, "test": SPLIT_TEST}
+# Remapped query time for train/val rows under causal_train_val_mode=include_all.
+_INCLUDE_ALL_TV_TIME = np.int64(-10**15)
 SIGNAL_FLAGS = (
     "use_popularity",
     "use_user_popularity",
@@ -50,6 +57,9 @@ SIGNAL_FLAGS = (
     "use_loc_multihop_norm",
     # User CF via bipartite walk user→POI→user→POI (3 steps); degree-normalized, gamma-damped.
     "use_user_cf_multihop",
+    # Time-based popularity: Bayesian prior + cumulative counts with time <= as_of,
+    # normalized by total events up to t (share scale) so early/late queries stay comparable.
+    "use_time_popularity",
 )
 
 # Optional transition→embedding fusion (encoder / gate path). Default off; not logit biases.
@@ -125,9 +135,27 @@ def signal_index_path(data_dir, kind):
         name = "signals_train.npz"
     elif kind == "train_val":
         name = "signals_train_val.npz"
+    elif kind == "causal_all":
+        name = "signals_causal_all.npz"
     else:
-        raise ValueError("signal index kind must be train or train_val")
+        raise ValueError("signal index kind must be train, train_val, or causal_all")
     return Path(data_dir) / name
+
+
+def resolve_signal_kind(cfg, split):
+    """Which prepared signal table a split should attach.
+
+    When test_context=causal_all, *every* split (train/val/test) attaches
+    signals_causal_all.npz. causal_apply_to_train only widens example history;
+    it does not switch the NPZ. Counts still differ by as_of / query_policy
+    (include_all always exposes train+val rows → larger log1p mass than train-only).
+    """
+    context = cfg.get("test_context", "train")
+    if context == "causal_all":
+        return "causal_all"
+    if split == "test" and context == "train_val":
+        return "train_val"
+    return "train"
 
 
 def _cat_index(vocab, category_id):
@@ -172,6 +200,12 @@ class SignalIndex:
         lr_dst=None,
         loc_cell_deg=DEFAULT_LOC_CELL_DEG,
         kind="train",
+        split=None,
+        user_split=None,
+        tr_split=None,
+        ctr_split=None,
+        lr_split=None,
+        train_val_max_time=None,
     ):
         self.n_poi = int(n_poi)
         self.n_users = int(n_users)
@@ -195,6 +229,7 @@ class SignalIndex:
         self.tr_dst = np.asarray(tr_dst, dtype=np.int64)
         self.loc_cell_deg = float(loc_cell_deg)
         self.kind = kind
+        self.query_policy = "strict_time"
         self.poi_lat_rad = np.radians(self.poi_lat)
         self.poi_lon_rad = np.radians(self.poi_lon)
         self.poi_coord_ok = np.isfinite(self.poi_lat) & np.isfinite(self.poi_lon)
@@ -211,6 +246,15 @@ class SignalIndex:
         self.lr_time = np.asarray(lr_time, dtype=np.int64)
         self.lr_src = np.asarray(lr_src, dtype=np.int64)
         self.lr_dst = np.asarray(lr_dst, dtype=np.int64)
+        self.split = None if split is None else np.asarray(split, dtype=np.int8)
+        self.user_split = None if user_split is None else np.asarray(user_split, dtype=np.int8)
+        if train_val_max_time is None and self.split is not None and self.time.size:
+            tv = self.split < SPLIT_TEST
+            train_val_max_time = int(self.time[tv].max()) if np.any(tv) else None
+        self.train_val_max_time = None if train_val_max_time is None else int(train_val_max_time)
+        self.tr_split = None if tr_split is None else np.asarray(tr_split, dtype=np.int8)
+        self.ctr_split = None if ctr_split is None else np.asarray(ctr_split, dtype=np.int8)
+        self.lr_split = None if lr_split is None else np.asarray(lr_split, dtype=np.int8)
         self.n_cells = LOC_CELL_MOD
         self._cache = {}
         self._adj = {}
@@ -230,16 +274,81 @@ class SignalIndex:
         self._cache[key] = value
         return value
 
+    def set_query_policy(self, policy):
+        """strict_time | include_all (causal_all only; train/val always visible)."""
+        policy = "strict_time" if policy in (None, "", "strict_time") else str(policy)
+        if policy not in ("strict_time", "include_all"):
+            raise ValueError("query_policy must be strict_time or include_all")
+        if policy != self.query_policy:
+            self._cache.clear()
+            self._adj.clear()
+            self._cat_adj.clear()
+            self._loc_adj.clear()
+            self._collab_cache.clear()
+            self._poi_users.clear()
+            self._user_poi_sets.clear()
+        self.query_policy = policy
+
+    def _use_include_all(self):
+        return self.kind == "causal_all" and self.query_policy == "include_all" and self.split is not None
+
     def _prefix(self, times, as_of):
         return int(np.searchsorted(times, int(as_of), side="right"))
 
+    def _global_visible(self, as_of):
+        """Indices of city-wide check-ins visible at as_of under the active policy."""
+        if self._use_include_all():
+            return np.flatnonzero((self.split < SPLIT_TEST) | (self.time <= int(as_of)))
+        k = self._prefix(self.time, as_of)
+        return np.arange(k, dtype=np.int64)
+
+    def _edge_visible(self, times, splits, as_of):
+        if splits is None or not self._use_include_all():
+            k = self._prefix(times, as_of)
+            return np.arange(k, dtype=np.int64)
+        return np.flatnonzero((splits < SPLIT_TEST) | (times <= int(as_of)))
+
     def log_popularity(self, as_of):
         def build():
-            k = self._prefix(self.time, as_of)
-            counts = np.bincount(self.poi[:k], minlength=self.n_poi)
+            idx = self._global_visible(as_of)
+            counts = np.bincount(self.poi[idx], minlength=self.n_poi)
             return np.log1p(counts.astype(np.float32))
 
-        return self._memo(("pop", int(as_of)), build)
+        return self._memo(("pop", self.query_policy, int(as_of)), build)
+
+    def log_time_popularity(self, as_of, alpha=1.0):
+        """Bayesian-smoothed share of visits with time <= as_of (strict prefix).
+
+        feature_i = log( (alpha + count_i) / (alpha * n_poi + N_t) * n_poi + eps )
+        so a uniform prior yields ~0 regardless of how large N_t is. Never includes
+        future check-ins. Monotone in as_of for raw counts; share is scale-stable.
+        """
+
+        def build():
+            alpha_f = max(float(alpha), 0.0)
+            # Always strict time prefix for this feature (no include_all inflation).
+            k = self._prefix(self.time, as_of)
+            counts = np.bincount(self.poi[:k], minlength=self.n_poi).astype(np.float64)
+            total = float(counts.sum())
+            denom = alpha_f * float(self.n_poi) + total
+            if denom <= 0.0:
+                share = np.full(self.n_poi, 1.0 / max(self.n_poi, 1), dtype=np.float64)
+            else:
+                share = (alpha_f + counts) / denom
+            # Rescale by n_poi so uniform → ~1 before log → ~0 after log.
+            feat = np.log(share * float(max(self.n_poi, 1)) + 1e-12)
+            return feat.astype(np.float32)
+
+        return self._memo(("tpop", float(alpha), int(as_of)), build)
+
+    def time_popularity_counts(self, as_of):
+        """Raw cumulative POI counts with time <= as_of (for tests / diagnostics)."""
+
+        def build():
+            k = self._prefix(self.time, as_of)
+            return np.bincount(self.poi[:k], minlength=self.n_poi).astype(np.float32)
+
+        return self._memo(("tpopc", int(as_of)), build)
 
     def _user_stop(self, uid, as_of):
         uid = int(uid)
@@ -249,15 +358,28 @@ class SignalIndex:
         end = int(self.user_ptr[uid + 1])
         if start == end:
             return start, start
-        stop = start + int(np.searchsorted(self.user_time[start:end], int(as_of), side="right"))
+        query = int(as_of)
+        if self._use_include_all() and self.train_val_max_time is not None:
+            query = max(query, self.train_val_max_time)
+        stop = start + int(np.searchsorted(self.user_time[start:end], query, side="right"))
         return start, stop
+
+    def _user_visible(self, start, stop, as_of):
+        if start == stop:
+            return np.zeros(0, dtype=bool)
+        if not self._use_include_all() or self.user_split is None:
+            return np.ones(stop - start, dtype=bool)
+        times = self.user_time[start:stop]
+        splits = self.user_split[start:stop]
+        return (splits < SPLIT_TEST) | (times <= int(as_of))
 
     def user_poi_counts(self, uid, as_of):
         def build():
             start, stop = self._user_stop(uid, as_of)
-            return np.bincount(self.user_poi[start:stop], minlength=self.n_poi).astype(np.float32)
+            mask = self._user_visible(start, stop, as_of)
+            return np.bincount(self.user_poi[start:stop][mask], minlength=self.n_poi).astype(np.float32)
 
-        return self._memo(("upc", int(uid), int(as_of)), build)
+        return self._memo(("upc", self.query_policy, int(uid), int(as_of)), build)
 
     def user_transition_counts(self, uid, as_of, source):
         """How often this user left `source` for each POI. The edge time is the arrival."""
@@ -267,7 +389,8 @@ class SignalIndex:
             if int(source) < 0:
                 return feat
             start, stop = self._user_stop(uid, as_of)
-            take = self.user_src[start:stop] == int(source)
+            mask = self._user_visible(start, stop, as_of)
+            take = (self.user_src[start:stop] == int(source)) & mask
             if np.any(take):
                 feat += np.bincount(self.user_poi[start:stop][take], minlength=self.n_poi)
             return feat
@@ -318,7 +441,8 @@ class SignalIndex:
         def build():
             feat = np.zeros(self.n_poi, np.float32)
             start, stop = self._user_stop(uid, as_of)
-            pois = self.user_poi[start:stop]
+            mask = self._user_visible(start, stop, as_of)
+            pois = self.user_poi[start:stop][mask]
             if pois.size == 0:
                 return feat
             last = {}
@@ -334,11 +458,12 @@ class SignalIndex:
     def user_category_counts(self, uid, as_of):
         def build():
             start, stop = self._user_stop(uid, as_of)
-            cats = self.user_cat[start:stop]
+            mask = self._user_visible(start, stop, as_of)
+            cats = self.user_cat[start:stop][mask]
             cats = cats[cats >= 0]
             return np.bincount(cats, minlength=self.n_categories).astype(np.float32)
 
-        return self._memo(("ucc", int(uid), int(as_of)), build)
+        return self._memo(("ucc", self.query_policy, int(uid), int(as_of)), build)
 
     def log_user_category(self, uid, as_of, extra=None):
         counts = self.user_category_counts(uid, as_of)
@@ -353,24 +478,24 @@ class SignalIndex:
 
     def log_hour(self, as_of, hour):
         def build():
-            k = self._prefix(self.time, as_of)
-            mask = self.hour[:k] == int(hour)
-            counts = np.bincount(self.poi[:k][mask], minlength=self.n_poi)
+            idx = self._global_visible(as_of)
+            mask = self.hour[idx] == int(hour)
+            counts = np.bincount(self.poi[idx][mask], minlength=self.n_poi)
             return np.log1p(counts.astype(np.float32))
 
-        return self._memo(("hour", int(as_of), int(hour)), build)
+        return self._memo(("hour", self.query_policy, int(as_of), int(hour)), build)
 
     def log_category_transition(self, as_of, category):
         def build():
             feat = np.zeros(self.n_poi, np.float32)
             if int(category) < 0:
                 return feat
-            k = self._prefix(self.ctr_time, as_of)
-            mask = self.ctr_cat[:k] == int(category)
-            counts = np.bincount(self.ctr_poi[:k][mask], minlength=self.n_poi)
+            idx = self._edge_visible(self.ctr_time, self.ctr_split, as_of)
+            mask = self.ctr_cat[idx] == int(category)
+            counts = np.bincount(self.ctr_poi[idx][mask], minlength=self.n_poi)
             return np.log1p(counts.astype(np.float32))
 
-        return self._memo(("ctr", int(as_of), int(category)), build)
+        return self._memo(("ctr", self.query_policy, int(as_of), int(category)), build)
 
     def log_cat_cat_transition(self, as_of, category):
         """Cat→cat mass from `category`, mapped onto POIs of each destination category.
@@ -384,11 +509,11 @@ class SignalIndex:
             feat = np.zeros(self.n_poi, np.float32)
             if int(category) < 0 or self.n_categories == 0:
                 return feat
-            k = self._prefix(self.ctr_time, as_of)
-            mask = self.ctr_cat[:k] == int(category)
+            idx = self._edge_visible(self.ctr_time, self.ctr_split, as_of)
+            mask = self.ctr_cat[idx] == int(category)
             if not np.any(mask):
                 return feat
-            dst = self.ctr_poi[:k][mask]
+            dst = self.ctr_poi[idx][mask]
             dst_cat = self.poi_category[dst]
             ok = dst_cat >= 0
             if not np.any(ok):
@@ -398,7 +523,7 @@ class SignalIndex:
             feat[known] = np.log1p(cat_counts[self.poi_category[known]])
             return feat
 
-        return self._memo(("cctr", int(as_of), int(category)), build)
+        return self._memo(("cctr", self.query_policy, int(as_of), int(category)), build)
 
     def user_category_transition_counts(self, uid, as_of, category):
         """How often this user arrived at each POI after leaving a POI of `category`.
@@ -670,14 +795,14 @@ class SignalIndex:
             feat = np.zeros(self.n_poi, np.float32)
             if int(source) < 0:
                 return feat
-            k = self._prefix(self.tr_time, as_of)
-            src = self.tr_src[:k]
-            dst = self.tr_dst[:k]
+            idx = self._edge_visible(self.tr_time, self.tr_split, as_of)
+            src = self.tr_src[idx]
+            dst = self.tr_dst[idx]
             taken = src == int(source)
             feat += np.bincount(dst[taken], minlength=self.n_poi)
             return feat
 
-        return self._memo(("tr", int(as_of), int(source)), build)
+        return self._memo(("tr", self.query_policy, int(as_of), int(source)), build)
 
     def _topk_ids(self, counts, k):
         """Return (ids, probs) for the top-k positive counts. Empty if none."""
@@ -707,11 +832,11 @@ class SignalIndex:
             feat = np.zeros(self.n_categories, np.float32)
             if int(category) < 0 or self.n_categories == 0:
                 return feat
-            k = self._prefix(self.ctr_time, as_of)
-            mask = self.ctr_cat[:k] == int(category)
+            idx = self._edge_visible(self.ctr_time, self.ctr_split, as_of)
+            mask = self.ctr_cat[idx] == int(category)
             if not np.any(mask):
                 return feat
-            dst = self.ctr_poi[:k][mask]
+            dst = self.ctr_poi[idx][mask]
             dst_cat = self.poi_category[dst]
             ok = dst_cat >= 0
             if not np.any(ok):
@@ -1107,7 +1232,8 @@ class SignalIndex:
         return feat
 
 
-def _pack_group(rows, vocab, offset_hours, into):
+def _pack_group(rows, vocab, offset_hours, into, split_id=SPLIT_TRAIN):
+    split_id = int(split_id)
     for _key, events, _dropped in ordered_trails(rows):
         prev = None
         for event in events:
@@ -1122,6 +1248,7 @@ def _pack_group(rows, vocab, offset_hours, into):
             into["time"].append(unix)
             into["poi"].append(int(poi))
             into["hour"].append(int(stamp.hour))
+            into["split"].append(split_id)
             pair = _finite_pair(event.get("lat"), event.get("lon"))
             if pair is not None:
                 into["lat_sum"][poi] += pair[0]
@@ -1131,26 +1258,33 @@ def _pack_group(rows, vocab, offset_hours, into):
                 into["cat_votes"][poi, cat] += 1
             if uid != 0:
                 source = int(prev[0]) if prev is not None else -1
-                into["users"][uid].append((unix, int(poi), int(cat), source))
+                into["users"][uid].append((unix, int(poi), int(cat), source, split_id))
             if prev is not None:
                 prev_poi, prev_cat = prev
                 into["tr_time"].append(unix)
                 into["tr_src"].append(prev_poi)
                 into["tr_dst"].append(int(poi))
+                into["tr_split"].append(split_id)
                 if prev_cat >= 0:
                     into["ctr_time"].append(unix)
                     into["ctr_cat"].append(prev_cat)
                     into["ctr_poi"].append(int(poi))
+                    into["ctr_split"].append(split_id)
             prev = (int(poi), int(cat))
 
 
-def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
-    """row_groups is a list of row lists. Edges do not cross groups."""
+def build_signal_index(row_groups, vocab, offset_hours, kind="train", split_ids=None):
+    """row_groups is a list of row lists. Edges do not cross groups.
+
+    split_ids (optional) parallels row_groups with SPLIT_* codes; required for causal_all
+    include_all queries that must keep all train/val visible.
+    """
     n_categories = len(vocab.categories)
     into = {
         "time": [],
         "poi": [],
         "hour": [],
+        "split": [],
         "lat_sum": np.zeros(vocab.n_poi, np.float64),
         "lon_sum": np.zeros(vocab.n_poi, np.float64),
         "coord_n": np.zeros(vocab.n_poi, np.float64),
@@ -1159,21 +1293,29 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
         "tr_time": [],
         "tr_src": [],
         "tr_dst": [],
+        "tr_split": [],
         "ctr_time": [],
         "ctr_cat": [],
         "ctr_poi": [],
+        "ctr_split": [],
     }
-    for rows in row_groups:
+    if split_ids is None:
+        split_ids = [SPLIT_TRAIN] * len(row_groups)
+    if len(split_ids) != len(row_groups):
+        raise ValueError("split_ids must parallel row_groups")
+    for rows, split_id in zip(row_groups, split_ids):
         if rows:
-            _pack_group(rows, vocab, offset_hours, into)
+            _pack_group(rows, vocab, offset_hours, into, split_id=split_id)
     time = np.asarray(into["time"], dtype=np.int64)
     poi = np.asarray(into["poi"], dtype=np.int64)
     hour = np.asarray(into["hour"], dtype=np.int16)
+    split = np.asarray(into["split"], dtype=np.int8)
     if time.size:
         order = np.argsort(time, kind="mergesort")
-        time, poi, hour = time[order], poi[order], hour[order]
+        time, poi, hour, split = time[order], poi[order], hour[order], split[order]
     else:
         time, poi, hour = _empty_int(), _empty_int(), _empty_int(np.int16)
+        split = np.zeros(0, np.int8)
 
     def _sorted_edges(times, *columns):
         times = np.asarray(times, dtype=np.int64)
@@ -1183,18 +1325,25 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
         order = np.argsort(times, kind="mergesort")
         return (times[order],) + tuple(column[order] for column in columns)
 
-    tr_time, tr_src, tr_dst = _sorted_edges(into["tr_time"], into["tr_src"], into["tr_dst"])
-    ctr_time, ctr_cat, ctr_poi = _sorted_edges(into["ctr_time"], into["ctr_cat"], into["ctr_poi"])
+    tr_time, tr_src, tr_dst, tr_split = _sorted_edges(
+        into["tr_time"], into["tr_src"], into["tr_dst"], into["tr_split"]
+    )
+    ctr_time, ctr_cat, ctr_poi, ctr_split = _sorted_edges(
+        into["ctr_time"], into["ctr_cat"], into["ctr_poi"], into["ctr_split"]
+    )
     tr_src = tr_src.astype(np.int64, copy=False) if tr_time.size else _empty_int()
     tr_dst = tr_dst.astype(np.int64, copy=False) if tr_time.size else _empty_int()
+    tr_split = tr_split.astype(np.int8, copy=False) if tr_time.size else np.zeros(0, np.int8)
     ctr_cat = ctr_cat.astype(np.int16, copy=False) if ctr_time.size else _empty_int(np.int16)
     ctr_poi = ctr_poi.astype(np.int64, copy=False) if ctr_time.size else _empty_int()
+    ctr_split = ctr_split.astype(np.int8, copy=False) if ctr_time.size else np.zeros(0, np.int8)
 
     user_ptr = np.zeros(vocab.n_users + 1, np.int64)
     user_time_parts = []
     user_poi_parts = []
     user_cat_parts = []
     user_src_parts = []
+    user_split_parts = []
     cursor = 0
     users = into["users"]
     for uid in range(vocab.n_users):
@@ -1205,12 +1354,14 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
             user_poi_parts.append(np.asarray([item[1] for item in rows], dtype=np.int64))
             user_cat_parts.append(np.asarray([item[2] for item in rows], dtype=np.int16))
             user_src_parts.append(np.asarray([item[3] for item in rows], dtype=np.int64))
+            user_split_parts.append(np.asarray([item[4] for item in rows], dtype=np.int8))
             cursor += len(rows)
     user_ptr[vocab.n_users] = cursor
     user_time = np.concatenate(user_time_parts) if user_time_parts else _empty_int()
     user_poi = np.concatenate(user_poi_parts) if user_poi_parts else _empty_int()
     user_cat = np.concatenate(user_cat_parts) if user_cat_parts else _empty_int(np.int16)
     user_src = np.concatenate(user_src_parts) if user_src_parts else _empty_int()
+    user_split = np.concatenate(user_split_parts) if user_split_parts else np.zeros(0, np.int8)
 
     poi_lat = np.full(vocab.n_poi, np.nan, np.float64)
     poi_lon = np.full(vocab.n_poi, np.nan, np.float64)
@@ -1243,6 +1394,8 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
     lr_src = lr_src.astype(np.int64, copy=False) if lr_time.size else _empty_int()
     lr_dst = lr_dst.astype(np.int64, copy=False) if lr_time.size else _empty_int()
 
+    tv = split < SPLIT_TEST
+    train_val_max_time = int(time[tv].max()) if time.size and np.any(tv) else None
     return SignalIndex(
         vocab.n_poi,
         vocab.n_users,
@@ -1270,6 +1423,11 @@ def build_signal_index(row_groups, vocab, offset_hours, kind="train"):
         lr_dst=lr_dst,
         loc_cell_deg=cell_deg,
         kind=kind,
+        split=split,
+        user_split=user_split,
+        tr_split=tr_split,
+        ctr_split=ctr_split,
+        train_val_max_time=train_val_max_time,
     )
 
 
@@ -1302,6 +1460,13 @@ def save_signal_index(path, index):
         lr_src=index.lr_src,
         lr_dst=index.lr_dst,
         loc_cell_deg=np.asarray([float(index.loc_cell_deg)]),
+        split=np.asarray([] if index.split is None else index.split, dtype=np.int8),
+        user_split=np.asarray([] if index.user_split is None else index.user_split, dtype=np.int8),
+        tr_split=np.asarray([] if index.tr_split is None else index.tr_split, dtype=np.int8),
+        ctr_split=np.asarray([] if index.ctr_split is None else index.ctr_split, dtype=np.int8),
+        train_val_max_time=np.asarray(
+            [-1 if index.train_val_max_time is None else int(index.train_val_max_time)], dtype=np.int64
+        ),
     )
 
 
@@ -1311,7 +1476,13 @@ def load_signal_index(path, kind=None):
     if version != SIGNAL_VERSION:
         raise ValueError(f"signal version {version} != {SIGNAL_VERSION}; run prepare.py again")
     if kind is None:
-        kind = "train_val" if "train_val" in Path(path).name else "train"
+        name = Path(path).name
+        if "causal_all" in name:
+            kind = "causal_all"
+        elif "train_val" in name:
+            kind = "train_val"
+        else:
+            kind = "train"
     loc_cell_deg = float(blob["loc_cell_deg"][0]) if "loc_cell_deg" in blob.files else DEFAULT_LOC_CELL_DEG
     return SignalIndex(
         int(blob["n_poi"]),
@@ -1340,4 +1511,13 @@ def load_signal_index(path, kind=None):
         lr_dst=blob["lr_dst"] if "lr_dst" in blob.files else None,
         loc_cell_deg=loc_cell_deg,
         kind=kind,
+        split=blob["split"] if "split" in blob.files and blob["split"].size else None,
+        user_split=blob["user_split"] if "user_split" in blob.files and blob["user_split"].size else None,
+        tr_split=blob["tr_split"] if "tr_split" in blob.files and blob["tr_split"].size else None,
+        ctr_split=blob["ctr_split"] if "ctr_split" in blob.files and blob["ctr_split"].size else None,
+        train_val_max_time=(
+            None
+            if "train_val_max_time" not in blob.files or int(blob["train_val_max_time"][0]) < 0
+            else int(blob["train_val_max_time"][0])
+        ),
     )

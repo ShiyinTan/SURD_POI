@@ -77,6 +77,9 @@ head_quantile: 0.8
 # Features are log1p counts, a recency weight, or a distance kernel.
 # Counts include check-ins at or before as_of. These terms sit outside the 17 blocks.
 use_popularity: false
+# Time-normalized popularity (Bayesian prior + cumulative share up to as_of). Default off.
+use_time_popularity: false
+time_popularity_alpha: 1.0
 use_user_popularity: false
 use_user_category: false
 use_repeat: false
@@ -139,8 +142,25 @@ ppr_iters: 10
 trans_decay_hours: 24
 user_multihop_hops: 2
 # Test examples only. train = the test trail. train_val = that trail plus the user's
-# train and validation check-ins before the target. Test signal tables follow this switch.
+# train and validation check-ins before the target. causal_all = all splits in the
+# signal tables / history pool with as_of causality (own setting only; default stays train).
+# Test signal tables follow this switch.
 test_context: train
+# Only read when test_context=causal_all. include_all = test history/signals always see
+# every train+val row (even if time >= target) plus earlier test-period rows; strict_time
+# = every source gated by time < target. Massive-STEPS cities are usually global-chrono
+# so the two agree for train+val; keep both for honesty.
+causal_train_val_mode: include_all
+# Unified causal_all: when causal_widen_history is true, train/val/test ALL use the
+# same history pool and the same causal_train_val_mode (code forces apply_all).
+# Keep false only for trail-only / sanity ablations with widen_history false.
+causal_apply_to_train: true
+# causal_all only. all = index train+val+test (default). train = index train rows
+# only (sanity: causal_all code path with train-only counts).
+causal_index_scope: all
+# causal_all only. true = widen history for every split under the same time rule.
+# false = trail-prefix history only (sanity / ablation).
+causal_widen_history: true
 # Drop val/test samples whose user or target POI is absent from train (STHGCN remove_unseen_user_poi).
 remove_unseen_user_poi: true
 # Protocol tag written into run.json / climb_history so old-protocol runs stay distinguishable.
