@@ -218,6 +218,135 @@ SOFT_TOPK_RECIPES: list[tuple[str, dict[str, str]]] = [
         "distance_kernel_mode": "gaussian",
     }),
 ]
+# t424u-A: magnitude balance — shrink α / normalize f_k / align Σαf to qWᵀ+b / boost query share.
+MAG_BALANCE_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("magbal-zscore-v1", {
+        "signal_feature_norm_mode": "zscore",
+        "use_signal_feature_norm": "true",
+    }),
+    ("magbal-rank-v1", {
+        "signal_feature_norm_mode": "rank",
+        "use_signal_feature_norm": "true",
+    }),
+    ("magbal-rms-a03-v1", {
+        "use_signal_feature_norm": "true",
+        "signal_feature_norm_mode": "rms",
+        "signal_scale_init": "0.3",
+    }),
+    ("magbal-a01-v1", {"signal_scale_init": "0.1"}),
+    ("magbal-a03-v1", {"signal_scale_init": "0.3"}),
+    ("magbal-align-std-v1", {"signal_dot_align_mode": "std_match"}),
+    ("magbal-align-ln-v1", {"signal_dot_align_mode": "layernorm"}),
+    ("magbal-align-temp-v1", {"signal_dot_align_mode": "temperature"}),
+    ("magbal-align-std-a03-v1", {
+        "signal_dot_align_mode": "std_match",
+        "signal_scale_init": "0.3",
+        "use_signal_feature_norm": "true",
+        "signal_feature_norm_mode": "zscore",
+    }),
+    ("magbal-qboost-v1", {
+        "query_pre_scale": "2.0",
+        "signal_scale_init": "0.3",
+    }),
+    ("magbal-wstd-v1", {
+        "w_init_std": "0.05",
+        "use_dot_logit_scale": "true",
+        "signal_scale_init": "0.3",
+    }),
+    ("magbal-qboost-align-v1", {
+        "query_pre_scale": "2.0",
+        "signal_dot_align_mode": "std_match",
+        "signal_scale_init": "0.1",
+        "use_dot_logit_scale": "true",
+    }),
+]
+
+# t424u-B / t425u follow-up: synergy fusion × width axes.
+# Axes: (a) triples16 → higher-order block out w=16; (b) interaction_dim=16;
+#       (c) both. Crossed with attn/xattn/bilinear/mlp/prod_attn (+ prod controls,
+#       prod_attn with strongly negative res_gate ≈ pure prod at start).
+def _synergy_width_ov(profile: str, user_dim: int = 32) -> dict[str, str]:
+    from src.model.blocks import HISTORY_WIDTH_PROFILES
+
+    key = {
+        "triples16": "triples16",
+        "uniform16": "uniform16",
+        "sota": "sota",
+    }.get(profile, profile)
+    widths = HISTORY_WIDTH_PROFILES[key]
+    return {
+        "history_width_profile": key,
+        "output_dim": str(int(sum(widths) + int(user_dim))),
+    }
+
+
+def _synergy_axis_ov(axis: str, user_dim: int = 32) -> dict[str, str]:
+    """axis: base|t16|idim16|both16."""
+    if axis in {"", "base", "none"}:
+        return {}
+    if axis == "t16":
+        return _synergy_width_ov("triples16", user_dim=user_dim)
+    if axis == "idim16":
+        return {"interaction_dim": "16"}
+    if axis == "both16":
+        ov = _synergy_width_ov("triples16", user_dim=user_dim)
+        ov["interaction_dim"] = "16"
+        return ov
+    raise ValueError(f"unknown synergy width axis: {axis}")
+
+
+def _build_synergy_fuse_recipes() -> list[tuple[str, dict[str, str]]]:
+    modes = ("attn", "xattn", "bilinear", "mlp", "prod_attn")
+    axes = (
+        ("", "base"),       # default w / interaction_dim from base
+        ("t16", "t16"),     # (a) triples16
+        ("idim16", "idim16"),  # (b) interaction_dim=16
+        ("both16", "both16"),  # (c) both
+    )
+    recipes: list[tuple[str, dict[str, str]]] = []
+    # Mode × axis cross.
+    for mode in modes:
+        for axis_key, axis_tag in axes:
+            tag = f"synfuse-{mode}-{axis_tag}-v2" if axis_tag != "base" else f"synfuse-{mode}-v2"
+            ov: dict[str, str] = {"synergy_fuse_mode": mode}
+            ov.update(_synergy_axis_ov(axis_key))
+            recipes.append((tag, ov))
+    # Width-only prod controls (a/b/c) so width effects are not confounded with fuse mode.
+    for axis_key, axis_tag in axes[1:]:
+        recipes.append(
+            (f"synfuse-prod-{axis_tag}-v2", {
+                "synergy_fuse_mode": "prod",
+                **_synergy_axis_ov(axis_key),
+            })
+        )
+    # prod_attn with strongly negative res_gate (λ≈0 ≈ pure prod at start).
+    for axis_key, axis_tag in axes:
+        tag = (
+            f"synfuse-prodattn-gateneg-{axis_tag}-v2"
+            if axis_tag != "base"
+            else "synfuse-prodattn-gateneg-v2"
+        )
+        ov = {
+            "synergy_fuse_mode": "prod_attn",
+            "synergy_prod_attn_gate_init": "-8.0",
+        }
+        ov.update(_synergy_axis_ov(axis_key))
+        recipes.append((tag, ov))
+    # Keep a couple of v1 aliases for continuity with the first enqueue wave.
+    recipes.extend(
+        [
+            ("synfuse-mix-v1", {"synergy_fuse_mode": "softmax_mix"}),
+            ("synfuse-attn-u16-v1", {
+                "synergy_fuse_mode": "attn",
+                **_synergy_width_ov("uniform16"),
+            }),
+        ]
+    )
+    return recipes
+
+
+SYNERGY_FUSE_RECIPES: list[tuple[str, dict[str, str]]] = _build_synergy_fuse_recipes()
+
 # t414u: stronger logits beyond qWᵀ+b+Σαf — queue head over other structural families.
 LOGIT_EXPR_RECIPES: list[tuple[str, dict[str, str]]] = [
     ("logit-candmlp-v1", {
@@ -627,6 +756,55 @@ def generate_soft_topk_batch(group: str = "train", max_new: int = 48) -> list[st
     return created
 
 
+def generate_mag_balance_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t424u-A: signal / dot magnitude balance overlays on top-N signal-bearing bases."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, overrides in MAG_BALANCE_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            if not _base_has_signals(base):
+                continue
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "量级平衡")
+            if name:
+                created.append(name)
+    return created
+
+
+def generate_synergy_fuse_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t424u-B: synergy fusion / higher-order width overlays on top-N bases."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, base_overrides in SYNERGY_FUSE_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            overrides = dict(base_overrides)
+            base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+            ud = int(float(base_kv.get("user_dim") or overrides.get("user_dim") or 32))
+            # Recompute output_dim from this base's user_dim when a width profile is set.
+            if "history_width_profile" in overrides:
+                profile = str(overrides["history_width_profile"])
+                width_ov = _synergy_width_ov(profile, user_dim=ud)
+                overrides["history_width_profile"] = width_ov["history_width_profile"]
+                overrides["output_dim"] = width_ov["output_dim"]
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "Synergy融合")
+            if name:
+                created.append(name)
+    return created
+
+
 def generate_priority_batch(group: str = "train", max_new: int = 48) -> list[str]:
     """Force-create overlays only from PRIORITY_FAMILIES (CL / aug / EMA-SWA)."""
     bases = pick_top_bases(group=group, n=TOP_BASES_N)
@@ -712,9 +890,18 @@ def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]
 def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
     """Keep queue fed with structural diversity on top bases."""
     created: list[str] = []
-    # t417u soft top-k first, then t414u logits, then signal-fusion, then other structural.
-    head_n = max(12, int(round(max_new * 0.40)))
-    created.extend(generate_soft_topk_batch(group=group, max_new=head_n))
+    # t424u: magnitude balance + synergy fuse at head, then soft-topk / logits / sigfuse.
+    head_n = max(16, int(round(max_new * 0.45)))
+    half = max(8, head_n // 2)
+    created.extend(generate_mag_balance_batch(group=group, max_new=half))
+    if len(created) < head_n:
+        created.extend(
+            generate_synergy_fuse_batch(group=group, max_new=head_n - len(created))
+        )
+    if len(created) < max_new:
+        created.extend(
+            generate_soft_topk_batch(group=group, max_new=max(8, max_new - len(created)))
+        )
     if len(created) < max_new:
         created.extend(
             generate_logit_expr_batch(group=group, max_new=max_new - len(created))

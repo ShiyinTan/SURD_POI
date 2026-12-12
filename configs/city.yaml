@@ -69,12 +69,31 @@ signal_fusion_mode: sum
 use_signal_bilinear: false
 use_signal_query_scale: false
 use_signal_feature_norm: false
+# When use_signal_feature_norm is true: rms (legacy). zscore|rank also auto-enable norm.
+signal_feature_norm_mode: rms
+# Default α_k init for every active signal (scale_init dict still overrides per flag).
+signal_scale_init: 1.0
+# Align Σαf toward qWᵀ+b magnitude before add: none|std_match|layernorm|temperature.
+signal_dot_align_mode: none
+# Raise query / dot share (defaults keep old behaviour).
+query_pre_scale: 1.0
+w_init_std: 0.02
+use_dot_logit_scale: false
 use_signal_film: false
 use_signal_per_temp: false
 signal_feature_transform: none
 signal_extra_temp: 1.0
 signal_gate_temp: 1.0
 signal_moe_top_k: 2
+# SURD multi-source synergy fusion inside InteractionBlocks (default = product ∏ low_s).
+synergy_fuse_mode: prod
+synergy_attn_heads: 2
+synergy_bilinear_rank: 4
+# prod_attn only: res_gate init. 0 → λ≈0.5; strongly negative (e.g. -8) → λ≈0 ≈ pure prod at start.
+synergy_prod_attn_gate_init: 0.0
+# Optional width profile: none uses history_widths; triples16 / uniform16 raise higher-order dims.
+# Changing widths changes q dim — keep output_dim = sum(widths)+user_dim.
+history_width_profile: none
 # Stronger logit expressions beyond qWᵀ+b+Σαf (default = linear dot). All off.
 logit_expr_mode: dot
 logit_mlp_hidden: 64

@@ -45,6 +45,40 @@ def history_widths(override):
     return widths
 
 
+# Climb SOTA (Beijing lead overlays): base 24, singles+pairs 16, triples+quad 8.
+BEIJING_SOTA_HISTORY_WIDTHS = (24,) + (16,) * 10 + (8,) * 5
+# Raise triples/quad from 8→16 (pairs already 16).
+TRIPLES16_HISTORY_WIDTHS = (24,) + (16,) * 15
+# Every block width 16 (including base).
+UNIFORM16_HISTORY_WIDTHS = (16,) * 16
+
+HISTORY_WIDTH_PROFILES = {
+    "sota": BEIJING_SOTA_HISTORY_WIDTHS,
+    "beijing_sota": BEIJING_SOTA_HISTORY_WIDTHS,
+    "triples16": TRIPLES16_HISTORY_WIDTHS,
+    "higher16": TRIPLES16_HISTORY_WIDTHS,
+    "uniform16": UNIFORM16_HISTORY_WIDTHS,
+    "all16": UNIFORM16_HISTORY_WIDTHS,
+}
+
+
+def resolve_history_widths(cfg):
+    """Resolve block widths from `history_width_profile` or `history_widths`.
+
+    Profile wins when set (and not none/off). Callers must keep
+    output_dim == sum(widths) + user_dim.
+    """
+    profile = str((cfg or {}).get("history_width_profile") or "").lower()
+    if profile in {"", "none", "null", "default", "off", "false"}:
+        return history_widths((cfg or {}).get("history_widths"))
+    if profile not in HISTORY_WIDTH_PROFILES:
+        raise ValueError(
+            "history_width_profile must be none|sota|triples16|uniform16, "
+            f"got {profile!r}"
+        )
+    return HISTORY_WIDTH_PROFILES[profile]
+
+
 def surd_column_names():
     return tuple(f"U_{name}" for name in SOURCES) + tuple(f"R_{name}" for name in MULTIS) + tuple(
         f"S_{name}" for name in MULTIS
@@ -190,13 +224,150 @@ class SourceEncoder(nn.Module):
         return hidden
 
 
+class SynergyMixer(nn.Module):
+    """Optional multi-source fusion replacing ∏ low_s (default prod keeps old path)."""
+
+    def __init__(
+        self,
+        mode,
+        interaction_dim,
+        n_sources,
+        n_heads=2,
+        rank=4,
+        prod_attn_gate_init=0.0,
+    ):
+        super().__init__()
+        self.mode = str(mode or "prod").lower()
+        self.d = int(interaction_dim)
+        self.k = int(n_sources)
+        self.n_heads = max(1, int(n_heads))
+        if self.d % self.n_heads != 0:
+            # Fall back to 1 head when interaction_dim does not divide.
+            self.n_heads = 1
+        self.head_dim = self.d // self.n_heads
+        self.rank = max(1, int(rank))
+        if self.mode in {"attn", "selfattn", "prod_attn"}:
+            self.qkv = nn.Linear(self.d, 3 * self.d)
+            self.out = nn.Linear(self.d, self.d)
+            nn.init.zeros_(self.out.weight)
+            nn.init.zeros_(self.out.bias)
+        else:
+            self.qkv = None
+            self.out = None
+        if self.mode in {"xattn", "crossattn"}:
+            self.xq = nn.Linear(self.d, self.d)
+            self.xk = nn.Linear(self.d, self.d)
+            self.xv = nn.Linear(self.d, self.d)
+            self.xout = nn.Linear(self.d, self.d)
+            nn.init.zeros_(self.xout.weight)
+            nn.init.zeros_(self.xout.bias)
+        else:
+            self.xq = self.xk = self.xv = self.xout = None
+        if self.mode in {"bilinear", "tucker"}:
+            self.left = nn.Linear(self.d, self.rank, bias=False)
+            self.right = nn.Linear(self.d, self.rank, bias=False)
+            self.bilin_out = nn.Linear(self.rank, self.d)
+            self.gate = nn.Linear(self.d * 2, self.d)
+        else:
+            self.left = self.right = self.bilin_out = self.gate = None
+        if self.mode == "mlp":
+            self.mlp = nn.Sequential(
+                nn.Linear(self.d * self.k, self.d * 2),
+                nn.ReLU(),
+                nn.Linear(self.d * 2, self.d),
+            )
+        else:
+            self.mlp = None
+        if self.mode in {"softmax", "softmax_mix", "mix"}:
+            self.mix_logits = nn.Parameter(torch.zeros(self.k))
+        else:
+            self.mix_logits = None
+        if self.mode == "prod_attn":
+            # Default 0 → λ=sigmoid(0)=0.5. Strongly negative (e.g. -8) → λ≈0 ≈ pure prod.
+            self.res_gate = nn.Parameter(torch.tensor(float(prod_attn_gate_init)))
+        else:
+            self.res_gate = None
+
+    def _self_attn(self, tokens):
+        # tokens: [B, K, D]
+        batch, k, _ = tokens.shape
+        qkv = self.qkv(tokens).view(batch, k, 3, self.n_heads, self.head_dim)
+        q, key, v = qkv.unbind(dim=2)
+        q = q.permute(0, 2, 1, 3)
+        key = key.permute(0, 2, 1, 3)
+        v = v.permute(0, 2, 1, 3)
+        scores = torch.matmul(q, key.transpose(-2, -1)) / math.sqrt(self.head_dim)
+        weights = torch.softmax(scores, dim=-1)
+        ctx = torch.matmul(weights, v).permute(0, 2, 1, 3).contiguous().view(batch, k, self.d)
+        return self.out(ctx).mean(dim=1)
+
+    def _cross_attn(self, tokens):
+        # First source = query; remaining = key/value. Fallback to mean if K==1.
+        batch, k, _ = tokens.shape
+        if k == 1:
+            return tokens[:, 0]
+        q = self.xq(tokens[:, :1])  # [B,1,D]
+        key = self.xk(tokens[:, 1:])
+        v = self.xv(tokens[:, 1:])
+        qh = q.view(batch, 1, self.n_heads, self.head_dim).permute(0, 2, 1, 3)
+        kh = key.view(batch, k - 1, self.n_heads, self.head_dim).permute(0, 2, 1, 3)
+        vh = v.view(batch, k - 1, self.n_heads, self.head_dim).permute(0, 2, 1, 3)
+        scores = torch.matmul(qh, kh.transpose(-2, -1)) / math.sqrt(self.head_dim)
+        weights = torch.softmax(scores, dim=-1)
+        ctx = torch.matmul(weights, vh).permute(0, 2, 1, 3).contiguous().view(batch, 1, self.d)
+        return self.xout(ctx[:, 0])
+
+    def _bilinear(self, tokens):
+        # Pairwise low-rank bilinear, gated residual over mean.
+        mean = tokens.mean(dim=1)
+        acc = torch.zeros(tokens.shape[0], self.rank, device=tokens.device, dtype=tokens.dtype)
+        for i in range(self.k):
+            for j in range(i + 1, self.k):
+                acc = acc + self.left(tokens[:, i]) * self.right(tokens[:, j])
+        fused = self.bilin_out(acc)
+        gate = torch.sigmoid(self.gate(torch.cat([mean, fused], dim=-1)))
+        return gate * fused + (1.0 - gate) * mean
+
+    def forward(self, tokens, prod_fallback):
+        """tokens [B,K,D]; prod_fallback [B,D] = ∏ low_s (and optional synergy_add)."""
+        mode = self.mode
+        if mode in {"", "prod", "product", "mul"}:
+            return prod_fallback
+        if mode in {"attn", "selfattn"}:
+            return self._self_attn(tokens)
+        if mode in {"xattn", "crossattn"}:
+            return self._cross_attn(tokens)
+        if mode in {"bilinear", "tucker"}:
+            return self._bilinear(tokens)
+        if mode == "mlp":
+            return self.mlp(tokens.reshape(tokens.shape[0], -1))
+        if mode in {"softmax", "softmax_mix", "mix"}:
+            weights = torch.softmax(self.mix_logits, dim=0).view(1, self.k, 1)
+            return (weights * tokens).sum(dim=1)
+        if mode == "prod_attn":
+            attn = self._self_attn(tokens)
+            mix = torch.sigmoid(self.res_gate)
+            return (1.0 - mix) * prod_fallback + mix * attn
+        raise ValueError(f"unknown synergy_fuse_mode: {mode}")
+
+
 class InteractionBlocks(nn.Module):
     """16 gated trajectory blocks. Returns their concatenation and H* = [h_P; h_C; h_T; h_L]."""
 
-    def __init__(self, encoder_dim, interaction_dim, widths):
+    def __init__(
+        self,
+        encoder_dim,
+        interaction_dim,
+        widths,
+        synergy_fuse_mode="prod",
+        synergy_attn_heads=2,
+        synergy_bilinear_rank=4,
+        synergy_prod_attn_gate_init=0.0,
+    ):
         super().__init__()
         self.widths = tuple(widths)
         self.names = BLOCK_NAMES
+        self.synergy_fuse_mode = str(synergy_fuse_mode or "prod").lower()
         if len(self.widths) != len(self.names):
             raise ValueError("width count does not match block names")
         self.to_interaction = nn.ModuleDict(
@@ -204,6 +375,7 @@ class InteractionBlocks(nn.Module):
         )
         self.proj = nn.ModuleList()
         self.gate = nn.ModuleList()
+        self.mixers = nn.ModuleDict()
         history_dim = encoder_dim * len(SOURCES)
         for name, width in zip(self.names, self.widths):
             in_dim = history_dim if name == "base" else interaction_dim
@@ -212,6 +384,16 @@ class InteractionBlocks(nn.Module):
             nn.init.zeros_(gate.weight)
             nn.init.zeros_(gate.bias)
             self.gate.append(gate)
+            # Multi-source synergy blocks (pairs/triples/quad); singles stay passthrough.
+            if name in MULTIS and self.synergy_fuse_mode not in {"", "prod", "product", "mul"}:
+                self.mixers[name] = SynergyMixer(
+                    self.synergy_fuse_mode,
+                    interaction_dim,
+                    n_sources=len(name),
+                    n_heads=synergy_attn_heads,
+                    rank=synergy_bilinear_rank,
+                    prod_attn_gate_init=synergy_prod_attn_gate_init,
+                )
 
     def forward(self, hidden, synergy_add=None):
         packed = torch.cat([hidden[name] for name in SOURCES], dim=-1)
@@ -220,13 +402,21 @@ class InteractionBlocks(nn.Module):
         for name, proj, gate in zip(self.names, self.proj, self.gate):
             if name == "base":
                 raw = proj(packed)
+            elif name in SOURCES:
+                raw = proj(low[name])
             else:
-                raw = low[name[0]]
+                # Multi-source: default product; optional mixer replaces/residuals it.
+                prod = low[name[0]]
                 for source in name[1:]:
-                    raw = raw * low[source]
+                    prod = prod * low[source]
                 if synergy_add and name in synergy_add:
-                    raw = raw + synergy_add[name]
-                raw = proj(raw)
+                    prod = prod + synergy_add[name]
+                if name in self.mixers:
+                    tokens = torch.stack([low[s] for s in name], dim=1)
+                    fused = self.mixers[name](tokens, prod)
+                else:
+                    fused = prod
+                raw = proj(fused)
             scale = 2.0 * torch.sigmoid(gate(raw))
             pieces.append(scale * l2_normalize(raw))
         return torch.cat(pieces, dim=-1), packed

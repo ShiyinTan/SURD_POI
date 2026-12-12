@@ -292,6 +292,7 @@ def load_config(path):
         "use_soft_embed_topk",
         "use_soft_user_graph",
         "use_soft_hard_neg",
+        "use_dot_logit_scale",
     ):
         if key in cfg and not isinstance(cfg[key], bool):
             raise ValueError(f"{key} must be true or false")
@@ -318,6 +319,96 @@ def load_config(path):
         xform = str(cfg["signal_feature_transform"]).lower()
         if xform not in {"none", "off", "false", "", "softplus", "log1p"}:
             raise ValueError("signal_feature_transform must be none|softplus|log1p")
+    if "signal_feature_norm_mode" in cfg:
+        nmode = str(cfg["signal_feature_norm_mode"]).lower()
+        if nmode not in {
+            "rms",
+            "zscore",
+            "z",
+            "standard",
+            "rank",
+            "rank_norm",
+            "none",
+            "off",
+            "false",
+            "",
+        }:
+            raise ValueError("signal_feature_norm_mode must be rms|zscore|rank")
+    if "signal_dot_align_mode" in cfg:
+        amode = str(cfg["signal_dot_align_mode"]).lower()
+        if amode not in {
+            "none",
+            "off",
+            "false",
+            "",
+            "std",
+            "std_match",
+            "std_norm",
+            "layernorm",
+            "ln",
+            "temperature",
+            "temp",
+            "learnable_temp",
+        }:
+            raise ValueError(
+                "signal_dot_align_mode must be none|std_match|layernorm|temperature"
+            )
+    if "signal_scale_init" in cfg and not isinstance(cfg["signal_scale_init"], (int, float)):
+        raise ValueError("signal_scale_init must be a number")
+    if "query_pre_scale" in cfg and float(cfg["query_pre_scale"]) <= 0.0:
+        raise ValueError("query_pre_scale must be positive")
+    if "w_init_std" in cfg and float(cfg["w_init_std"]) <= 0.0:
+        raise ValueError("w_init_std must be positive")
+    if "synergy_fuse_mode" in cfg:
+        smode = str(cfg["synergy_fuse_mode"]).lower()
+        if smode not in {
+            "prod",
+            "product",
+            "mul",
+            "",
+            "attn",
+            "selfattn",
+            "xattn",
+            "crossattn",
+            "bilinear",
+            "tucker",
+            "mlp",
+            "softmax",
+            "softmax_mix",
+            "mix",
+            "prod_attn",
+        }:
+            raise ValueError(
+                "synergy_fuse_mode must be prod|attn|xattn|bilinear|mlp|softmax_mix|prod_attn"
+            )
+    if "history_width_profile" in cfg:
+        profile = str(cfg["history_width_profile"]).lower()
+        if profile not in {
+            "none",
+            "null",
+            "default",
+            "off",
+            "false",
+            "",
+            "sota",
+            "beijing_sota",
+            "triples16",
+            "higher16",
+            "uniform16",
+            "all16",
+        }:
+            raise ValueError(
+                "history_width_profile must be none|sota|triples16|uniform16"
+            )
+    for key in ("synergy_attn_heads", "synergy_bilinear_rank"):
+        if key in cfg:
+            val = cfg[key]
+            if isinstance(val, bool) or int(val) < 1:
+                raise ValueError(f"{key} must be an integer >= 1")
+    if "synergy_prod_attn_gate_init" in cfg and not isinstance(
+        cfg["synergy_prod_attn_gate_init"], (int, float)
+    ):
+        raise ValueError("synergy_prod_attn_gate_init must be a number")
     if "signal_extra_temp" in cfg and float(cfg["signal_extra_temp"]) <= 0.0:
         raise ValueError("signal_extra_temp must be positive")
     if "signal_gate_temp" in cfg and float(cfg["signal_gate_temp"]) <= 0.0:
