@@ -12,7 +12,7 @@ Columns (fixed order, first four required by name):
 - setting_pid: PID of the process actually running that setting (train / run_all)
 Empty cells mean not yet started / not yet finished / unknown (legacy rows).
 
-Concurrency: flock on schedule_log.csv.lock + write tmp then rename.
+Concurrency: flock on schedule_log.csv.lock + write tmp under a sibling tmp/ directory, then rename.
 Survives setting-dir cleanup (lives next to climb_history.csv).
 """
 
@@ -125,10 +125,12 @@ def _read_rows_unlocked(path: Path) -> dict[str, dict[str, str]]:
 
 def _atomic_write_rows(path: Path, rows: dict[str, dict[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = path.parent / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=path.name + ".",
         suffix=".tmp",
-        dir=str(path.parent),
+        dir=str(tmp_dir),
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
