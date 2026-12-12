@@ -191,6 +191,9 @@ logit_fuse_rank_checkpoint: true
 logit_fuse_rank_compile: false
 logit_fuse_rank_amp: off
 logit_fuse_rank_window: 128
+logit_fuse_rank_bins: 64
+logit_fuse_rank_anchors: 64
+logit_fuse_rank_reg: 0.05
 # Off by default. When true, after a finished ok run only keep checkpoints/best.pt if
 # test Acc@1 / Acc@5 / NDCG@5 refreshes the historical best among protocol=sthgcn ok
 # rows in results/<city>/climb_history.csv; otherwise delete the ckpt (metrics stay).

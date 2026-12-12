@@ -10,8 +10,12 @@ from src.model.logit_fuse import (
     LogitFuse,
     hard_rank,
     soft_rank,
+    soft_rank_anchor,
+    soft_rank_bincdf,
     soft_rank_exact,
+    soft_rank_fastdiff,
     soft_rank_sampled,
+    soft_rank_sortlocal,
     soft_rank_sortwin,
     soft_rank_topm,
 )
@@ -216,6 +220,11 @@ class LegacyModeTests(unittest.TestCase):
             ("topm", {"logit_fuse_rank_topm": 8, "logit_fuse_rank_topm_src": "each", "logit_fuse_rank_fill": "const"}),
             ("sampled", {"logit_fuse_rank_topm": 6}),
             ("sortwin", {"logit_fuse_rank_window": 4}),
+            ("bincdf", {"logit_fuse_rank_bins": 16}),
+            ("anchor", {"logit_fuse_rank_anchors": 8}),
+            ("anchor_rand", {"logit_fuse_rank_anchors": 8}),
+            ("sortlocal", {"logit_fuse_rank_window": 4}),
+            ("fastdiff", {}),
         ):
             fuse = LogitFuse(
                 self._rankfuse_cfg(logit_fuse_rank_accel=accel, logit_fuse_hard_eval=True, **extra)

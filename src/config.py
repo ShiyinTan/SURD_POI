@@ -743,8 +743,37 @@ def load_config(path):
             "sortwin",
             "sort",
             "window",
+            "bincdf",
+            "bin_cdf",
+            "cdf",
+            "anchor",
+            "anchors",
+            "quantile_anchor",
+            "anchor_rand",
+            "anchor_random",
+            "random_anchor",
+            "sortlocal",
+            "localwin",
+            "hardwin",
+            "fastdiff",
+            "pava",
+            "isotonic",
+            "torchsort",
         }:
-            raise ValueError("logit_fuse_rank_accel must be off|exact|topm|sampled|sortwin")
+            raise ValueError(
+                "logit_fuse_rank_accel must be off|exact|topm|sampled|sortwin|"
+                "bincdf|anchor|anchor_rand|sortlocal|fastdiff"
+            )
+    if "logit_fuse_rank_bins" in cfg:
+        bins = cfg["logit_fuse_rank_bins"]
+        if isinstance(bins, bool) or int(bins) < 2:
+            raise ValueError("logit_fuse_rank_bins must be an integer >= 2")
+    if "logit_fuse_rank_anchors" in cfg:
+        anchors = cfg["logit_fuse_rank_anchors"]
+        if isinstance(anchors, bool) or int(anchors) < 1:
+            raise ValueError("logit_fuse_rank_anchors must be an integer >= 1")
+    if "logit_fuse_rank_reg" in cfg and float(cfg["logit_fuse_rank_reg"]) <= 0.0:
+        raise ValueError("logit_fuse_rank_reg must be positive")
     if "logit_fuse_rank_topm" in cfg:
         topm = cfg["logit_fuse_rank_topm"]
         if isinstance(topm, bool) or int(topm) < 1:

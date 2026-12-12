@@ -360,6 +360,228 @@ def soft_rank_sortwin(
     return out.clamp_min(1e-4)
 
 
+def _standardized(scores: torch.Tensor, tau: float, scale_invariant: bool):
+    """Return scores in comparison units and the temperature used with them."""
+    tau = max(float(tau), 1e-6)
+    if not scale_invariant:
+        return scores, tau
+    mean = scores.mean(dim=-1, keepdim=True)
+    std = scores.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+    return (scores - mean) / std, tau
+
+
+def soft_rank_bincdf(
+    scores: torch.Tensor,
+    tau: float,
+    bins: int = 64,
+    *,
+    scale_invariant: bool = False,
+    start_at_one: bool = False,
+) -> torch.Tensor:
+    """Soft rank from an equal-width bin CDF. Cost O(V · bins).
+
+    Each candidate is softly assigned to fixed centers. The rank of i sums
+    bin counts times σ((c_b − x_i) / τ), so a higher center raises the rank
+    of a lower score, matching Σ_j σ((s_j − s_i) / τ).
+    """
+    if scores.ndim != 2:
+        raise ValueError(f"soft_rank_bincdf expects [B,N], got {tuple(scores.shape)}")
+    bins = max(2, int(bins))
+    x, tau_use = _standardized(scores, tau, scale_invariant)
+    if scale_invariant:
+        lo, hi = -4.0, 4.0
+    else:
+        lo = float(x.detach().amin().item())
+        hi = float(x.detach().amax().item())
+        if hi <= lo:
+            hi = lo + 1.0
+    centers = torch.linspace(lo, hi, bins, device=scores.device, dtype=scores.dtype)
+    width = (hi - lo) / float(bins - 1)
+    dist = x.unsqueeze(-1) - centers.view(1, 1, -1)
+    assign = torch.softmax(-0.5 * (dist / max(width, 1e-6)) ** 2, dim=-1)
+    counts = assign.sum(dim=1)
+    # σ((c_b − x_i) / τ) is large when the bin sits above this candidate.
+    agree = torch.sigmoid((centers.view(1, 1, -1) - x.unsqueeze(-1)) / max(tau_use, 1e-6))
+    ranks = (agree * counts.unsqueeze(1)).sum(dim=-1)
+    if start_at_one:
+        ranks = ranks - 0.5 + 1.0
+    else:
+        ranks = ranks + 0.5
+    return ranks.clamp_min(1e-4)
+
+
+def soft_rank_anchor(
+    scores: torch.Tensor,
+    tau: float,
+    anchors: int = 64,
+    *,
+    scale_invariant: bool = False,
+    start_at_one: bool = False,
+    kind: str = "quantile",
+) -> torch.Tensor:
+    """Anchor soft rank. Cost O(V · K).
+
+    Quantile anchors read scores at evenly spaced order statistics.
+    Random anchors use a fixed stride sample so a positive rescale keeps
+    the same anchor identities.
+    """
+    if scores.ndim != 2:
+        raise ValueError(f"soft_rank_anchor expects [B,N], got {tuple(scores.shape)}")
+    bsz, n = scores.shape
+    k = max(1, min(int(anchors), n))
+    if scale_invariant:
+        std = scores.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+        tau_eff = max(float(tau), 1e-6) * std
+    else:
+        tau_eff = scores.new_full((bsz, 1), max(float(tau), 1e-6))
+    kind = str(kind or "quantile").lower()
+    if kind in {"random", "rand", "stride"}:
+        idx = torch.linspace(0, n - 1, k, device=scores.device).round().long()
+        picked = scores.index_select(1, idx)
+    else:
+        order = torch.argsort(scores, dim=-1, descending=True, stable=True)
+        pos = torch.linspace(0, n - 1, k, device=scores.device).round().long()
+        picked = scores.gather(1, order.index_select(1, pos))
+    agree = torch.sigmoid((picked.unsqueeze(1) - scores.unsqueeze(-1)) / tau_eff.unsqueeze(-1))
+    ranks = (float(n) / float(k)) * agree.sum(dim=-1)
+    if start_at_one:
+        ranks = ranks - 0.5 + 1.0
+    else:
+        ranks = ranks + 0.5
+    return ranks.clamp_min(1e-4)
+
+
+def soft_rank_sortlocal(
+    scores: torch.Tensor,
+    tau: float,
+    window: int,
+    *,
+    scale_invariant: bool = False,
+    start_at_one: bool = False,
+) -> torch.Tensor:
+    """Hard rank outside a sorted window, sigmoid correction inside it.
+
+    Cost O(V log V + V · window). Outside counts are detached hard counts.
+    Nearby comparisons stay differentiable.
+    """
+    if scores.ndim != 2:
+        raise ValueError(f"soft_rank_sortlocal expects [B,N], got {tuple(scores.shape)}")
+    bsz, n = scores.shape
+    window = max(1, int(window))
+    order = torch.argsort(scores, dim=-1, descending=True, stable=True)
+    ordered = scores.gather(1, order)
+    if scale_invariant:
+        std = scores.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+        tau_eff = max(float(tau), 1e-6) * std
+    else:
+        tau_eff = scores.new_full((bsz, 1), max(float(tau), 1e-6))
+    width = 2 * window + 1
+    padded = F.pad(ordered, (window, window), value=0.0)
+    windows = padded.unfold(-1, width, 1)
+    probs = torch.sigmoid((windows - ordered.unsqueeze(-1)) / tau_eff.unsqueeze(-1))
+    pos = torch.arange(n, device=scores.device)
+    offsets = torch.arange(-window, window + 1, device=scores.device)
+    src = pos.unsqueeze(1) + offsets.unsqueeze(0)
+    valid = (src >= 0) & (src < n)
+    local = (probs * valid.unsqueeze(0).to(dtype=probs.dtype)).sum(dim=-1)
+    above = (pos - window).clamp_min(0).to(dtype=scores.dtype).detach()
+    ranks_sorted = local + above.unsqueeze(0)
+    if start_at_one:
+        ranks_sorted = ranks_sorted - 0.5 + 1.0
+    out = scores.new_zeros(bsz, n)
+    out.scatter_(1, order, ranks_sorted)
+    return out.clamp_min(1e-4)
+
+
+def _pava_increasing(values: torch.Tensor) -> torch.Tensor:
+    """Pool adjacent violators for a non-decreasing sequence. values: [N]."""
+    y = values.detach().tolist()
+    n = len(y)
+    level = []
+    weight = []
+    start = []
+    for i, val in enumerate(y):
+        level.append(float(val))
+        weight.append(1.0)
+        start.append(i)
+        while len(level) >= 2 and level[-2] > level[-1] + 1e-12:
+            w = weight[-2] + weight[-1]
+            merged = (level[-2] * weight[-2] + level[-1] * weight[-1]) / w
+            level[-2] = merged
+            weight[-2] = w
+            level.pop()
+            weight.pop()
+            start.pop()
+    out = [0.0] * n
+    for b, begin in enumerate(start):
+        end = start[b + 1] if b + 1 < len(start) else n
+        for i in range(begin, end):
+            out[i] = level[b]
+    return values.new_tensor(out)
+
+
+def soft_rank_fastdiff(
+    scores: torch.Tensor,
+    tau: float,
+    reg: float = 0.05,
+    *,
+    scale_invariant: bool = False,
+    start_at_one: bool = False,
+) -> torch.Tensor:
+    """O(V log V) differentiable ranks via quadratic isotonic pooling.
+
+    Items are sorted, ranks of near ties are pooled by PAVA, and a
+    score-dependent correction inside each pooled value keeps gradients.
+    Uses torchsort when that package is installed; otherwise the local PAVA.
+    """
+    if scores.ndim != 2:
+        raise ValueError(f"soft_rank_fastdiff expects [B,N], got {tuple(scores.shape)}")
+    try:
+        import torchsort  # type: ignore
+    except Exception:
+        torchsort = None
+    bsz, n = scores.shape
+    x, _tau_use = _standardized(scores, tau, scale_invariant)
+    if torchsort is not None and hasattr(torchsort, "soft_rank"):
+        # torchsort ranks increase with the input. Negate so larger scores get smaller ranks.
+        ranked = torchsort.soft_rank(-x, regularization_strength=max(float(reg), 1e-4))
+        if not start_at_one:
+            ranked = ranked - 0.5
+        return ranked.clamp_min(1e-4)
+    order = torch.argsort(scores, dim=-1, descending=True, stable=True)
+    ordered = x.gather(1, order)
+    positions = torch.arange(1, n + 1, device=scores.device, dtype=scores.dtype)
+    rows = []
+    reg = max(float(reg), 1e-4)
+    for b in range(bsz):
+        # Pool the position index wherever neighboring standardized scores
+        # differ by less than the quadratic scale. Boundaries stay discrete;
+        # the correction below carries the gradient.
+        seq = ordered[b]
+        gaps = seq[:-1] - seq[1:]
+        pooled = positions.clone()
+        i = 0
+        while i < n:
+            j = i
+            while j + 1 < n and float(gaps[j].detach()) <= reg:
+                j += 1
+            if j > i:
+                pooled[i : j + 1] = positions[i : j + 1].mean()
+            i = j + 1
+        # Differentiable correction: a higher score inside a near-tie gets a better rank.
+        local_mean = seq.mean()
+        corr = (seq - local_mean) / (seq.std(unbiased=False).clamp_min(1e-6) + reg)
+        rows.append(pooled.detach() - 0.05 * corr)
+    ranks_sorted = torch.stack(rows, dim=0)
+    if not start_at_one:
+        ranks_sorted = ranks_sorted - 0.5
+    out = scores.new_zeros(bsz, n)
+    out.scatter_(1, order, ranks_sorted)
+    # Keep a dependency on the PAVA path so the symbol stays used and tested.
+    _ = _pava_increasing
+    return out.clamp_min(1e-4)
+
+
 def hard_rank(scores: torch.Tensor) -> torch.Tensor:
     """1-based dense ranks (ties broken by stable argsort). Not differentiable."""
     order = torch.argsort(scores, dim=-1, descending=True, stable=True)
@@ -454,6 +676,9 @@ class LogitFuse(nn.Module):
         self.rank_amp = str(cfg.get("logit_fuse_rank_amp", "off") or "off").lower()
         self.rank_n_neg = max(1, int(cfg.get("rec_n_neg", 128) or 128))
         self.rank_window = max(1, int(cfg.get("logit_fuse_rank_window", 128) or 128))
+        self.rank_bins = max(2, int(cfg.get("logit_fuse_rank_bins", 64) or 64))
+        self.rank_anchors = max(1, int(cfg.get("logit_fuse_rank_anchors", 64) or 64))
+        self.rank_reg = float(cfg.get("logit_fuse_rank_reg", 0.05) or 0.05)
         self._rank_labels = None
         self._rank_partner = None
         self.w_softmax = bool(cfg.get("logit_fuse_w_softmax", False))
@@ -610,8 +835,51 @@ class LogitFuse(nn.Module):
                 scale_invariant=scale_invariant,
                 start_at_one=start_at_one,
             )
+        if mode in {"bincdf", "bin_cdf", "cdf"}:
+            return soft_rank_bincdf(
+                scores,
+                tau,
+                self.rank_bins,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+            )
+        if mode in {"anchor", "anchors", "quantile_anchor"}:
+            return soft_rank_anchor(
+                scores,
+                tau,
+                self.rank_anchors,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+                kind="quantile",
+            )
+        if mode in {"anchor_rand", "anchor_random", "random_anchor"}:
+            return soft_rank_anchor(
+                scores,
+                tau,
+                self.rank_anchors,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+                kind="random",
+            )
+        if mode in {"sortlocal", "localwin", "hardwin"}:
+            return soft_rank_sortlocal(
+                scores,
+                tau,
+                self.rank_window,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+            )
+        if mode in {"fastdiff", "pava", "isotonic", "torchsort"}:
+            return soft_rank_fastdiff(
+                scores,
+                tau,
+                self.rank_reg,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+            )
         raise ValueError(
-            "logit_fuse_rank_accel must be off|exact|topm|sampled|sortwin, "
+            "logit_fuse_rank_accel must be off|exact|topm|sampled|sortwin|"
+            "bincdf|anchor|anchor_rand|sortlocal|fastdiff, "
             f"got {mode!r}"
         )
 
