@@ -40,6 +40,8 @@ class BeijingScheduleLogTests(unittest.TestCase):
         self.assertEqual(rows[0]["start"], "")
         self.assertEqual(rows[0]["end"], "")
         self.assertEqual(rows[0]["status"], "queued")
+        self.assertTrue((self.root / "tmp").is_dir())
+        self.assertEqual(list(self.root.glob("schedule_log.csv.*.tmp")), [])
         self.assertEqual(rows[0]["seed"], "3")
         self.assertEqual(rows[0]["schedule_pid"], "111")
         self.assertEqual(rows[0]["setting_pid"], "")
