@@ -181,6 +181,16 @@ logit_fuse_hard_eval: false
 logit_fuse_recall_by: signal
 logit_fuse_topk: 50
 logit_fuse_chunk: 64
+# Soft-rank acceleration. Global default stays off; enable only in a setting.
+logit_fuse_rank_accel: off
+logit_fuse_rank_topm: 256
+logit_fuse_rank_topm_src: union
+logit_fuse_rank_fill: hard
+logit_fuse_rank_chunk: 256
+logit_fuse_rank_checkpoint: true
+logit_fuse_rank_compile: false
+logit_fuse_rank_amp: off
+logit_fuse_rank_window: 128
 # Off by default. When true, after a finished ok run only keep checkpoints/best.pt if
 # test Acc@1 / Acc@5 / NDCG@5 refreshes the historical best among protocol=sthgcn ok
 # rows in results/<city>/climb_history.csv; otherwise delete the ckpt (metrics stay).

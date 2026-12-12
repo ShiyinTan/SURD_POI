@@ -723,6 +723,55 @@ def load_config(path):
         chunk = cfg["logit_fuse_chunk"]
         if isinstance(chunk, bool) or int(chunk) < 1:
             raise ValueError("logit_fuse_chunk must be an integer >= 1")
+    if "logit_fuse_rank_accel" in cfg:
+        accel = str(cfg["logit_fuse_rank_accel"] or "off").lower()
+        if accel not in {
+            "",
+            "off",
+            "none",
+            "false",
+            "0",
+            "exact",
+            "equiv",
+            "checkpoint",
+            "topm",
+            "top_m",
+            "topk",
+            "sampled",
+            "sample",
+            "listnet_sample",
+            "sortwin",
+            "sort",
+            "window",
+        }:
+            raise ValueError("logit_fuse_rank_accel must be off|exact|topm|sampled|sortwin")
+    if "logit_fuse_rank_topm" in cfg:
+        topm = cfg["logit_fuse_rank_topm"]
+        if isinstance(topm, bool) or int(topm) < 1:
+            raise ValueError("logit_fuse_rank_topm must be an integer >= 1")
+    if "logit_fuse_rank_topm_src" in cfg:
+        src = str(cfg["logit_fuse_rank_topm_src"] or "union").lower()
+        if src not in {"union", "both", "each", "self", "own"}:
+            raise ValueError("logit_fuse_rank_topm_src must be union|each")
+    if "logit_fuse_rank_fill" in cfg:
+        fill = str(cfg["logit_fuse_rank_fill"] or "hard").lower()
+        if fill not in {"hard", "const", "constant", "m1"}:
+            raise ValueError("logit_fuse_rank_fill must be hard|const")
+    if "logit_fuse_rank_chunk" in cfg:
+        rchunk = cfg["logit_fuse_rank_chunk"]
+        if isinstance(rchunk, bool) or int(rchunk) < 1:
+            raise ValueError("logit_fuse_rank_chunk must be an integer >= 1")
+    if "logit_fuse_rank_window" in cfg:
+        window = cfg["logit_fuse_rank_window"]
+        if isinstance(window, bool) or int(window) < 1:
+            raise ValueError("logit_fuse_rank_window must be an integer >= 1")
+    for key in ("logit_fuse_rank_checkpoint", "logit_fuse_rank_compile"):
+        if key in cfg and not isinstance(cfg[key], bool):
+            raise ValueError(f"{key} must be true or false")
+    if "logit_fuse_rank_amp" in cfg:
+        amp = str(cfg["logit_fuse_rank_amp"] or "off").lower()
+        if amp not in {"off", "none", "false", "bf16", "bfloat16", "fp16", "float16", "half"}:
+            raise ValueError("logit_fuse_rank_amp must be off|bf16|fp16")
     if "logit_fuse_recall_by" in cfg:
         rb = str(cfg["logit_fuse_recall_by"]).lower()
         if rb not in {"signal", "s", "extra", "model", "a", "content", "dot"}:

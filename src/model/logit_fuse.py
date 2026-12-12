@@ -59,6 +59,307 @@ def soft_rank(
     return out.clamp_min(1e-4)
 
 
+def _tau_eff(scores: torch.Tensor, tau: float, scale_invariant: bool) -> torch.Tensor:
+    tau = max(float(tau), 1e-6)
+    if scale_invariant:
+        std = scores.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+        return (tau * std).unsqueeze(-1)
+    return scores.new_full((1, 1, 1), tau)
+
+
+def _chunk_soft_rank(
+    scores: torch.Tensor,
+    start: int,
+    end: int,
+    tau_eff: torch.Tensor,
+    start_at_one: bool,
+) -> torch.Tensor:
+    """One candidate chunk. Materializes only [B, chunk, N], never a full [B, N, N]."""
+    si = scores[:, start:end].unsqueeze(-1)
+    sj = scores.unsqueeze(1)
+    probs = torch.sigmoid((sj - si) / tau_eff)
+    if start_at_one:
+        n = scores.shape[-1]
+        width = end - start
+        # Same diagonal removal as the reference loop, without a Python column loop.
+        diag = scores.new_zeros(width, n)
+        local = torch.arange(width, device=scores.device)
+        diag[local, local + int(start)] = 1.0
+        probs = probs * (1.0 - diag.unsqueeze(0))
+        return 1.0 + probs.sum(dim=-1)
+    return probs.sum(dim=-1)
+
+
+_COMPILED_CHUNK = None
+
+
+def _compiled_chunk():
+    global _COMPILED_CHUNK
+    if _COMPILED_CHUNK is None:
+        _COMPILED_CHUNK = torch.compile(_chunk_soft_rank, dynamic=True)
+    return _COMPILED_CHUNK
+
+
+def soft_rank_exact(
+    scores: torch.Tensor,
+    tau: float,
+    chunk: int = 256,
+    *,
+    scale_invariant: bool = False,
+    start_at_one: bool = False,
+    checkpoint_chunks: bool = True,
+    use_compile: bool = False,
+    amp: str = "off",
+) -> torch.Tensor:
+    """Numerically equivalent soft rank with larger chunks and optional checkpoint.
+
+    Checkpoint drops saved chunk activations and recomputes them in backward,
+    so peak memory stays near one [B, chunk, N] block.
+    """
+    if scores.ndim != 2:
+        raise ValueError(f"soft_rank_exact expects [B,N], got {tuple(scores.shape)}")
+    bsz, n = scores.shape
+    chunk = max(1, int(chunk) or n)
+    tau_eff = _tau_eff(scores, tau, scale_invariant)
+    amp = str(amp or "off").lower()
+    amp_dtype = None
+    if amp in {"bf16", "bfloat16"} and scores.is_cuda:
+        amp_dtype = torch.bfloat16
+    elif amp in {"fp16", "float16", "half"} and scores.is_cuda:
+        amp_dtype = torch.float16
+    fn = _compiled_chunk() if use_compile else _chunk_soft_rank
+    pieces = []
+    use_ckpt = bool(checkpoint_chunks) and scores.requires_grad and torch.is_grad_enabled()
+    for start in range(0, n, chunk):
+        end = min(start + chunk, n)
+        if amp_dtype is None:
+            if use_ckpt:
+                from torch.utils.checkpoint import checkpoint
+
+                def _run(chunk_scores, chunk_tau, _start=start, _end=end, _fn=fn):
+                    return _fn(chunk_scores, _start, _end, chunk_tau, start_at_one)
+
+                piece = checkpoint(_run, scores, tau_eff, use_reentrant=False)
+            else:
+                piece = fn(scores, start, end, tau_eff, start_at_one)
+        else:
+            with torch.autocast(device_type="cuda", dtype=amp_dtype):
+                piece = fn(scores, start, end, tau_eff, start_at_one)
+            piece = piece.float()
+        pieces.append(piece)
+    out = torch.cat(pieces, dim=-1) if pieces else scores.new_zeros(bsz, n)
+    return out.clamp_min(1e-4)
+
+
+def _subset_soft_rank(
+    scores: torch.Tensor,
+    index: torch.Tensor,
+    valid: torch.Tensor,
+    tau: float,
+    *,
+    scale_invariant: bool,
+    start_at_one: bool,
+) -> torch.Tensor:
+    """Soft rank among gathered candidates. index/valid: [B, K]."""
+    gathered = scores.gather(1, index)
+    # Scale uses the full row so a positive rescale of the pathway stays invariant.
+    if scale_invariant:
+        std = scores.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+        tau_eff = (max(float(tau), 1e-6) * std).unsqueeze(-1)
+    else:
+        tau_eff = scores.new_full((1, 1, 1), max(float(tau), 1e-6))
+    si = gathered.unsqueeze(-1)
+    sj = gathered.unsqueeze(1)
+    probs = torch.sigmoid((sj - si) / tau_eff)
+    pair_valid = valid.unsqueeze(1) & valid.unsqueeze(2)
+    probs = probs * pair_valid.to(dtype=probs.dtype)
+    if start_at_one:
+        k = gathered.shape[-1]
+        eye = torch.eye(k, device=scores.device, dtype=probs.dtype).unsqueeze(0)
+        probs = probs * (1.0 - eye)
+        ranks = 1.0 + probs.sum(dim=-1)
+    else:
+        ranks = probs.sum(dim=-1)
+    return ranks.clamp_min(1e-4)
+
+
+def _fill_outside(
+    scores: torch.Tensor,
+    selected: torch.Tensor,
+    fill: str,
+    topm: int,
+) -> torch.Tensor:
+    fill = str(fill or "hard").lower()
+    if fill in {"const", "constant", "m1"}:
+        return scores.new_full(scores.shape, float(max(int(topm), 1) + 1))
+    # Hard ranks stay outside the selected set. Detach keeps the fill from
+    # pretending to be a soft comparison the subset did not compute.
+    return hard_rank(scores).detach()
+
+
+def soft_rank_topm(
+    scores: torch.Tensor,
+    tau: float,
+    topm: int,
+    *,
+    scale_invariant: bool = False,
+    start_at_one: bool = False,
+    fill: str = "hard",
+    partner: torch.Tensor | None = None,
+    source: str = "each",
+) -> torch.Tensor:
+    """Soft-rank the top-M candidates; fill the rest with hard ranks or M+1.
+
+    ``source=each`` takes this pathway's own top-M. ``source=union`` takes the
+    union of this pathway and ``partner``. When M covers the vocabulary the
+    result matches full soft rank of the selected set, which is every column.
+    """
+    if scores.ndim != 2:
+        raise ValueError(f"soft_rank_topm expects [B,N], got {tuple(scores.shape)}")
+    bsz, n = scores.shape
+    m = max(1, int(topm))
+    if m >= n:
+        return soft_rank_exact(
+            scores,
+            tau,
+            chunk=max(n, 1),
+            scale_invariant=scale_invariant,
+            start_at_one=start_at_one,
+            checkpoint_chunks=False,
+        )
+    source = str(source or "each").lower()
+    k = min(m, n)
+    if source in {"union", "both"} and partner is not None:
+        ia = torch.topk(scores, k=k, dim=-1).indices
+        ib = torch.topk(partner, k=k, dim=-1).indices
+        chosen = torch.cat([ia, ib], dim=-1)
+        # Mark membership, then gather unique columns via a stable mask order.
+        mask = torch.zeros(bsz, n, device=scores.device, dtype=torch.bool)
+        mask.scatter_(1, chosen, True)
+        width = min(n, 2 * k)
+        order = torch.argsort(mask.to(torch.int8), dim=-1, descending=True, stable=True)
+        index = order[:, :width]
+        valid = mask.gather(1, index)
+    else:
+        index = torch.topk(scores, k=k, dim=-1).indices
+        valid = torch.ones_like(index, dtype=torch.bool)
+        mask = torch.zeros(bsz, n, device=scores.device, dtype=torch.bool)
+        mask.scatter_(1, index, True)
+    sub = _subset_soft_rank(
+        scores,
+        index,
+        valid,
+        tau,
+        scale_invariant=scale_invariant,
+        start_at_one=start_at_one,
+    )
+    out = _fill_outside(scores, mask, fill, m)
+    out = out.scatter(1, index, torch.where(valid, sub, out.gather(1, index)))
+    return out
+
+
+def soft_rank_sampled(
+    scores: torch.Tensor,
+    tau: float,
+    topm: int,
+    labels: torch.Tensor | None,
+    n_neg: int,
+    *,
+    scale_invariant: bool = False,
+    start_at_one: bool = False,
+    fill: str = "hard",
+) -> torch.Tensor:
+    """Train-time soft rank on the positive, sampled negatives, and top-M."""
+    if scores.ndim != 2:
+        raise ValueError(f"soft_rank_sampled expects [B,N], got {tuple(scores.shape)}")
+    bsz, n = scores.shape
+    m = min(max(1, int(topm)), n)
+    if m >= n or labels is None:
+        return soft_rank_exact(
+            scores,
+            tau,
+            chunk=256,
+            scale_invariant=scale_invariant,
+            start_at_one=start_at_one,
+            checkpoint_chunks=False,
+        )
+    top_idx = torch.topk(scores, k=m, dim=-1).indices
+    n_neg = max(1, int(n_neg))
+    neg = torch.randint(0, n, (bsz, n_neg), device=scores.device)
+    pos = labels.view(bsz, 1).clamp(0, n - 1)
+    chosen = torch.cat([pos, neg, top_idx], dim=-1)
+    mask = torch.zeros(bsz, n, device=scores.device, dtype=torch.bool)
+    mask.scatter_(1, chosen, True)
+    width = min(n, chosen.shape[-1])
+    order = torch.argsort(mask.to(torch.int8), dim=-1, descending=True, stable=True)
+    index = order[:, :width]
+    valid = mask.gather(1, index)
+    sub = _subset_soft_rank(
+        scores,
+        index,
+        valid,
+        tau,
+        scale_invariant=scale_invariant,
+        start_at_one=start_at_one,
+    )
+    out = _fill_outside(scores, mask, fill, m)
+    out = out.scatter(1, index, torch.where(valid, sub, out.gather(1, index)))
+    return out
+
+
+def soft_rank_sortwin(
+    scores: torch.Tensor,
+    tau: float,
+    window: int,
+    *,
+    scale_invariant: bool = False,
+    start_at_one: bool = False,
+) -> torch.Tensor:
+    """Sorted local window: nearby pairs use sigmoid, farther pairs use 0/1.
+
+    Scores are ordered high to low. A candidate more than ``window`` places
+    above contributes 1; one more than ``window`` places below contributes 0.
+    """
+    if scores.ndim != 2:
+        raise ValueError(f"soft_rank_sortwin expects [B,N], got {tuple(scores.shape)}")
+    bsz, n = scores.shape
+    window = max(1, int(window))
+    if window >= n:
+        return soft_rank_exact(
+            scores,
+            tau,
+            chunk=256,
+            scale_invariant=scale_invariant,
+            start_at_one=start_at_one,
+            checkpoint_chunks=False,
+        )
+    order = torch.argsort(scores, dim=-1, descending=True, stable=True)
+    ordered = scores.gather(1, order)
+    if scale_invariant:
+        std = scores.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+        tau_eff = max(float(tau), 1e-6) * std
+    else:
+        tau_eff = scores.new_full((bsz, 1), max(float(tau), 1e-6))
+    width = 2 * window + 1
+    padded = F.pad(ordered, (window, window), value=0.0)
+    windows = padded.unfold(-1, width, 1)
+    probs = torch.sigmoid((windows - ordered.unsqueeze(-1)) / tau_eff.unsqueeze(-1))
+    pos = torch.arange(n, device=scores.device)
+    offsets = torch.arange(-window, window + 1, device=scores.device)
+    src = pos.unsqueeze(1) + offsets.unsqueeze(0)
+    valid = (src >= 0) & (src < n)
+    local = (probs * valid.unsqueeze(0).to(dtype=probs.dtype)).sum(dim=-1)
+    # Items more than ``window`` places above (lower index after descending sort)
+    # are treated as sure wins. Items farther below contribute 0.
+    above = (pos - window).clamp_min(0).to(dtype=scores.dtype)
+    ranks_sorted = local + above.unsqueeze(0)
+    if start_at_one:
+        ranks_sorted = ranks_sorted - 0.5 + 1.0
+    out = scores.new_zeros(bsz, n)
+    out.scatter_(1, order, ranks_sorted)
+    return out.clamp_min(1e-4)
+
+
 def hard_rank(scores: torch.Tensor) -> torch.Tensor:
     """1-based dense ranks (ties broken by stable argsort). Not differentiable."""
     order = torch.argsort(scores, dim=-1, descending=True, stable=True)
@@ -142,6 +443,19 @@ class LogitFuse(nn.Module):
         self.scale_invariant = bool(cfg.get("logit_fuse_scale_invariant", True))
         self.out_temp = float(cfg.get("logit_fuse_out_temp", 1.0) or 1.0)
         self.residual = float(cfg.get("logit_fuse_residual", 0.0) or 0.0)
+        # Rank acceleration stays off unless a setting turns it on.
+        self.rank_accel = str(cfg.get("logit_fuse_rank_accel", "off") or "off").lower()
+        self.rank_topm = max(1, int(cfg.get("logit_fuse_rank_topm", 256) or 256))
+        self.rank_topm_src = str(cfg.get("logit_fuse_rank_topm_src", "union") or "union").lower()
+        self.rank_fill = str(cfg.get("logit_fuse_rank_fill", "hard") or "hard").lower()
+        self.rank_chunk = max(1, int(cfg.get("logit_fuse_rank_chunk", 256) or 256))
+        self.rank_checkpoint = bool(cfg.get("logit_fuse_rank_checkpoint", True))
+        self.rank_compile = bool(cfg.get("logit_fuse_rank_compile", False))
+        self.rank_amp = str(cfg.get("logit_fuse_rank_amp", "off") or "off").lower()
+        self.rank_n_neg = max(1, int(cfg.get("rec_n_neg", 128) or 128))
+        self.rank_window = max(1, int(cfg.get("logit_fuse_rank_window", 128) or 128))
+        self._rank_labels = None
+        self._rank_partner = None
         self.w_softmax = bool(cfg.get("logit_fuse_w_softmax", False))
         learn_w = bool(cfg.get("logit_fuse_learn_w", False))
         w_a0 = float(cfg.get("logit_fuse_w_a", 1.0) or 1.0)
@@ -220,16 +534,85 @@ class LogitFuse(nn.Module):
             return w_a, w_s
         return w_a.view(1, 1), w_s.view(1, 1)
 
-    def _ranks(self, scores: torch.Tensor, *, scale_invariant: bool = False, start_at_one: bool = False) -> torch.Tensor:
+    def bind_rank_labels(self, labels: torch.Tensor | None) -> None:
+        """Training labels for sampled soft rank. Ignored by other modes."""
+        self._rank_labels = labels
+
+    def _ranks(
+        self,
+        scores: torch.Tensor,
+        *,
+        scale_invariant: bool = False,
+        start_at_one: bool = False,
+        partner: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         use_hard = (not self.training) and self.hard_eval
         if use_hard:
             return hard_rank(scores)
-        return soft_rank(
-            scores,
-            tau=self.current_tau(),
-            chunk=self.chunk,
-            scale_invariant=scale_invariant,
-            start_at_one=start_at_one,
+        mode = self.rank_accel
+        tau = self.current_tau()
+        if mode in {"", "off", "none", "false", "0"}:
+            return soft_rank(
+                scores,
+                tau=tau,
+                chunk=self.chunk,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+            )
+        if mode in {"exact", "equiv", "checkpoint"}:
+            return soft_rank_exact(
+                scores,
+                tau,
+                chunk=self.rank_chunk,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+                checkpoint_chunks=self.rank_checkpoint,
+                use_compile=self.rank_compile,
+                amp=self.rank_amp,
+            )
+        if mode in {"topm", "top_m", "topk"}:
+            return soft_rank_topm(
+                scores,
+                tau,
+                self.rank_topm,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+                fill=self.rank_fill,
+                partner=partner,
+                source=self.rank_topm_src,
+            )
+        if mode in {"sampled", "sample", "listnet_sample"}:
+            # Evaluation keeps the configured hard_eval path above. When eval
+            # still uses soft ranks, keep the full ranking rather than the sample.
+            if not self.training:
+                return soft_rank(
+                    scores,
+                    tau=tau,
+                    chunk=self.chunk,
+                    scale_invariant=scale_invariant,
+                    start_at_one=start_at_one,
+                )
+            return soft_rank_sampled(
+                scores,
+                tau,
+                self.rank_topm,
+                self._rank_labels,
+                self.rank_n_neg,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+                fill=self.rank_fill,
+            )
+        if mode in {"sortwin", "sort", "window"}:
+            return soft_rank_sortwin(
+                scores,
+                tau,
+                self.rank_window,
+                scale_invariant=scale_invariant,
+                start_at_one=start_at_one,
+            )
+        raise ValueError(
+            "logit_fuse_rank_accel must be off|exact|topm|sampled|sortwin, "
+            f"got {mode!r}"
         )
 
     def forward(self, a: torch.Tensor, s: torch.Tensor | None) -> torch.Tensor:
@@ -277,8 +660,8 @@ class LogitFuse(nn.Module):
         Neither pathway can dominate by raw magnitude: ranks use τ·std, and
         φ maps ranks into a shared bounded range before mixing.
         """
-        r_a = self._ranks(a, scale_invariant=self.scale_invariant, start_at_one=True)
-        r_s = self._ranks(s, scale_invariant=self.scale_invariant, start_at_one=True)
+        r_a = self._ranks(a, scale_invariant=self.scale_invariant, start_at_one=True, partner=s)
+        r_s = self._ranks(s, scale_invariant=self.scale_invariant, start_at_one=True, partner=a)
         phi_a = phi_of_rank(r_a, self.phi, self.rrf_k)
         phi_s = phi_of_rank(r_s, self.phi, self.rrf_k)
         fused = w_a * phi_a + w_s * phi_s
