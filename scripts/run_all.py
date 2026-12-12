@@ -507,7 +507,9 @@ def _count_parameters(ckpt_path):
 
 
 def _write_json(path, payload):
-    Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None, max_steps=None, reprepare=False):
@@ -883,6 +885,21 @@ def collect_run_reports(out_dir):
     return reports
 
 
+def _climb_error_summary(error) -> str:
+    """Compact error for climb_history: prefer final exception line over 'Traceback...'."""
+    text = str(error or "").strip()
+    if not text:
+        return ""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    # Last line is usually "ValueError: ..." / "KeyError: ...".
+    tail = lines[-1]
+    if len(tail) > 240:
+        tail = tail[:237] + "..."
+    return tail
+
+
 def climb_history_row(report):
     """One readable row for results/<city>/climb_history.csv."""
     flat = flat_row(report)
@@ -913,7 +930,7 @@ def climb_history_row(report):
         "validation_ndcg@10": flat.get("validation_ndcg@10"),
         "seconds_total": flat.get("seconds_total"),
         "gpu": flat.get("gpu"),
-        "error": (report.get("error") or "").splitlines()[0] if report.get("error") else "",
+        "error": _climb_error_summary(report.get("error")),
     }
 
 
@@ -1080,10 +1097,12 @@ def is_xattn_pure_climb_setting(setting: str) -> bool:
     """
     name = (setting or "").lower()
     if name in (
+        "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1",
         "bjt-xattn-pure-magbal-surdmoe-v1",
         "bjt-xattn-pure-magbal-v1",
         "bjt-xattn-pure-nomagbal-v1",
         "bjt-xattn-pure-base-v1",
+        "bjc-xattn-pure-magbal-surdmoe-rankfuse-v1",
         "bjc-xattn-pure-magbal-surdmoe-v1",
         "bjc-xattn-pure-magbal-v1",
         "bjc-xattn-pure-nomagbal-v1",
@@ -1092,6 +1111,7 @@ def is_xattn_pure_climb_setting(setting: str) -> bool:
         return True
     if name.endswith(
         (
+            "-xattn-pure-magbal-surdmoe-rankfuse-v1",
             "-xattn-pure-magbal-surdmoe-v1",
             "-xattn-pure-magbal-v1",
             "-xattn-pure-nomagbal-v1",

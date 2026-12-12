@@ -122,3 +122,55 @@ STHGCN Acc@1 = **0.453**。队头 80×`seqsyn-*`；座位 **12/12**。
 消融：`bjt-xattn-pure-magbal-v1`（无 MoE）、`bjt-xattn-pure-nomagbal-v1`。
 
 Teacher \(T\in\mathbb{R}^{V\times 26}\) 仅由 train、`target_time < prior_cutoff` 统计（无 val/test 泄漏）。
+
+---
+
+## t462u：默认 xattn = magbal + SURD MoE + scale-invariant rankfuse
+
+**目的**：避免 \(a=qW^\top+b\) 与 \(s=\sum\alpha_k f_k\) 中任一路靠量级吞噬另一路。
+
+### 维度与公式
+
+\[
+a,s\in\mathbb{R}^{B\times V},\quad V{=}498
+\]
+
+1. **尺度无关软排名**（对 \(a\)、\(s\) 各自；分块防 OOM）：
+
+\[
+r_i = 1 + \sum_{j\neq i}\sigma\!\Big(\frac{x_j-x_i}{\tau\cdot\mathrm{std}(x)}\Big)
+\]
+
+\(\tau\) 可退火（大→小，`tau_start→tau_end`）。
+
+2. **有界合成**（两边进入同量级空间，无法靠幅度压制）：
+
+\[
+\ell = \frac{w_a\,\phi(r_a)+w_s\,\phi(r_s)}{\tau_f},\quad
+\phi(r)=\frac{1}{k+r}\ \text{(RRF)} \ \text{或}\ -\log r
+\]
+
+\((w_a,w_s)=\mathrm{softmax}(\cdot)\)，起步 \(0.5/0.5\)。可选残差 \(\varepsilon\cdot(\mathrm{z}(a)+\mathrm{z}(s))\) 默认 \(\varepsilon{=}0\)。
+
+3. **训练**：在 \(\ell\) 上 CE；**推理**可硬排名 RRF（`logit_fuse_hard_eval`）。
+
+### 默认底座开关（仅 setting；`city.yaml` 仍 `logit_fuse_mode=sum`）
+
+| 键 | 默认底座值 |
+|---|---|
+| `signal_scale_init` | `0.1`（magbal；与 rankfuse 正交：magbal 缩 \(s\)，rankfuse 消量级） |
+| `surd_moe_mode` | `both` |
+| `logit_fuse_mode` | `rankfuse` |
+| `logit_fuse_phi` | `rrf` |
+| `logit_fuse_scale_invariant` | `true` |
+| `logit_fuse_w_softmax` | `true`（\(w\approx0.5/0.5\)） |
+| `logit_fuse_hard_eval` | `true` |
+| `logit_fuse_tau_start/end` | `2.0 → 0.5`（30 epoch） |
+| `logit_fuse_residual` | `0` |
+
+对照底座：`bjt-xattn-pure-magbal-surdmoe-rankfuse-v1`  
+消融：`bjt-xattn-pure-magbal-surdmoe-v1`（无 rankfuse）、`…-magbal-v1`、`…-nomagbal-v1`。
+
+### 与 magbal
+
+magbal 只压 \(\alpha\) 初值；rankfuse 在 \(a,s\) **之后**做排序合成。单测要求 \(s\leftarrow100s\) 时 rankfuse 输出不变——这是 magbal 做不到的「不被吞噬」保证。

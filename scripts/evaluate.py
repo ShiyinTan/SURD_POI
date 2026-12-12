@@ -25,7 +25,7 @@ from src.data.signals import (
 )
 from src.data.massive_steps import load_examples, load_vocab
 from src.evaluate import run_ranking
-from src.model.blocks import MULTIS, history_widths, block_signature
+from src.model.blocks import MULTIS, block_signature, resolve_history_widths
 from src.model.objectives import PriorDecoder
 from src.model.recommender import build_recommender
 from src.model.users import dumps_manifest, load_snapshot_dir
@@ -42,7 +42,8 @@ def load_for_eval(data_dir, ckpt_path):
         raise ValueError("checkpoint feature version != this code")
     if list(ckpt.get("time_fields", [])) != list(TIME_FIELDS) or list(ckpt.get("loc_fields", [])) != list(LOC_FIELDS):
         raise ValueError("checkpoint time/location columns do not match this code")
-    expected = block_signature(history_widths(cfg.get("history_widths")), int(cfg["user_dim"]))
+    # Must match build_recommender: history_width_profile wins over history_widths.
+    expected = block_signature(resolve_history_widths(cfg), int(cfg["user_dim"]))
     if ckpt["block_signature"] != expected:
         raise ValueError("checkpoint block layout does not match its config")
     if ckpt["user_mode"] != cfg["user_mode"]:

@@ -20,6 +20,10 @@ class XattnClimbHistoryTests(unittest.TestCase):
         # Torch-free gate only; magbal kv content is exercised on lab / integration.
         self.assertTrue(is_xattn_pure_climb_setting("bjt-xattn-pure-magbal-v1"))
         self.assertTrue(is_xattn_pure_climb_setting("bjt-xattn-pure-nomagbal-v1"))
+        self.assertTrue(is_xattn_pure_climb_setting("bjt-xattn-pure-magbal-surdmoe-v1"))
+        self.assertTrue(
+            is_xattn_pure_climb_setting("bjt-xattn-pure-magbal-surdmoe-rankfuse-v1")
+        )
         self.assertTrue(is_xattn_pure_climb_setting("bjt-xattn-pure-base-v1"))
         self.assertTrue(is_xattn_pure_climb_setting("bjt-m-xattnpuremagbalv1-xov-h4-v1"))
         self.assertFalse(is_xattn_pure_climb_setting("bjt-m-foo-seqsyn-xattn-sum-v1"))

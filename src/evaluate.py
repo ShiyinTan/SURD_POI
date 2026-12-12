@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from src.data.features import iter_batches
-from src.model.blocks import history_widths
+from src.model.blocks import resolve_history_widths
 
 
 def _order_scores(scores, indices, k):
@@ -109,7 +109,7 @@ def predict_topk(model, batch, vocab, k, chunk):
 
 
 def output_dim_ok(cfg):
-    widths = history_widths(cfg.get("history_widths"))
+    widths = resolve_history_widths(cfg)
     return sum(widths) + int(cfg["user_dim"]) == int(cfg["output_dim"])
 
 

@@ -169,6 +169,10 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         # Train and validation read the train index. Test may read train+val.
         _attach_signals(model, cfg, get_index, "train")
         model.train()
+        # Optional soft-rank τ anneal for logit_fuse_mode=rankfuse (no-op otherwise).
+        fuse = getattr(model, "logit_fuse", None)
+        if fuse is not None and hasattr(fuse, "set_epoch"):
+            fuse.set_epoch(epoch)
         total = 0.0
         seen = 0
         for batch in iter_batches(examples["train"], int(cfg["batch_size"]), cfg["city"]):
