@@ -158,6 +158,18 @@ class RankFuseTests(unittest.TestCase):
 
 
 class LegacyModeTests(unittest.TestCase):
+    def _rankfuse_cfg(self, **kw):
+        base = dict(
+            logit_fuse_mode="rankfuse",
+            logit_fuse_w_softmax=True,
+            logit_fuse_phi="rrf",
+            logit_fuse_rrf_k=60.0,
+            logit_fuse_scale_invariant=True,
+            logit_fuse_chunk=8,
+        )
+        base.update(kw)
+        return _cfg(**base)
+
     def test_soft_rrf_shape(self) -> None:
         fuse = LogitFuse(_cfg(logit_fuse_mode="soft_rrf", logit_fuse_learn_w=True))
         out = fuse(torch.randn(2, 12), torch.randn(2, 12))
