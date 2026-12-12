@@ -89,7 +89,14 @@ def user_graph_embed_enabled(cfg):
 
 
 def signal_index_needed(cfg):
-    return signals_enabled(cfg) or embed_fusion_enabled(cfg) or user_graph_embed_enabled(cfg)
+    if signals_enabled(cfg) or embed_fusion_enabled(cfg) or user_graph_embed_enabled(cfg):
+        return True
+    # Multitask cat/loc heads read poi_category / poi_cell from the train signal index.
+    if float(cfg.get("aux_cat_weight", 0.0) or 0.0) > 0.0:
+        return True
+    if float(cfg.get("aux_loc_weight", 0.0) or 0.0) > 0.0:
+        return True
+    return False
 
 
 def active_signal_names(cfg):
@@ -707,13 +714,14 @@ class SignalIndex:
         self._user_poi_sets[key] = pois
         return pois
 
-    def user_cf_neighbors(self, uid, as_of, top_k=8, min_shared=2):
-        """Top-k similar users via causal co-visit cosine; self excluded.
+    def user_cf_neighbors(self, uid, as_of, top_k=8, min_shared=2, soft=False, soft_temp=1.0):
+        """Similar users via causal co-visit cosine; self excluded.
 
         Weight = |P_i ∩ P_j| / sqrt(|P_i|·|P_j|) (same form as train-only user_gnn).
-        Keep only neighbors with |∩| >= min_shared. Weights are L1-normalized.
-        Returns (ids [k], weights [k]); empty arrays when cold / unknown.
-        Cached per (uid, as_of, top_k, min_shared).
+        Keep only neighbors with |∩| >= min_shared.
+        Default: hard top-k then L1-normalize.
+        soft=True: keep all qualifying neighbors; softmax(weight / soft_temp) (k=∞).
+        Returns (ids, weights); empty arrays when cold / unknown.
         """
 
         def build():
@@ -721,7 +729,10 @@ class SignalIndex:
             uid_int = int(uid)
             k = int(top_k)
             need = int(min_shared)
-            if uid_int <= 0 or uid_int >= self.n_users or k < 1 or need < 1:
+            use_soft = bool(soft)
+            if uid_int <= 0 or uid_int >= self.n_users or need < 1:
+                return empty
+            if not use_soft and k < 1:
                 return empty
             mine = self._asof_user_poi_set(uid_int, as_of)
             if not mine:
@@ -752,15 +763,29 @@ class SignalIndex:
             if not scored:
                 return empty
             scored.sort(key=lambda item: (-item[0], item[1]))
-            scored = scored[:k]
+            if not use_soft:
+                scored = scored[:k]
             ids = np.asarray([other for _w, other in scored], dtype=np.int64)
             weights = np.asarray([w for w, _other in scored], dtype=np.float32)
+            if use_soft:
+                t = max(float(soft_temp), 1e-6)
+                logits = weights.astype(np.float64) / t
+                logits = logits - float(np.max(logits))
+                w = np.exp(logits)
+                total = float(w.sum())
+                if total <= 0.0:
+                    return empty
+                return ids, (w / total).astype(np.float32)
             total = float(weights.sum())
             if total <= 0.0:
                 return empty
             return ids, (weights / total).astype(np.float32)
 
-        return self._memo(("ucfnb", int(uid), int(as_of), int(top_k), int(min_shared)), build)
+        soft_key = 1 if soft else 0
+        return self._memo(
+            ("ucfnb", int(uid), int(as_of), int(top_k), int(min_shared), soft_key, float(soft_temp)),
+            build,
+        )
 
     def user_pair_counts(self, uid, as_of, src2, src1):
         """How often this user arrived at each POI after the ordered pair (src2, src1).
@@ -804,14 +829,31 @@ class SignalIndex:
 
         return self._memo(("tr", self.query_policy, int(as_of), int(source)), build)
 
-    def _topk_ids(self, counts, k):
-        """Return (ids, probs) for the top-k positive counts. Empty if none."""
+    def _topk_ids(self, counts, k, soft=False, soft_temp=1.0):
+        """Return (ids, probs) for positive counts.
+
+        Default: hard top-k then L1-normalize.
+        soft=True: keep all positive (k=∞) with softmax(log(count+eps)/temp).
+        """
         counts = np.asarray(counts, dtype=np.float64)
         k = int(k)
-        if k <= 0 or counts.size == 0:
+        if counts.size == 0:
             return np.zeros(0, np.int64), np.zeros(0, np.float32)
         positive = np.flatnonzero(counts > 0)
         if positive.size == 0:
+            return np.zeros(0, np.int64), np.zeros(0, np.float32)
+        if soft:
+            ids = positive.astype(np.int64, copy=False)
+            t = max(float(soft_temp), 1e-6)
+            logits = np.log(counts[ids] + 1e-8) / t
+            logits = logits - float(np.max(logits))
+            w = np.exp(logits)
+            total = float(w.sum())
+            if total <= 0.0:
+                return np.zeros(0, np.int64), np.zeros(0, np.float32)
+            order = np.argsort(-w)
+            return ids[order], (w[order] / total).astype(np.float32, copy=False)
+        if k <= 0:
             return np.zeros(0, np.int64), np.zeros(0, np.float32)
         if positive.size > k:
             part = np.argpartition(counts[positive], -k)[-k:]
@@ -824,8 +866,8 @@ class SignalIndex:
             return np.zeros(0, np.int64), np.zeros(0, np.float32)
         return ids, (weights / total).astype(np.float32, copy=False)
 
-    def topk_poi_transition(self, as_of, source, k=DEFAULT_EMBED_TOPK):
-        return self._topk_ids(self.transition_counts(as_of, source), k)
+    def topk_poi_transition(self, as_of, source, k=DEFAULT_EMBED_TOPK, soft=False, soft_temp=1.0):
+        return self._topk_ids(self.transition_counts(as_of, source), k, soft=soft, soft_temp=soft_temp)
 
     def cat_cat_counts(self, as_of, category):
         def build():
@@ -845,8 +887,8 @@ class SignalIndex:
 
         return self._memo(("ccat", int(as_of), int(category)), build)
 
-    def topk_cat_cat(self, as_of, category, k=DEFAULT_EMBED_TOPK):
-        return self._topk_ids(self.cat_cat_counts(as_of, category), k)
+    def topk_cat_cat(self, as_of, category, k=DEFAULT_EMBED_TOPK, soft=False, soft_temp=1.0):
+        return self._topk_ids(self.cat_cat_counts(as_of, category), k, soft=soft, soft_temp=soft_temp)
 
     def loc_transition_counts(self, as_of, cell):
         def build():
@@ -862,8 +904,8 @@ class SignalIndex:
 
         return self._memo(("lr", int(as_of), int(cell)), build)
 
-    def topk_loc_loc(self, as_of, cell, k=DEFAULT_EMBED_TOPK):
-        return self._topk_ids(self.loc_transition_counts(as_of, cell), k)
+    def topk_loc_loc(self, as_of, cell, k=DEFAULT_EMBED_TOPK, soft=False, soft_temp=1.0):
+        return self._topk_ids(self.loc_transition_counts(as_of, cell), k, soft=soft, soft_temp=soft_temp)
 
     def poi_cat_counts(self, as_of, source):
         def build():
@@ -883,8 +925,8 @@ class SignalIndex:
 
         return self._memo(("pcat", int(as_of), int(source)), build)
 
-    def topk_poi_cat(self, as_of, source, k=DEFAULT_EMBED_TOPK):
-        return self._topk_ids(self.poi_cat_counts(as_of, source), k)
+    def topk_poi_cat(self, as_of, source, k=DEFAULT_EMBED_TOPK, soft=False, soft_temp=1.0):
+        return self._topk_ids(self.poi_cat_counts(as_of, source), k, soft=soft, soft_temp=soft_temp)
 
     def poi_loc_counts(self, as_of, source):
         def build():
@@ -904,8 +946,8 @@ class SignalIndex:
 
         return self._memo(("ploc", int(as_of), int(source)), build)
 
-    def topk_poi_loc(self, as_of, source, k=DEFAULT_EMBED_TOPK):
-        return self._topk_ids(self.poi_loc_counts(as_of, source), k)
+    def topk_poi_loc(self, as_of, source, k=DEFAULT_EMBED_TOPK, soft=False, soft_temp=1.0):
+        return self._topk_ids(self.poi_loc_counts(as_of, source), k, soft=soft, soft_temp=soft_temp)
 
     def _adjacency(self, as_of):
         key = int(as_of)
@@ -1134,14 +1176,40 @@ class SignalIndex:
             mass = nxt
         return mass
 
-    def distance_kernel(self, lat_deg, lon_deg, bandwidth_km):
-        """exp(-km / bandwidth). Missing coordinates are 0."""
+    def distance_kernel(
+        self,
+        lat_deg,
+        lon_deg,
+        bandwidth_km,
+        mode="exp",
+        tau=None,
+        temp=None,
+    ):
+        """Smooth distance features. Missing coordinates are 0.
+
+        mode:
+          - exp: exp(-km / bandwidth)  (default; already soft, not a hard radius cut)
+          - gaussian: exp(-(km / bandwidth)^2)
+          - sigmoid: sigmoid((tau - km) / temp)
+        """
         feat = np.zeros(self.n_poi, np.float32)
         if not np.isfinite(lat_deg) or not np.isfinite(lon_deg) or float(bandwidth_km) <= 0.0:
             return feat
         km = self._haversine_km(lat_deg, lon_deg)
         ok = self.poi_coord_ok & np.isfinite(km)
-        feat[ok] = np.exp(-km[ok] / float(bandwidth_km)).astype(np.float32)
+        mode = str(mode or "exp").lower()
+        if mode in {"", "exp", "exponential"}:
+            feat[ok] = np.exp(-km[ok] / float(bandwidth_km)).astype(np.float32)
+        elif mode in {"gaussian", "gauss", "rbf"}:
+            z = km[ok] / float(bandwidth_km)
+            feat[ok] = np.exp(-(z * z)).astype(np.float32)
+        elif mode == "sigmoid":
+            t = float(temp if temp is not None else 1.0)
+            thr = float(tau if tau is not None else bandwidth_km)
+            t = max(t, 1e-6)
+            feat[ok] = (1.0 / (1.0 + np.exp(-(thr - km[ok]) / t))).astype(np.float32)
+        else:
+            raise ValueError(f"unknown distance kernel mode: {mode}")
         return feat
 
     def _haversine_km(self, lat_deg, lon_deg):
@@ -1229,6 +1297,35 @@ class SignalIndex:
             return feat
         choose = ok[np.argpartition(km[ok], m - 1)[:m]]
         feat[choose] = 1.0
+        return feat
+
+    def knn_soft(self, lat_deg, lon_deg, temp=1.0, mode="softmax", tau=5.0):
+        """Soft neighborhood over all coordinate-valid POIs (k=∞).
+
+        mode:
+          - softmax: softmax(-km / temp) over valid POIs
+          - sigmoid: sigmoid((tau - km) / temp) per POI (not normalized)
+        """
+        feat = np.zeros(self.n_poi, np.float32)
+        if not np.isfinite(lat_deg) or not np.isfinite(lon_deg):
+            return feat
+        km = self._haversine_km(lat_deg, lon_deg)
+        ok = np.flatnonzero(self.poi_coord_ok & np.isfinite(km))
+        if ok.size == 0:
+            return feat
+        t = max(float(temp), 1e-6)
+        mode = str(mode or "softmax").lower()
+        if mode in {"softmax", "full_softmax", "sm"}:
+            x = -km[ok] / t
+            x = x - float(np.max(x))
+            w = np.exp(x)
+            denom = float(w.sum())
+            if denom > 0.0:
+                feat[ok] = (w / denom).astype(np.float32)
+        elif mode == "sigmoid":
+            feat[ok] = (1.0 / (1.0 + np.exp(-(float(tau) - km[ok]) / t))).astype(np.float32)
+        else:
+            raise ValueError(f"unknown knn_soft mode: {mode}")
         return feat
 
 

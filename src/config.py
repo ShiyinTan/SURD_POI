@@ -218,6 +218,138 @@ def load_config(path):
             raise ValueError("dropout must be in [0, 1)")
     if "weight_decay" in cfg and float(cfg["weight_decay"]) < 0.0:
         raise ValueError("weight_decay must be >= 0")
+    if "label_smoothing" in cfg:
+        ls = float(cfg["label_smoothing"])
+        if not 0.0 <= ls < 1.0:
+            raise ValueError("label_smoothing must be in [0, 1)")
+    if "logit_temp" in cfg and float(cfg["logit_temp"]) <= 0.0:
+        raise ValueError("logit_temp must be positive")
+    if "contrastive_weight" in cfg and float(cfg["contrastive_weight"]) < 0.0:
+        raise ValueError("contrastive_weight must be >= 0")
+    if "contrastive_temp" in cfg and float(cfg["contrastive_temp"]) <= 0.0:
+        raise ValueError("contrastive_temp must be positive")
+    if "traj_aug" in cfg:
+        mode = str(cfg["traj_aug"]).lower()
+        if mode not in {"none", "off", "false", "mask", "crop", "reorder", "dropout"}:
+            raise ValueError("traj_aug must be none|mask|crop|reorder|dropout")
+    if "traj_aug_p" in cfg:
+        p = float(cfg["traj_aug_p"])
+        if not 0.0 <= p < 1.0:
+            raise ValueError("traj_aug_p must be in [0, 1)")
+    if "use_ema" in cfg and not isinstance(cfg["use_ema"], bool):
+        raise ValueError("use_ema must be true or false")
+    if "ema_decay" in cfg:
+        decay = float(cfg["ema_decay"])
+        if not 0.0 < decay < 1.0:
+            raise ValueError("ema_decay must be in (0, 1)")
+    if "use_swa" in cfg and not isinstance(cfg["use_swa"], bool):
+        raise ValueError("use_swa must be true or false")
+    if "swa_start_frac" in cfg:
+        frac = float(cfg["swa_start_frac"])
+        if not 0.0 <= frac < 1.0:
+            raise ValueError("swa_start_frac must be in [0, 1)")
+    if "hard_neg_weight" in cfg and float(cfg["hard_neg_weight"]) < 0.0:
+        raise ValueError("hard_neg_weight must be >= 0")
+    if "hard_neg_k" in cfg:
+        hk = cfg["hard_neg_k"]
+        if isinstance(hk, bool) or int(hk) < 1:
+            raise ValueError("hard_neg_k must be an integer >= 1")
+    for key in ("aux_cat_weight", "aux_loc_weight", "aux_time_weight"):
+        if key in cfg and float(cfg[key]) < 0.0:
+            raise ValueError(f"{key} must be >= 0")
+    if "aux_loc_bins" in cfg:
+        bins = cfg["aux_loc_bins"]
+        if isinstance(bins, bool) or int(bins) < 2:
+            raise ValueError("aux_loc_bins must be an integer >= 2")
+    if "fusion_mode" in cfg:
+        mode = str(cfg["fusion_mode"]).lower()
+        if mode not in {"none", "off", "false", "gate", "residual", "film"}:
+            raise ValueError("fusion_mode must be none|gate|residual|film")
+    if "graph_edge_dropout" in cfg:
+        ged = float(cfg["graph_edge_dropout"])
+        if not 0.0 <= ged < 1.0:
+            raise ValueError("graph_edge_dropout must be in [0, 1)")
+    if "signal_fusion_mode" in cfg:
+        mode = str(cfg["signal_fusion_mode"]).lower()
+        if mode not in {"sum", "query_gate", "query_moe", "full_softmax", "softmax"}:
+            raise ValueError(
+                "signal_fusion_mode must be sum|query_gate|query_moe|full_softmax"
+            )
+    for key in (
+        "use_signal_bilinear",
+        "use_signal_query_scale",
+        "use_signal_feature_norm",
+        "use_signal_film",
+        "use_signal_per_temp",
+        "use_logit_head_gate",
+        "use_logit_pathways",
+        "use_logit_residual_scale",
+        "logit_mlp_glu",
+        "use_soft_knn",
+        "use_learnable_soft_knn",
+        "use_learnable_distance_temp",
+        "use_soft_signal_moe",
+        "use_soft_embed_topk",
+        "use_soft_user_graph",
+        "use_soft_hard_neg",
+    ):
+        if key in cfg and not isinstance(cfg[key], bool):
+            raise ValueError(f"{key} must be true or false")
+    if "distance_kernel_mode" in cfg:
+        mode = str(cfg["distance_kernel_mode"]).lower()
+        if mode not in {"exp", "exponential", "gaussian", "gauss", "rbf", "sigmoid"}:
+            raise ValueError("distance_kernel_mode must be exp|gaussian|sigmoid")
+    if "soft_knn_mode" in cfg:
+        mode = str(cfg["soft_knn_mode"]).lower()
+        if mode not in {"softmax", "full_softmax", "sm", "sigmoid"}:
+            raise ValueError("soft_knn_mode must be softmax|sigmoid")
+    for key in (
+        "soft_knn_temp",
+        "soft_knn_tau",
+        "distance_sigmoid_tau",
+        "distance_sigmoid_temp",
+        "soft_embed_temp",
+        "soft_user_graph_temp",
+        "soft_hard_neg_temp",
+    ):
+        if key in cfg and float(cfg[key]) <= 0.0:
+            raise ValueError(f"{key} must be positive")
+    if "signal_feature_transform" in cfg:
+        xform = str(cfg["signal_feature_transform"]).lower()
+        if xform not in {"none", "off", "false", "", "softplus", "log1p"}:
+            raise ValueError("signal_feature_transform must be none|softplus|log1p")
+    if "signal_extra_temp" in cfg and float(cfg["signal_extra_temp"]) <= 0.0:
+        raise ValueError("signal_extra_temp must be positive")
+    if "signal_gate_temp" in cfg and float(cfg["signal_gate_temp"]) <= 0.0:
+        raise ValueError("signal_gate_temp must be positive")
+    if "signal_moe_top_k" in cfg:
+        topk = cfg["signal_moe_top_k"]
+        if isinstance(topk, bool) or int(topk) < 1:
+            raise ValueError("signal_moe_top_k must be an integer >= 1")
+    if "logit_expr_mode" in cfg:
+        mode = str(cfg["logit_expr_mode"]).lower()
+        if mode not in {
+            "dot",
+            "none",
+            "off",
+            "",
+            "candidate_mlp",
+            "ncf",
+            "pathway_mlp",
+            "cross_attn",
+        }:
+            raise ValueError(
+                "logit_expr_mode must be dot|candidate_mlp|ncf|pathway_mlp|cross_attn"
+            )
+    if "logit_pathway_fuse" in cfg:
+        fuse = str(cfg["logit_pathway_fuse"]).lower()
+        if fuse not in {"sum", "mlp"}:
+            raise ValueError("logit_pathway_fuse must be sum|mlp")
+    for key in ("logit_mlp_hidden", "logit_n_heads", "logit_moe_experts", "logit_cross_attn_heads", "logit_max_signals"):
+        if key in cfg:
+            val = cfg[key]
+            if isinstance(val, bool) or int(val) < 0:
+                raise ValueError(f"{key} must be a non-negative integer")
     if "keep_ckpt_on_breakthrough" in cfg and not isinstance(cfg["keep_ckpt_on_breakthrough"], bool):
         raise ValueError("keep_ckpt_on_breakthrough must be true or false")
     return cfg

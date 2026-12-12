@@ -16,6 +16,8 @@ class UserGraphEmbed(nn.Module):
         self.top_k = int(cfg.get("user_graph_embed_topk", 8))
         self.min_shared = int(cfg.get("user_graph_embed_min_shared", 2))
         self.gamma = float(cfg.get("user_graph_embed_gamma", 1.0))
+        self.use_soft_user_graph = bool(cfg.get("use_soft_user_graph", False))
+        self.soft_user_graph_temp = float(cfg.get("soft_user_graph_temp", 1.0) or 1.0)
         # Init 0 → identity at start (own embedding only).
         self.scale = nn.Parameter(torch.tensor(0.0))
 
@@ -28,7 +30,12 @@ class UserGraphEmbed(nn.Module):
         neighbor_sum = torch.zeros_like(own_embedding)
         for i, (stamp, user) in enumerate(zip(as_of.tolist(), uid.tolist())):
             ids, weights = index.user_cf_neighbors(
-                int(user), int(stamp), top_k=self.top_k, min_shared=self.min_shared
+                int(user),
+                int(stamp),
+                top_k=self.top_k,
+                min_shared=self.min_shared,
+                soft=self.use_soft_user_graph,
+                soft_temp=self.soft_user_graph_temp,
             )
             if ids.size == 0:
                 continue

@@ -35,9 +35,17 @@ class TransitionEmbedFusion(nn.Module):
         if not any(self.use.values()):
             raise ValueError("TransitionEmbedFusion needs at least one embed flag on")
         self.topk = int(cfg.get("embed_topk", DEFAULT_EMBED_TOPK) or DEFAULT_EMBED_TOPK)
+        self.use_soft_embed_topk = bool(cfg.get("use_soft_embed_topk", False))
+        self.soft_embed_temp = float(cfg.get("soft_embed_temp", 1.0) or 1.0)
         self.loc_cell_deg = float(cfg.get("loc_cell_deg", DEFAULT_LOC_CELL_DEG) or DEFAULT_LOC_CELL_DEG)
+        self.edge_dropout = float(cfg.get("graph_edge_dropout", 0.0) or 0.0)
         self.d_model = int(d_model)
         self.interaction_dim = int(interaction_dim)
+        self._topk_kwargs = {
+            "k": self.topk,
+            "soft": self.use_soft_embed_topk,
+            "soft_temp": self.soft_embed_temp,
+        }
         # Discrete loc cells (hashed). Padding idx 0 unused; cells are 0..MOD-1 shifted +1.
         self.cell_embed = nn.Embedding(LOC_CELL_MOD + 1, self.d_model, padding_idx=0)
         nn.init.normal_(self.cell_embed.weight, std=0.02)
@@ -101,9 +109,9 @@ class TransitionEmbedFusion(nn.Module):
                     if 0 <= src < index.n_poi:
 
                         def build_p(src=src, stamp=stamp):
-                            return index.topk_poi_transition(stamp, src, self.topk)
+                            return index.topk_poi_transition(stamp, src, **self._topk_kwargs)
 
-                        ids, weights = cached(("p", stamp, src), build_p)
+                        ids, weights = cached(("p", stamp, src, int(self.use_soft_embed_topk)), build_p)
                         if ids.size:
                             emb_ids = ids + 2
                             vec = _weighted_sum(encoder.poi, emb_ids, weights, device, dtype)
@@ -116,9 +124,9 @@ class TransitionEmbedFusion(nn.Module):
                     if cat_idx >= 0:
 
                         def build_c(cat_idx=cat_idx, stamp=stamp):
-                            return index.topk_cat_cat(stamp, cat_idx, self.topk)
+                            return index.topk_cat_cat(stamp, cat_idx, **self._topk_kwargs)
 
-                        ids, weights = cached(("c", stamp, cat_idx), build_c)
+                        ids, weights = cached(("c", stamp, cat_idx, int(self.use_soft_embed_topk)), build_c)
                         # Map category index back to embedding rows ( +2 for specials).
                         if ids.size:
                             emb_ids = ids + 2
@@ -138,14 +146,19 @@ class TransitionEmbedFusion(nn.Module):
                     if cell >= 0:
 
                         def build_l(cell=cell, stamp=stamp):
-                            return index.topk_loc_loc(stamp, cell, self.topk)
+                            return index.topk_loc_loc(stamp, cell, **self._topk_kwargs)
 
-                        ids, weights = cached(("l", stamp, cell), build_l)
+                        ids, weights = cached(("l", stamp, cell, int(self.use_soft_embed_topk)), build_l)
                         if ids.size:
                             emb_ids = ids + 1  # shift for padding idx 0
                             vec = _weighted_sum(self.cell_embed, emb_ids, weights, device, dtype)
                             if vec is not None:
                                 delta_l[row, step] = self.proj_l(vec)
+        if self.training and self.edge_dropout > 0.0:
+            keep = 1.0 - self.edge_dropout
+            for key in ("P", "C", "L"):
+                mask = (torch.rand(bsz, length, 1, device=device, dtype=dtype) < keep).to(dtype)
+                out[key] = out[key] * mask
         return out
 
     def synergy_deltas(self, batch, encoder, index):
@@ -180,14 +193,14 @@ class TransitionEmbedFusion(nn.Module):
             if not (0 <= src < index.n_poi):
                 continue
             if need_pc:
-                ids, weights = index.topk_poi_cat(stamp, src, self.topk)
+                ids, weights = index.topk_poi_cat(stamp, src, **self._topk_kwargs)
                 if ids.size:
                     emb_ids = ids + 2
                     vec = _weighted_sum(encoder.category, emb_ids, weights, device, dtype)
                     if vec is not None:
                         out["PC"][row] = self.proj_pc(vec)
             if need_pl:
-                ids, weights = index.topk_poi_loc(stamp, src, self.topk)
+                ids, weights = index.topk_poi_loc(stamp, src, **self._topk_kwargs)
                 if ids.size:
                     emb_ids = ids + 1
                     vec = _weighted_sum(self.cell_embed, emb_ids, weights, device, dtype)

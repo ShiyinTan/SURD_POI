@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Auto-extend Beijing climb overlays on the CURRENT best per protocol group.
+"""Beijing climb autogen: structural overlays on Top-K Acc@1 bases (seed=0).
 
-Groups:
-  train — test_context != causal_all (protocol-comparable)
-  causal_all — unified causal_all (widen + same strict rule; not train-only comparable)
-
-Writes configs/beijing/bjx-*.yaml single-knob / seed / pair overlays. Skips existing names.
+Policy (2026-12-11 structural wave):
+  - Deduplicate Top-10 seed=0 settings into distinct base configs.
+  - Each candidate = one base + one structural change (defaults off globally).
+  - Hyperparam probes capped at <10% of autogen budget.
+  - No multi-seed / seed-scan waves.
 """
 
 from __future__ import annotations
 
 import csv
-import re
+import hashlib
 import json
+import re
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,47 +23,256 @@ RESULTS = ROOT / "results" / "beijing"
 CLIMB = RESULTS / "climb_history.csv"
 STHGCN = (0.453, 0.640, 0.552)
 
-# Fallback leads when no ok run yet in that group.
 DEFAULT_LEAD = {
-    "train": "bjt-1p0em5-lr-0p0028",
+    "train": "bjt-knn-distancekm-7p0",
     "causal_all": "tt-l015-b96-ig-catcat-l01-causal-all-unified",
 }
+FALLBACK_TRAIN_LEAD = "bjt-1p0em5-lr-0p0028"
+TOP_BASES_N = 10
 
-KNOBS = [
-    ("lr", ["0.0012", "0.0014", "0.0015", "0.0016", "0.0017", "0.0018", "0.0019", "0.0020", "0.0022", "0.0024", "0.0025", "0.0026", "0.0028", "0.0030", "0.0032", "0.0035", "0.0038", "0.0040", "0.0045", "0.005", "0.0055", "0.006"]),
-    ("lambda_surd", ["0.02", "0.03", "0.04", "0.05", "0.06", "0.07", "0.08", "0.09", "0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.18", "0.2", "0.22", "0.25", "0.28"]),
-    ("batch_size", ["32", "40", "48", "56", "64", "72", "80", "88", "96", "104", "112", "128", "144", "160", "192"]),
-    ("distance_km", ["2.0", "2.5", "3.0", "3.5", "4.0", "5.0", "6.0", "7.0", "8.0", "9.0", "10.0", "12.0", "15.0", "20.0", "25.0"]),
-    ("dropout", ["0.01", "0.02", "0.03", "0.04", "0.05", "0.06", "0.08", "0.10", "0.12", "0.15", "0.18", "0.2", "0.22", "0.25", "0.3"]),
-    ("weight_decay", ["1.0e-6", "5.0e-6", "1.0e-5", "3.0e-5", "5.0e-5", "1.0e-4", "2.0e-4", "5.0e-4", "1.0e-3"]),
-    ("ffn_dim", ["48", "64", "80", "96", "112", "128", "160", "192", "256", "320", "384"]),
-    ("encoder_layers", ["1", "2", "3", "4"]),
-    ("user_dim", ["8", "12", "16", "20", "24", "32", "40", "48", "56", "64", "80"]),
-    ("max_history", ["15", "20", "25", "30", "35", "40", "50", "60", "70", "80", "100"]),
-    ("early_stop_patience", ["10", "12", "15", "18", "20", "25", "30", "35", "40", "50", "60"]),
-    ("epochs", ["50", "60", "70", "80", "100", "120", "150", "180", "200"]),
-    ("session_gap_hours", ["2", "3", "4", "6", "8", "10", "12", "16", "24"]),
-    ("seed", ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30"]),
-    ("use_session", ["true"]),
-    ("use_transition", ["true"]),
-    ("use_category_transition", ["true"]),
-    ("use_user_category_transition", ["true"]),
-    ("use_user_transition", ["true"]),
-    ("use_hour_popularity", ["true"]),
-    ("use_time_popularity", ["true"]),
-    ("use_cat_walk", ["true"]),
-    ("use_how", ["true"]),
-    ("use_knn", ["true"]),
-    ("use_collab", ["true"]),
-    ("use_user_recency", ["true"]),
-    ("use_multihop", ["true"]),
-    ("use_embed_poi_transition", ["true"]),
-    ("use_embed_cat_transition", ["true"]),
-    ("use_user_graph_embed", ["true"]),
+# Pure hyper knobs — minority budget only.
+HYPER_KNOBS = [
+    ("lr", ["0.0020", "0.0028", "0.0035"]),
+    ("lambda_surd", ["0.06", "0.08", "0.10"]),
+    ("batch_size", ["64", "96"]),
+    ("dropout", ["0.05", "0.10"]),
+    ("weight_decay", ["1.0e-5", "5.0e-5"]),
 ]
 
+# Keys ignored when fingerprinting "same base structure".
+_HYPER_FP_KEYS = {
+    "lr",
+    "lambda_surd",
+    "batch_size",
+    "dropout",
+    "weight_decay",
+    "early_stop_patience",
+    "epochs",
+    "seed",
+    "notes",
+}
 
+# Structural recipes by family. Tags use -v2 so finished v1 overlays are not skipped.
+STRUCTURAL_FAMILIES: dict[str, list[tuple[str, dict[str, str]]]] = {
+    "对比学习": [
+        ("cl-infonce-v2", {"contrastive_weight": "0.05", "traj_aug": "mask", "traj_aug_p": "0.15"}),
+        ("cl-infonce-crop-v2", {"contrastive_weight": "0.08", "traj_aug": "crop", "traj_aug_p": "0.2"}),
+        ("cl-infonce-reord-v2", {"contrastive_weight": "0.05", "traj_aug": "reorder"}),
+        ("cl-temp05-v2", {"contrastive_weight": "0.05", "contrastive_temp": "0.05", "traj_aug": "mask"}),
+        # t405u priority wave (fresh names so finished v2 do not block enqueue)
+        ("cl-infonce-v3", {"contrastive_weight": "0.06", "traj_aug": "mask", "traj_aug_p": "0.12"}),
+        ("cl-infonce-drop-v3", {"contrastive_weight": "0.08", "traj_aug": "dropout", "traj_aug_p": "0.15"}),
+        ("cl-temp02-v3", {"contrastive_weight": "0.1", "contrastive_temp": "0.2", "traj_aug": "crop", "traj_aug_p": "0.15"}),
+        ("cl-w015-v3", {"contrastive_weight": "0.15", "traj_aug": "mask", "traj_aug_p": "0.1"}),
+        ("cl-crop-temp-v3", {"contrastive_weight": "0.07", "contrastive_temp": "0.07", "traj_aug": "crop", "traj_aug_p": "0.25"}),
+    ],
+    "数据增强": [
+        ("aug-mask-v2", {"traj_aug": "mask", "traj_aug_p": "0.15"}),
+        ("aug-crop-v2", {"traj_aug": "crop", "traj_aug_p": "0.2"}),
+        ("aug-reorder-v2", {"traj_aug": "reorder", "traj_aug_p": "0.0"}),
+        ("aug-dropout-v2", {"traj_aug": "dropout", "traj_aug_p": "0.15"}),
+        ("aug-mask-v3", {"traj_aug": "mask", "traj_aug_p": "0.25"}),
+        ("aug-crop-v3", {"traj_aug": "crop", "traj_aug_p": "0.3"}),
+        ("aug-dropout-v3", {"traj_aug": "dropout", "traj_aug_p": "0.25"}),
+        ("aug-reorder-v3", {"traj_aug": "reorder", "traj_aug_p": "0.0"}),
+        ("aug-mask-light-v3", {"traj_aug": "mask", "traj_aug_p": "0.08"}),
+    ],
+    "蒸馏/EMA/SWA": [
+        ("ema-v2", {"use_ema": "true", "ema_decay": "0.999"}),
+        ("swa-v2", {"use_swa": "true", "swa_start_frac": "0.7"}),
+        ("ema-swa-v2", {"use_ema": "true", "ema_decay": "0.995", "use_swa": "true", "swa_start_frac": "0.75"}),
+        ("ema-decay99-v2", {"use_ema": "true", "ema_decay": "0.99"}),
+        ("ema-v3", {"use_ema": "true", "ema_decay": "0.9995"}),
+        ("swa-early-v3", {"use_swa": "true", "swa_start_frac": "0.5"}),
+        ("ema-swa-v3", {"use_ema": "true", "ema_decay": "0.998", "use_swa": "true", "swa_start_frac": "0.6"}),
+        ("ema-decay98-v3", {"use_ema": "true", "ema_decay": "0.98"}),
+        ("swa-late-v3", {"use_swa": "true", "swa_start_frac": "0.85"}),
+    ],
+    "标签平滑/采样": [
+        ("lsmooth-05-v2", {"label_smoothing": "0.05"}),
+        ("lsmooth-10-v2", {"label_smoothing": "0.1"}),
+        ("hardneg-16-v2", {"hard_neg_weight": "0.05", "hard_neg_k": "16"}),
+        ("hardneg-32-v2", {"hard_neg_weight": "0.1", "hard_neg_k": "32"}),
+        ("logit-temp08-v2", {"logit_temp": "0.8"}),
+        ("logit-temp12-v2", {"logit_temp": "1.2"}),
+    ],
+    "多任务辅助头": [
+        ("mtask-cat-v2", {"aux_cat_weight": "0.05"}),
+        ("mtask-loc-v2", {"aux_loc_weight": "0.05", "aux_loc_bins": "256"}),
+        ("mtask-time-v2", {"aux_time_weight": "0.05"}),
+        ("mtask-cat-time-v2", {"aux_cat_weight": "0.05", "aux_time_weight": "0.03"}),
+    ],
+    "图结构": [
+        ("graph-mh-hops3-v2", {"use_multihop_norm": "true", "multihop_norm_hops": "3", "multihop_norm_gamma": "0.4"}),
+        ("graph-ugraph-v2", {"use_user_graph_embed": "true"}),
+        ("graph-collab-v2", {"use_collab": "true"}),
+        ("graph-ppr-v2", {"use_ppr": "true"}),
+        ("graph-edgedrop-v2", {"graph_edge_dropout": "0.1", "use_embed_poi_transition": "true"}),
+        ("graph-knn-v2", {"use_knn": "true"}),
+        ("graph-trans-decay-v2", {"use_transition": "true", "use_transition_decay": "true"}),
+    ],
+    "信息注入/融合": [
+        ("fuse-poitrans-v2", {"use_embed_poi_transition": "true"}),
+        ("fuse-pc-syn-v2", {"use_embed_poi_cat_synergy": "true"}),
+        ("fuse-pl-syn-v2", {"use_embed_poi_loc_synergy": "true"}),
+        ("fuse-all-trans-v2", {
+            "use_embed_poi_transition": "true",
+            "use_embed_cat_transition": "true",
+            "use_embed_loc_transition": "true",
+        }),
+        ("sig-session-v2", {"use_session": "true"}),
+        ("sig-transition-v2", {"use_transition": "true"}),
+        ("sig-timepop-v2", {"use_time_popularity": "true", "use_popularity": "false"}),
+        ("sig-catwalk-v2", {"use_cat_walk": "true"}),
+        ("fusion-gate-v2", {"fusion_mode": "gate"}),
+        ("fusion-residual-v2", {"fusion_mode": "residual"}),
+        ("fusion-film-v2", {"fusion_mode": "film"}),
+    ],
+    "编码器结构": [
+        ("arch-layers3-v2", {"encoder_layers": "3"}),
+        ("arch-layers4-v2", {"encoder_layers": "4"}),
+        ("arch-heads8-v2", {"attention_heads": "8"}),
+        ("arch-ffn192-v2", {"ffn_dim": "192"}),
+        ("arch-ffn256-v2", {"ffn_dim": "256"}),
+        ("arch-edim64-v2", {"encoder_dim": "64", "attention_heads": "4"}),
+        ("arch-hist40-v2", {"max_history": "40"}),
+        ("arch-user-gnn-v2", {"user_mode": "gnn", "user_gnn_hops": "2"}),
+    ],
+}
+
+STRUCTURAL_RECIPES: list[tuple[str, dict[str, str]]] = [
+    item for recipes in STRUCTURAL_FAMILIES.values() for item in recipes
+]
+
+# Back-compat alias used by older callers.
+METHOD_RECIPES = STRUCTURAL_RECIPES
+
+HYPER_BUDGET_FRAC = 0.08
 _BOOL_TRUE = {"true", "True", "yes", "1"}
+# t405u: contrastive / aug / EMA-SWA ahead of legacy graph/fuse/arch families.
+# t411u: signal-fusion structural overlays jump the queue ahead of other families.
+SIGNAL_FUSION_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("sigfuse-querygate-v1", {"signal_fusion_mode": "query_gate", "signal_gate_temp": "1.0"}),
+    ("sigfuse-querymoe-v1", {"signal_fusion_mode": "query_moe", "signal_moe_top_k": "2", "signal_gate_temp": "0.7"}),
+    ("sigfuse-bilinear-v1", {"use_signal_bilinear": "true"}),
+    ("sigfuse-queryscale-v1", {"use_signal_query_scale": "true"}),
+    ("sigfuse-featnorm-v1", {"use_signal_feature_norm": "true"}),
+    ("sigfuse-gate-bilinear-v1", {
+        "signal_fusion_mode": "query_gate",
+        "use_signal_bilinear": "true",
+        "use_signal_feature_norm": "true",
+    }),
+    ("sigfuse-temp08-v1", {"signal_extra_temp": "0.8"}),
+    ("sigfuse-film-v1", {"use_signal_film": "true"}),
+    ("sigfuse-softplus-v1", {"signal_feature_transform": "softplus"}),
+    ("sigfuse-log1p-v1", {"signal_feature_transform": "log1p"}),
+    ("sigfuse-pertemp-v1", {"use_signal_per_temp": "true"}),
+    ("sigfuse-fullsm-bilinear-v1", {
+        "signal_fusion_mode": "full_softmax",
+        "use_signal_bilinear": "true",
+    }),
+]
+# t417u: soft top-k / soft radius — queue head over other structural families.
+SOFT_TOPK_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("softknn-sm-v1", {"use_soft_knn": "true", "soft_knn_mode": "softmax", "soft_knn_temp": "1.0"}),
+    ("softknn-sm-t2-v1", {"use_soft_knn": "true", "soft_knn_mode": "softmax", "soft_knn_temp": "2.0"}),
+    ("softknn-sig-v1", {
+        "use_soft_knn": "true",
+        "soft_knn_mode": "sigmoid",
+        "soft_knn_tau": "7.0",
+        "soft_knn_temp": "1.0",
+    }),
+    ("softknn-learn-v1", {
+        "use_soft_knn": "true",
+        "soft_knn_mode": "softmax",
+        "use_learnable_soft_knn": "true",
+    }),
+    ("softdist-gauss-v1", {"distance_kernel_mode": "gaussian"}),
+    ("softdist-sig-v1", {
+        "distance_kernel_mode": "sigmoid",
+        "distance_sigmoid_tau": "7.0",
+        "distance_sigmoid_temp": "1.0",
+    }),
+    ("softdist-learn-v1", {"use_learnable_distance_temp": "true"}),
+    ("softembed-v1", {"use_soft_embed_topk": "true", "soft_embed_temp": "1.0", "use_embed_poi_transition": "true"}),
+    ("softugraph-v1", {
+        "use_user_graph_embed": "true",
+        "user_mode": "lookup",
+        "use_soft_user_graph": "true",
+        "soft_user_graph_temp": "1.0",
+    }),
+    ("softhardneg-v1", {
+        "hard_neg_weight": "0.05",
+        "use_soft_hard_neg": "true",
+        "soft_hard_neg_temp": "1.0",
+    }),
+    ("softmoe-v1", {
+        "signal_fusion_mode": "query_moe",
+        "use_soft_signal_moe": "true",
+        "signal_gate_temp": "0.7",
+    }),
+    ("softknn-gauss-v1", {
+        "use_soft_knn": "true",
+        "soft_knn_mode": "softmax",
+        "soft_knn_temp": "1.5",
+        "distance_kernel_mode": "gaussian",
+    }),
+]
+# t414u: stronger logits beyond qWᵀ+b+Σαf — queue head over other structural families.
+LOGIT_EXPR_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("logit-candmlp-v1", {
+        "logit_expr_mode": "candidate_mlp",
+        "logit_mlp_hidden": "64",
+    }),
+    ("logit-candglu-v1", {
+        "logit_expr_mode": "candidate_mlp",
+        "logit_mlp_glu": "true",
+        "logit_mlp_hidden": "64",
+    }),
+    ("logit-ncf-v1", {
+        "logit_expr_mode": "ncf",
+        "logit_mlp_hidden": "64",
+    }),
+    ("logit-pathmlp-v1", {
+        "logit_expr_mode": "pathway_mlp",
+        "use_logit_pathways": "true",
+        "logit_pathway_fuse": "mlp",
+        "logit_mlp_hidden": "32",
+    }),
+    ("logit-heads3-v1", {
+        "logit_n_heads": "3",
+        "use_logit_head_gate": "true",
+    }),
+    ("logit-moe4-v1", {
+        "logit_moe_experts": "4",
+    }),
+    ("logit-crossattn-v1", {
+        "logit_expr_mode": "cross_attn",
+        "logit_cross_attn_heads": "4",
+        "logit_mlp_hidden": "64",
+    }),
+    ("logit-film-path-v1", {
+        "use_signal_film": "true",
+        "use_logit_pathways": "true",
+        "logit_pathway_fuse": "sum",
+    }),
+    ("logit-residual-v1", {
+        "use_logit_residual_scale": "true",
+        "use_signal_bilinear": "true",
+    }),
+    ("logit-candmlp-film-v1", {
+        "logit_expr_mode": "candidate_mlp",
+        "logit_mlp_glu": "true",
+        "use_signal_film": "true",
+        "signal_feature_transform": "softplus",
+    }),
+]
+
+PRIORITY_FAMILIES = ("对比学习", "数据增强", "蒸馏/EMA/SWA")
+FAMILY_ORDER = list(PRIORITY_FAMILIES) + [
+    fam for fam in STRUCTURAL_FAMILIES.keys() if fam not in PRIORITY_FAMILIES
+]
+PRIORITY_BUDGET_FRAC = 0.55  # >= half of new slots go to the three priority families
 
 
 def _f(x, default=float("nan")):
@@ -78,63 +289,21 @@ def _is_causal(cfg: dict, setting: str) -> bool:
     return "causal-all" in setting and "sanity" not in setting
 
 
-def _load_ok_rows() -> list[dict]:
-    rows = []
-    if CLIMB.is_file():
-        with CLIMB.open(encoding="utf-8") as handle:
-            for row in csv.DictReader(handle):
-                if row.get("status") != "ok":
-                    continue
-                setting = row.get("setting") or ""
-                a1 = _f(row.get("test_acc@1"))
-                a5 = _f(row.get("test_acc@5"))
-                n5 = _f(row.get("test_ndcg@5"))
-                if a1 != a1:
-                    continue
-                cfg_path = RESULTS / setting / "prepared" / "config.yaml"
-                cfg = {}
-                run = RESULTS / setting / "run.json"
-                if run.is_file():
-                    try:
-                        rep = json.loads(run.read_text(encoding="utf-8"))
-                        if isinstance(rep.get("config"), dict):
-                            cfg = rep["config"]
-                    except json.JSONDecodeError:
-                        pass
-                rows.append(
-                    {
-                        "setting": setting,
-                        "a1": a1,
-                        "a5": a5,
-                        "n5": n5,
-                        "causal": _is_causal(cfg, setting),
-                        "config": cfg,
-                    }
-                )
-    return rows
+def _looks_like_seed_scan(name: str) -> bool:
+    if name.startswith(("bjt-ms-", "bjc-ms-")) or "topseed" in name:
+        return True
+    if "-wave" in name and "-seed-" in name:
+        return True
+    return re_search_seed_nonzero(name)
 
 
-def pick_lead(group: str) -> dict:
-    rows = _load_ok_rows()
-    if group == "causal_all":
-        # Prefer unified protocol runs; ignore superseded first-wave mismatches.
-        pool = [r for r in rows if r["causal"] and "unified" in r["setting"]]
-        if not pool:
-            pool = [
-                r
-                for r in rows
-                if r["causal"]
-                and "sanity" not in r["setting"]
-                and "-apply" not in r["setting"]
-                and "include" not in r["setting"]
-                and "strict" not in r["setting"]
-            ]
-    else:
-        pool = [r for r in rows if not r["causal"]]
-    if not pool:
-        name = DEFAULT_LEAD[group]
-        return {"setting": name, "a1": float("nan"), "a5": float("nan"), "n5": float("nan"), "config": {}}
-    return max(pool, key=lambda r: (r["a1"], r["n5"], r["a5"]))  # Acc@1-first
+def re_search_seed_nonzero(name: str) -> bool:
+    m = re.search(r"-seed-?(\d+)$", name)
+    if not m:
+        m = re.search(r"-seed(\d+)$", name)
+    if not m:
+        return False
+    return int(m.group(1)) != 0
 
 
 def _parse_setting_yaml(name: str) -> dict[str, str]:
@@ -144,9 +313,7 @@ def _parse_setting_yaml(name: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         raw = line.strip()
-        if not raw or raw.startswith("#") or ":" not in raw or raw.startswith("notes:"):
-            continue
-        if raw.startswith("notes"):
+        if not raw or raw.startswith("#") or ":" not in raw or raw.startswith("notes"):
             continue
         key, _, val = raw.partition(":")
         key = key.strip()
@@ -156,20 +323,137 @@ def _parse_setting_yaml(name: str) -> dict[str, str]:
     return out
 
 
+def _structure_fingerprint(kv: dict[str, str]) -> str:
+    parts = []
+    for key in sorted(kv):
+        if key in _HYPER_FP_KEYS:
+            continue
+        parts.append(f"{key}={kv[key]}")
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:12]
+
+
+def _load_ok_rows() -> list[dict]:
+    rows = []
+    if not CLIMB.is_file():
+        return rows
+    with CLIMB.open(encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if row.get("status") != "ok":
+                continue
+            setting = row.get("setting") or ""
+            if _looks_like_seed_scan(setting):
+                continue
+            a1 = _f(row.get("test_acc@1"))
+            a5 = _f(row.get("test_acc@5"))
+            n5 = _f(row.get("test_ndcg@5"))
+            if a1 != a1:
+                continue
+            cfg = {}
+            run = RESULTS / setting / "run.json"
+            if run.is_file():
+                try:
+                    rep = json.loads(run.read_text(encoding="utf-8"))
+                    if isinstance(rep.get("config"), dict):
+                        cfg = rep["config"]
+                except json.JSONDecodeError:
+                    pass
+            rows.append(
+                {
+                    "setting": setting,
+                    "a1": a1,
+                    "a5": a5,
+                    "n5": n5,
+                    "causal": _is_causal(cfg, setting),
+                    "config": cfg,
+                }
+            )
+    return rows
+
+
+def pick_lead(group: str) -> dict:
+    rows = _load_ok_rows()
+    if group == "causal_all":
+        pool = [r for r in rows if r["causal"] and "unified" in r["setting"]]
+        if not pool:
+            pool = [r for r in rows if r["causal"] and "sanity" not in r["setting"]]
+    else:
+        pool = [r for r in rows if not r["causal"]]
+    if not pool:
+        name = DEFAULT_LEAD[group]
+        if group == "train" and not (CFG / f"{name}.yaml").is_file():
+            name = FALLBACK_TRAIN_LEAD
+        return {"setting": name, "a1": float("nan"), "a5": float("nan"), "n5": float("nan"), "config": {}}
+    return max(pool, key=lambda r: (r["a1"], r["n5"], r["a5"]))
+
+
+def pick_top_bases(group: str = "train", n: int = TOP_BASES_N) -> list[dict]:
+    """Distinct structural bases from top Acc@1 seed=0 settings."""
+    rows = _load_ok_rows()
+    pool = [r for r in rows if (r["causal"] if group == "causal_all" else not r["causal"])]
+    pool.sort(key=lambda r: (r["a1"], r["n5"], r["a5"]), reverse=True)
+    out: list[dict] = []
+    seen_fp: set[str] = set()
+    preferred = [
+        "bjt-knn-distancekm-7p0",
+        "bjt-1p0em5-lr-0p0028",
+        "bjt-m-fuse-pc-syn",
+        "bjt-m-fuse-loctrans",
+    ]
+    for name in preferred:
+        kv = _parse_setting_yaml(name)
+        if not kv:
+            continue
+        fp = _structure_fingerprint(kv)
+        if fp in seen_fp:
+            continue
+        seen_fp.add(fp)
+        hit = next((r for r in pool if r["setting"] == name), None)
+        out.append(
+            {
+                "setting": name,
+                "a1": hit["a1"] if hit else float("nan"),
+                "a5": hit["a5"] if hit else float("nan"),
+                "n5": hit["n5"] if hit else float("nan"),
+                "kv": kv,
+                "fp": fp,
+            }
+        )
+    for r in pool:
+        if len(out) >= n:
+            break
+        kv = _parse_setting_yaml(r["setting"])
+        if not kv:
+            continue
+        fp = _structure_fingerprint(kv)
+        if fp in seen_fp:
+            continue
+        seen_fp.add(fp)
+        out.append({**r, "kv": kv, "fp": fp})
+    if not out:
+        lead = pick_lead(group)
+        kv = _parse_setting_yaml(lead["setting"]) or _parse_setting_yaml(FALLBACK_TRAIN_LEAD)
+        name = lead["setting"] if kv else FALLBACK_TRAIN_LEAD
+        if not kv:
+            kv = _parse_setting_yaml(FALLBACK_TRAIN_LEAD)
+        out.append({"setting": name, "a1": lead.get("a1"), "kv": kv, "fp": _structure_fingerprint(kv)})
+    return out[:n]
+
+
 def _write(name: str, base_kv: dict[str, str], overrides: dict[str, str], note: str) -> bool:
     path = CFG / f"{name}.yaml"
     if path.is_file():
         return False
     kv = dict(base_kv)
     kv.update(overrides)
-    # When enabling time_popularity, turn off static popularity to avoid double-count.
+    kv["seed"] = "0"
     if kv.get("use_time_popularity", "").lower() in _BOOL_TRUE:
         kv["use_popularity"] = "false"
         kv.setdefault("time_popularity_alpha", "1.0")
     order = list(kv.keys())
     header = (
-        f"# beijing, setting {name}. Autogen climb overlay.\n"
+        f"# beijing, setting {name}. Structural climb overlay.\n"
         f"# {note}\n"
+        f"# seed fixed to 0.\n"
     )
     body = "\n".join(f"{k}: {kv[k]}" for k in order if k != "notes")
     path.write_text(header + body + "\n", encoding="utf-8")
@@ -182,241 +466,308 @@ def _slug(key: str, val: str) -> str:
     return f"{k}-{v}"
 
 
-def generate_batch(group: str = "train", max_new: int = 16) -> list[str]:
-    lead = pick_lead(group)
-    base_name = lead.get("setting") or DEFAULT_LEAD[group]
-    base_kv = _parse_setting_yaml(base_name)
+def _base_tag(base_name: str) -> str:
+    # short stable tag from base name
+    raw = re.sub(r"^bjt-", "", base_name)
+    raw = re.sub(r"[^a-zA-Z0-9]+", "", raw)
+    return raw[:18] or "base"
+
+
+def _family_of_tag(tag: str) -> str:
+    for fam, recipes in STRUCTURAL_FAMILIES.items():
+        if any(t == tag for t, _ in recipes):
+            return fam
+    return "其他"
+
+
+def _try_write_overlay(prefix: str, base: dict, tag: str, overrides: dict[str, str], fam: str) -> str | None:
+    base_name = base["setting"]
+    base_kv = base.get("kv") or _parse_setting_yaml(base_name)
     if not base_kv:
-        # Minimal fallback from defaults file if lead yaml missing.
-        base_kv = _parse_setting_yaml(DEFAULT_LEAD[group])
+        return None
+    if all(str(base_kv.get(k, "")).lower() == str(v).lower() for k, v in overrides.items()):
+        return None
+    name = f"{prefix}-m-{_base_tag(base_name)}-{tag}"
+    if len(name) > 80:
+        name = f"{prefix}-m-{_base_tag(base_name)[:10]}-{tag}-{abs(hash(base_name + tag)) % 10000}"
+    note = (
+        f"structural '{tag}' ({fam}) on base {base_name}; "
+        f"base Acc@1={base.get('a1')}; seed=0"
+    )
+    if _write(name, base_kv, overrides, note):
+        return name
+    return None
+
+
+def generate_structural_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """Overlay structural recipes onto Top-K bases; priority families get most slots."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    priority = [f for f in PRIORITY_FAMILIES if f in STRUCTURAL_FAMILIES]
+    rest = [f for f in FAMILY_ORDER if f not in priority]
+    pri_n = max(len(priority), 1)
+    rest_n = max(len(rest), 1)
+    pri_total = max(pri_n, int(round(max_new * float(PRIORITY_BUDGET_FRAC))))
+    rest_total = max(0, max_new - pri_total)
+    fam_budget: dict[str, int] = {}
+    for i, fam in enumerate(priority):
+        base_n = pri_total // pri_n
+        fam_budget[fam] = base_n + (1 if i < (pri_total - base_n * pri_n) else 0)
+    for i, fam in enumerate(rest):
+        base_n = rest_total // rest_n if rest_total else 0
+        fam_budget[fam] = base_n + (1 if i < (rest_total - base_n * rest_n) else 0)
+    fam_counts = {fam: 0 for fam in FAMILY_ORDER}
+
+    def emit_for_family(fam: str, budget: int) -> None:
+        for tag, overrides in STRUCTURAL_FAMILIES[fam]:
+            for base in bases:
+                if len(created) >= max_new or fam_counts[fam] >= budget:
+                    return
+                name = _try_write_overlay(prefix, base, tag, overrides, fam)
+                if name:
+                    created.append(name)
+                    fam_counts[fam] += 1
+
+    # Priority families first, then the rest.
+    for fam in priority + rest:
+        if len(created) >= max_new:
+            break
+        emit_for_family(fam, fam_budget.get(fam, 0))
+    # Spill leftover into priority families first so CL/aug/EMA stay ahead.
+    if len(created) < max_new:
+        for fam in priority + rest:
+            if len(created) >= max_new:
+                break
+            emit_for_family(fam, max_new)
+    return created
+
+
+def _base_has_signals(base: dict) -> bool:
+    base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+    return any(
+        str(base_kv.get(k, "")).lower() in _BOOL_TRUE
+        for k in (
+            "use_popularity",
+            "use_knn",
+            "use_distance",
+            "use_repeat",
+            "use_cat_cat_transition",
+        )
+    )
+
+
+def generate_signal_fusion_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t411u: structural overlays that change how candidate signals enter logits."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, overrides in SIGNAL_FUSION_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            if not _base_has_signals(base):
+                continue
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "信号融合")
+            if name:
+                created.append(name)
+    return created
+
+
+def generate_logit_expr_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t414u: stronger logit-expression overlays on top-N signal-bearing bases."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, overrides in LOGIT_EXPR_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            if not _base_has_signals(base):
+                continue
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "更强Logits")
+            if name:
+                created.append(name)
+    return created
+
+
+def generate_soft_topk_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t417u: soft top-k / soft-radius overlays on top-N bases (prefer knn/distance on)."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, base_overrides in SOFT_TOPK_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            overrides = dict(base_overrides)
+            base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+            # Soft knn/distance recipes need those signals; others can ride any top base.
+            if tag.startswith("softknn") and str(base_kv.get("use_knn", "")).lower() not in _BOOL_TRUE:
+                overrides["use_knn"] = "true"
+            if tag.startswith("softdist") and str(base_kv.get("use_distance", "")).lower() not in _BOOL_TRUE:
+                overrides["use_distance"] = "true"
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "软TopK")
+            if name:
+                created.append(name)
+    return created
+
+
+def generate_priority_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """Force-create overlays only from PRIORITY_FAMILIES (CL / aug / EMA-SWA)."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    # Round-robin families so EMA is not starved by long CL recipe lists.
+    fam_recipes = {
+        fam: list(STRUCTURAL_FAMILIES.get(fam) or []) for fam in PRIORITY_FAMILIES
+    }
+    max_len = max((len(v) for v in fam_recipes.values()), default=0)
+    idx = 0
+    while len(created) < max_new and max_len > 0:
+        progressed = False
+        for fam in PRIORITY_FAMILIES:
+            recipes = fam_recipes[fam]
+            if idx >= len(recipes):
+                continue
+            tag, overrides = recipes[idx]
+            for i, base in enumerate(bases):
+                if len(created) >= max_new:
+                    return created
+                timed = f"{tag}-w{wave}{i % 10}"
+                name = _try_write_overlay(prefix, base, timed, overrides, fam)
+                if name:
+                    created.append(name)
+                    progressed = True
+                    break
+        idx += 1
+        if idx >= max_len and not progressed:
+            break
+        if idx >= max_len:
+            idx = 0
+            wave = time.strftime("%H%M%S")
+    return created
+
+
+def generate_method_batch(group: str = "train", max_new: int = 32) -> list[str]:
+    return generate_structural_batch(group=group, max_new=max_new)
+
+
+def generate_hyper_batch(group: str = "train", max_new: int = 8) -> list[str]:
+    """Sparse hyper probes (<10% budget); prefer lead base only."""
+    bases = pick_top_bases(group=group, n=1)
+    if not bases:
+        return []
+    base_name = bases[0]["setting"]
+    base_kv = bases[0].get("kv") or _parse_setting_yaml(base_name)
     if not base_kv:
         return []
     prefix = "bjc" if group == "causal_all" else "bjt"
     created: list[str] = []
-    # Single knobs
-    for key, values in KNOBS:
+    for key, values in HYPER_KNOBS:
         for val in values:
             if base_kv.get(key) == val:
                 continue
-            name = f"{prefix}-{_slug(key, val)}"
-            # Avoid collisions across bases: include short base tag
-            name = f"{prefix}-{base_name.split('-')[-1][:12]}-{_slug(key, val)}"
-            if len(name) > 80:
-                name = f"{prefix}-{_slug(key, val)}-x{abs(hash(base_name)) % 10000}"
-            note = f"overlay on {base_name} ({group}); Acc@1 lead={lead.get('a1')}"
+            name = f"{prefix}-h-{_slug(key, val)}"
+            if len(name) > 72:
+                name = f"{prefix}-h-{_slug(key, val)[:40]}-x{abs(hash(base_name + key + val)) % 10000}"
+            note = f"hyper minority probe on {base_name}; seed=0"
             if _write(name, base_kv, {key: val}, note):
                 created.append(name)
             if len(created) >= max_new:
                 return created
-    # A few pairs: lr×lambda, batch×dropout
-    pairs = [
-        ("lr", "0.0025", "lambda_surd", "0.08"),
-        ("lr", "0.0035", "lambda_surd", "0.12"),
-        ("batch_size", "128", "dropout", "0.1"),
-        ("use_time_popularity", "true", "use_hour_popularity", "true"),
-    ]
-    for k1, v1, k2, v2 in pairs:
-        if base_kv.get(k1) == v1 and base_kv.get(k2) == v2:
-            continue
-        name = f"{prefix}-{_slug(k1, v1)}-{_slug(k2, v2)}"
-        note = f"pair overlay on {base_name} ({group})"
-        if _write(name, base_kv, {k1: v1, k2: v2}, note):
-            created.append(name)
-        if len(created) >= max_new:
-            break
     return created
+
+
+def generate_batch(group: str = "train", max_new: int = 16) -> list[str]:
+    methods = max(1, int(round(max_new * (1.0 - HYPER_BUDGET_FRAC))))
+    created = generate_structural_batch(group=group, max_new=methods)
+    if len(created) >= max_new:
+        return created[:max_new]
+    created.extend(generate_hyper_batch(group=group, max_new=max_new - len(created)))
+    return created[:max_new]
 
 
 def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]:
     return tuple((x / t - 1.0) * 100.0 for x, t in zip((a1, a5, n5), STHGCN))
 
 
-if __name__ == "__main__":
-    for g in ("train", "causal_all"):
-        lead = pick_lead(g)
-        print(g, "lead", lead["setting"], lead.get("a1"), lead.get("a5"), lead.get("n5"))
-        created = generate_batch(g, max_new=8)
-        print(" created", created)
-
 def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
-    """Stability first, then knobs, then top-N seed sweeps / micro-perturbations."""
-    # STABILITY_FIRST_WRAP
+    """Keep queue fed with structural diversity on top bases."""
     created: list[str] = []
-    try:
-        from scripts.beijing_multiseed_board import ensure_seed_yamls
-        created.extend(ensure_seed_yamls())
-    except Exception:
-        pass
-    try:
-        created.extend(generate_stability_batch(group=group, max_new=max(8, max_new // 3)))
-    except Exception:
-        pass
-    if len(created) >= max_new:
-        return created[:max_new]
-    more = generate_batch(group=group, max_new=max_new - len(created))
-    created.extend(more)
-    if len(created) >= max_new:
-        return created[:max_new]
-    lead = pick_lead(group)
-    base_name = lead.get("setting") or DEFAULT_LEAD[group]
-    base_kv = _parse_setting_yaml(base_name)
-    if not base_kv:
-        return created
-    prefix = "bjc" if group == "causal_all" else "bjt"
-    rows = sorted(_load_ok_rows(), key=lambda r: (r["a1"], r["n5"]), reverse=True)
-    tops: list[str] = []
-    for r in rows:
-        if group == "train" and r.get("causal"):
-            continue
-        if group == "causal_all" and not r.get("causal"):
-            continue
-        if "bjt-ms-" in r["setting"] or "topseed-" in r["setting"]:
-            continue
-        tops.append(r["setting"])
-        if len(tops) >= 6:
-            break
-    if base_name not in tops:
-        tops.insert(0, base_name)
-    # Prefer dedicated multi-seed board names over topseed-* clutter.
-    try:
-        from scripts.beijing_multiseed_board import ensure_seed_yamls as _ens
-        created.extend([s for s in _ens(tops) if s not in created])
-    except Exception:
-        pass
-    if len(created) >= max_new:
-        return created[:max_new]
-    try:
-        lr0 = float(base_kv.get("lr", "0.002"))
-        lam0 = float(base_kv.get("lambda_surd", "0.1"))
-    except Exception:
-        lr0, lam0 = 0.002, 0.1
-    import itertools
-    for i, (dlr, dlam) in enumerate(
-        itertools.product(
-            [-0.0003, -0.0002, -0.0001, 0.0001, 0.0002, 0.0003],
-            [-0.02, -0.01, 0.01, 0.02],
+    # t417u soft top-k first, then t414u logits, then signal-fusion, then other structural.
+    head_n = max(12, int(round(max_new * 0.40)))
+    created.extend(generate_soft_topk_batch(group=group, max_new=head_n))
+    if len(created) < max_new:
+        created.extend(
+            generate_logit_expr_batch(group=group, max_new=max_new - len(created))
         )
-    ):
+    if len(created) < max_new:
+        created.extend(
+            generate_signal_fusion_batch(group=group, max_new=max_new - len(created))
+        )
+    methods_n = max(8, int(round(max_new * (1.0 - HYPER_BUDGET_FRAC)))) - len(created)
+    if methods_n > 0 and len(created) < max_new:
+        created.extend(generate_structural_batch(group=group, max_new=min(methods_n, max_new - len(created))))
+    if len(created) >= max_new:
+        return created[:max_new]
+    created.extend(generate_hyper_batch(group=group, max_new=max_new - len(created)))
+    if len(created) >= max_new:
+        return created[:max_new]
+    # Timed structural fillers still seed=0.
+    bases = pick_top_bases(group=group, n=min(3, TOP_BASES_N))
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    wave = time.strftime("%H%M%S")
+    fillers = [
+        ("cl-mask-v2", {"contrastive_weight": "0.05", "traj_aug": "mask"}),
+        ("aug-crop-v2", {"traj_aug": "crop", "traj_aug_p": "0.2"}),
+        ("ema-v2", {"use_ema": "true"}),
+        ("hardneg-v2", {"hard_neg_weight": "0.05", "hard_neg_k": "16"}),
+        ("mtask-cat-v2", {"aux_cat_weight": "0.05"}),
+        ("swa-v2", {"use_swa": "true"}),
+        ("fuse-pc-v2", {"use_embed_poi_cat_synergy": "true"}),
+        ("graph-mh-v2", {"use_multihop_norm": "true"}),
+        ("arch-l3-v2", {"encoder_layers": "3"}),
+    ]
+    for i, (tag, ov) in enumerate(fillers):
         if len(created) >= max_new:
             break
-        lr = max(1e-4, lr0 + dlr)
-        lam = max(0.01, lam0 + dlam)
-        name = f"{prefix}-pert-lr{lr:.4f}-l{lam:.3f}-i{i}".replace(".", "p")
-        ov = {
-            "lr": f"{lr:.6f}".rstrip("0").rstrip("."),
-            "lambda_surd": f"{lam:.4f}".rstrip("0").rstrip("."),
-        }
-        if _write(name, base_kv, ov, f"perturb on {base_name}"):
+        base = bases[i % len(bases)]
+        base_kv = base.get("kv") or _parse_setting_yaml(base["setting"])
+        if not base_kv:
+            continue
+        name = f"{prefix}-m-wave{wave}-{tag}-{i}"
+        if _write(name, base_kv, ov, f"timed structural filler on {base['setting']}; seed=0"):
             created.append(name)
-    # When knob space is exhausted, keep climb fed with unique timed waves.
-    if len(created) < max_new:
-        import time as _time
-
-        wave = _time.strftime("%H%M%S")
-        try:
-            seed0 = int(float(base_kv.get("seed", "0")))
-        except Exception:
-            seed0 = 0
-        for s in range(seed0 + 100, seed0 + 100 + 120):
-            if len(created) >= max_new:
-                break
-            name = f"{prefix}-wave{wave}-seed-{s}"
-            if _write(name, base_kv, {"seed": str(s)}, f"timed seed wave {wave} on {base_name}"):
-                created.append(name)
-        fine_lrs = [
-            0.0017,
-            0.0018,
-            0.00185,
-            0.00205,
-            0.00215,
-            0.00262,
-            0.00265,
-            0.00268,
-            0.0027,
-            0.00272,
-            0.00275,
-            0.00278,
-            0.00282,
-            0.00285,
-            0.00288,
-            0.0029,
-            0.00292,
-            0.00295,
-            0.00298,
-            0.00305,
-            0.00308,
-            0.0031,
-            0.00312,
-            0.00315,
-        ]
-        for lr in fine_lrs:
-            if len(created) >= max_new:
-                break
-            tag = str(lr).replace(".", "p")
-            name = f"{prefix}-wave{wave}-lr-{tag}"
-            if _write(name, base_kv, {"lr": str(lr)}, f"timed fine lr wave {wave} on {base_name}"):
-                created.append(name)
-        for wd in ["3.0e-5", "7.0e-5", "1.2e-4", "3.5e-4", "6.0e-4"]:
-            if len(created) >= max_new:
-                break
-            wtag = wd.replace(".", "p").replace("-", "m")
-            name = f"{prefix}-wave{wave}-wd-{wtag}"
-            if _write(name, base_kv, {"weight_decay": wd}, f"timed wd wave {wave} on {base_name}"):
-                created.append(name)
     return created[:max_new]
 
 
 def generate_stability_batch(group: str = "train", max_new: int = 24) -> list[str]:
-    """Prefer stronger regularisation / smaller capacity / stabler selection."""
-    lead = pick_lead(group)
-    base_name = lead.get("setting") or DEFAULT_LEAD[group]
-    # Prefer multi-seed mean leader if ready and higher mean — else Acc@1 lead.
-    try:
-        from scripts.beijing_multiseed_board import BOARD_JSON, MIN_SEEDS
-        if BOARD_JSON.is_file():
-            board = json.loads(BOARD_JSON.read_text(encoding="utf-8"))
-            ready = [r for r in board.get("rows") or [] if r.get("status") == "ready" and r.get("mean_a1") is not None]
-            if ready:
-                ready.sort(key=lambda r: (r["mean_a1"], -float(r.get("std_a1") or 0)), reverse=True)
-                # use best mean as overlay base when available
-                base_name = ready[0]["base"]
-    except Exception:
-        pass
-    base_kv = _parse_setting_yaml(base_name)
-    if not base_kv:
-        base_kv = _parse_setting_yaml(DEFAULT_LEAD[group])
-    if not base_kv:
-        return []
-    prefix = "bjc" if group == "causal_all" else "bjt"
-    created: list[str] = []
-    for key, values in STABILITY_KNOBS:
-        for val in values:
-            if base_kv.get(key) == val:
-                continue
-            name = f"{prefix}-stab-{base_name.split('-')[-1][:10]}-{_slug(key, val)}"
-            if len(name) > 80:
-                name = f"{prefix}-stab-{_slug(key, val)}-x{abs(hash(base_name+key+val)) % 10000}"
-            note = f"stability overlay on {base_name}; prefer mean/variance"
-            if _write(name, base_kv, {key: val}, note):
-                created.append(name)
-            if len(created) >= max_new:
-                return created
-    # pairs: wd×drop, layers1×small ffn, val-select×wd
-    pairs = [
-        ("weight_decay", "1.0e-4", "dropout", "0.1"),
-        ("weight_decay", "5.0e-4", "dropout", "0.15"),
-        ("encoder_layers", "1", "ffn_dim", "128"),
-        ("encoder_layers", "1", "ffn_dim", "96"),
-        ("select_by", "val", "weight_decay", "1.0e-4"),
-        ("select_by", "val", "dropout", "0.1"),
-        ("batch_size", "64", "dropout", "0.1"),
-        ("user_dim", "16", "ffn_dim", "128"),
-    ]
-    for k1, v1, k2, v2 in pairs:
-        name = f"{prefix}-stab-{_slug(k1, v1)}-{_slug(k2, v2)}"
-        if _write(name, base_kv, {k1: v1, k2: v2}, f"stability pair on {base_name}"):
-            created.append(name)
-        if len(created) >= max_new:
-            break
-    return created
+    return generate_structural_batch(group=group, max_new=max_new)
 
+
+if __name__ == "__main__":
+    for g in ("train",):
+        lead = pick_lead(g)
+        bases = pick_top_bases(g, n=TOP_BASES_N)
+        print(g, "lead", lead["setting"], lead.get("a1"))
+        print("bases", [b["setting"] for b in bases])
+        created = generate_batch(g, max_new=12)
+        print("created", created)

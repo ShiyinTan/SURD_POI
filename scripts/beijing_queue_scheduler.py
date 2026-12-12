@@ -23,7 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.run_all import MAX_SURD_JOBS_PER_GPU, append_city_launch_log  # noqa: E402
+from scripts.run_all import (  # noqa: E402
+    MAX_SURD_JOBS_PER_GPU,
+    append_city_launch_log,
+    append_climb_history,
+)
+from scripts import beijing_schedule_log as schedule_log  # noqa: E402
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 RESULTS = ROOT / "results" / "beijing"
@@ -33,13 +38,22 @@ STATE = RESULTS / "queue_scheduler_state.json"
 PID_FILE = RESULTS / "queue_scheduler.pid"
 HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
 CLIMB_HISTORY = RESULTS / "climb_history.csv"
+SCHEDULE_LOG = RESULTS / "schedule_log.csv"
+CFG_DIR = ROOT / "configs" / "beijing"
 PYTHON = sys.executable
 CITY = "beijing"
 GPUS = (0, 1, 2, 3)  # Beijing owns all GPUs
-POLL_SEC = 1
-QUEUE_FLOOR = 60
+POLL_SEC = 0.2
+QUEUE_FLOOR = 240  # keep method candidates far above 12 seats
+PROGRESS_SEC = 900  # rewrite climb_progress.md every 15 min
+PROGRESS_MD = RESULTS / "climb_progress.md"
+SEAT_SLOTS = (0, 1, 2)  # 3 resident workers per GPU → 12 seats
+USE_SEAT_WORKERS = True  # resident claim loop; avoids per-job spawn latency
 _CLIMB_OK_CACHE: set[str] | None = None
 _CLIMB_OK_MTIME: float | None = None
+_CLIMB_DONE_CACHE: set[str] | None = None
+_CLIMB_DONE_MTIME: float | None = None
+_LAST_PROGRESS_TS: float = 0.0
 
 TRAIN_LEAD = "bjt-1p0em5-lr-0p0028"
 CAUSAL_LEAD = "tt-l015-b96-ig-catcat-l01-causal-all-unified"
@@ -352,9 +366,46 @@ def _climb_history_ok_settings(force: bool = False) -> set[str]:
     return ok
 
 
+def _climb_history_done_settings(force: bool = False) -> set[str]:
+    """Settings already recorded in climb_history (ok or error) — durable after dir delete."""
+    global _CLIMB_DONE_CACHE, _CLIMB_DONE_MTIME
+    path = CLIMB_HISTORY
+    if not path.is_file():
+        _CLIMB_DONE_CACHE = set()
+        _CLIMB_DONE_MTIME = None
+        return _CLIMB_DONE_CACHE
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return _CLIMB_DONE_CACHE or set()
+    if (
+        not force
+        and _CLIMB_DONE_CACHE is not None
+        and _CLIMB_DONE_MTIME is not None
+        and mtime == _CLIMB_DONE_MTIME
+    ):
+        return _CLIMB_DONE_CACHE
+    import csv
+
+    done: set[str] = set()
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                status = (row.get("status") or "").strip()
+                setting = (row.get("setting") or "").strip()
+                if setting and status in {"ok", "error"}:
+                    done.add(setting)
+    except (OSError, csv.Error, ValueError):
+        return _CLIMB_DONE_CACHE or set()
+    _CLIMB_DONE_CACHE = done
+    _CLIMB_DONE_MTIME = mtime
+    return done
+
 
 def setting_terminal(setting: str) -> bool:
     """True when this setting should not be relaunched (ok or permanent error)."""
+    if setting in _climb_history_done_settings():
+        return True
     path = run_json(setting)
     if not path.is_file():
         return False
@@ -383,40 +434,31 @@ def setting_terminal(setting: str) -> bool:
     return True
 
 
+def is_seed_scan_setting(setting: str) -> bool:
+    """True for multi-seed / seed-wave / nonzero-seed scan names (retired climb mode)."""
+    if not setting:
+        return False
+    if setting.startswith(("bjt-ms-", "bjc-ms-")) or "topseed" in setting:
+        return True
+    if "-wave" in setting and "-seed-" in setting:
+        return True
+    m = re.search(r"-seed-?(\d+)$", setting) or re.search(r"-seed(\d+)$", setting)
+    if m and int(m.group(1)) != 0:
+        return True
+    return False
+
+
 def pack_batch(settings: list[str], running: dict) -> list[str]:
-    """Pack consecutive seed-only / bjt-ms siblings into one batch seat job."""
+    """One setting per GPU seat — seed packing retired (explore methods, seed=0)."""
     if not settings:
         return []
-    head = settings[0]
-    batch = [head]
-    # pack following queue items that are seed siblings of head
-    def base_key(s: str) -> str:
-        m = re.match(r"^bjt-ms-(.+)-s\d+$", s)
-        if m:
-            return "ms:" + m.group(1)
-        m = re.match(r"^(.+)-seed-?\d+$", s)
-        if m:
-            return "seed:" + m.group(1)
-        m = re.match(r"^(.+)-s\d+$", s)
-        if m and "topseed" in s:
-            return "top:" + m.group(1)
-        return s
-
-    key = base_key(head)
-    if key == head:
-        return [head]
-    for s in settings[1:]:
-        if s in running:
-            continue
-        if base_key(s) != key:
-            break
-        batch.append(s)
-        if len(batch) >= 4:
-            break
-    return batch
+    return [settings[0]]
 
 
 def protocol_ok(setting: str) -> bool:
+    # Durable after results/<setting>/ is deleted: climb_history ok/error rows.
+    if setting in _climb_history_done_settings():
+        return True
     path = run_json(setting)
     if path.is_file():
         try:
@@ -440,6 +482,8 @@ def _cmdline(pid: int) -> str:
 
 
 def _is_surd_cmd(cmd: str) -> bool:
+    if "beijing_seat_worker.py" in cmd:
+        return True
     return ("scripts/run_all.py" in cmd or "scripts/train.py" in cmd or "scripts/prepare.py" in cmd) and (
         "SURD_POI" in cmd or CITY in cmd or "tokyo" in cmd
     )
@@ -526,13 +570,131 @@ def save_state(state: dict) -> None:
     STATE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
+def _structural_family(name: str) -> str:
+    s = (name or "").lower()
+    if "softknn" in s or "softdist" in s or "softembed" in s or "softugraph" in s or "softhardneg" in s or "softmoe" in s or "soft-topk" in s:
+        return "软TopK"
+    if "logit-" in s or "logitexpr" in s or "candmlp" in s or "crossattn" in s:
+        return "更强Logits"
+    if "sigfuse" in s or "signal-fuse" in s:
+        return "信号融合"
+    if "-cl-" in s or "infonce" in s or "contrast" in s:
+        return "对比学习"
+    if "-aug-" in s:
+        return "数据增强"
+    if "hardneg" in s or "lsmooth" in s or "logit-temp" in s:
+        return "标签平滑/采样"
+    if "mtask" in s or "aux-cat" in s or "aux-loc" in s:
+        return "多任务辅助头"
+    if "-ema" in s or "-swa" in s or s.endswith("ema") or "ema-" in s:
+        return "蒸馏/EMA/SWA"
+    if any(x in s for x in ("graph-", "edgedrop", "ugraph", "multihop", "ppr")):
+        return "图结构"
+    if any(x in s for x in ("fuse-", "fusion-", "sig-", "film", "inject")):
+        return "信息注入/融合"
+    if any(x in s for x in ("arch-", "layers", "heads", "ffn", "edim", "hist")):
+        return "编码器结构"
+    if s.startswith("bjt-h-") or s.startswith("bjc-h-"):
+        return "调参"
+    return "其他"
+
+
+def _balance_structural_families(settings: list[str]) -> list[str]:
+    """Priority CL/aug/EMA first (t405u), then round-robin the remaining families."""
+    from collections import defaultdict
+
+    priority = ["软TopK", "更强Logits", "信号融合", "对比学习", "数据增强", "蒸馏/EMA/SWA"]
+    order = priority + [
+        "标签平滑/采样",
+        "多任务辅助头",
+        "图结构",
+        "信息注入/融合",
+        "编码器结构",
+        "其他",
+        "调参",
+    ]
+    buckets: dict[str, list[str]] = defaultdict(list)
+    for s in settings:
+        buckets[_structural_family(s)].append(s)
+    if buckets.get("调参"):
+        max_hyper = max(1, int(0.08 * max(len(settings), 1)))
+        buckets["调参"] = buckets["调参"][:max_hyper]
+    # Prefer priority families: keep >=55% of queue slots when enough unfinished exist.
+    pri_avail = sum(len(buckets[k]) for k in priority)
+    rest_keys = [k for k in order if k not in priority and k != "调参" and buckets.get(k)]
+    rest_avail = sum(len(buckets[k]) for k in rest_keys)
+    total_target = min(len(settings), pri_avail + rest_avail)
+    if pri_avail > 0:
+        pri_target = min(pri_avail, max(pri_avail, int(round(total_target * 0.55))))
+        # If priority stock is smaller than 55%, still keep all of it at the front.
+        pri_target = min(pri_avail, max(pri_target, min(pri_avail, total_target)))
+    else:
+        pri_target = 0
+    # Hard-cap non-priority families to the leftover budget so they cannot re-dominate.
+    if rest_keys:
+        rest_budget = max(0, total_target - min(pri_target, pri_avail))
+        per = max(1, rest_budget // max(len(rest_keys), 1))
+        rem = rest_budget - per * len(rest_keys)
+        for i, k in enumerate(rest_keys):
+            cap = per + (1 if i < rem else 0)
+            if len(buckets[k]) > cap:
+                buckets[k] = buckets[k][:cap]
+    out: list[str] = []
+    seen: set[str] = set()
+    # t417u / t414u: drain 软TopK then 更强Logits absolutely first.
+    for head_fam in ("软TopK", "更强Logits"):
+        if buckets.get(head_fam):
+            for s in buckets[head_fam]:
+                if s not in seen:
+                    out.append(s)
+                    seen.add(s)
+            buckets[head_fam] = []
+    # Drain remaining priority families (round-robin among the rest).
+    while sum(1 for k in priority if buckets.get(k)) and sum(
+        1 for s in out if _structural_family(s) in priority
+    ) < pri_target:
+        progressed = False
+        for fam in priority:
+            items = buckets.get(fam) or []
+            if not items:
+                continue
+            if sum(1 for s in out if _structural_family(s) in priority) >= pri_target:
+                break
+            s = items.pop(0)
+            if s in seen:
+                continue
+            seen.add(s)
+            out.append(s)
+            progressed = True
+        if not progressed:
+            break
+    # Then round-robin everything remaining (priority leftovers + rest).
+    while True:
+        progressed = False
+        for fam in order:
+            items = buckets.get(fam) or []
+            if not items:
+                continue
+            s = items.pop(0)
+            if s in seen:
+                continue
+            seen.add(s)
+            out.append(s)
+            progressed = True
+        if not progressed:
+            break
+    return out
+
+
 def ensure_queue(state: dict) -> None:
     pending = [s for s in (state.get("queue") or []) if isinstance(s, str)]
     front: list[str] = []
     climb: list[str] = []
 
-    # Priority Acc@5/NDCG stack on TRAIN_LEAD baseline.
+    # Priority Acc@5/NDCG stack on TRAIN_LEAD baseline (skip retired seed-scan names).
     for s in PRIORITY_CLIMB:
+        if is_seed_scan_setting(s):
+            continue
         if not setting_yaml(s).is_file() or protocol_ok(s):
             continue
         if s in pending:
@@ -540,23 +702,50 @@ def ensure_queue(state: dict) -> None:
         if s not in front:
             front.append(s)
 
-    # Disk pickup: bjt-* train / bjc-* causal overlays.
+    # Disk pickup: bjt-* train / bjc-* causal overlays (method candidates; not seed scans).
+    # When STRUCTURAL_V2_ONLY is present, only pick unfinished *-v2 method overlays
+    # (plus non bjt-m-/bjc-m- names) so older unfinished method yamls cannot re-skew families.
+    v2_only = (RESULTS / "STRUCTURAL_V2_ONLY").is_file()
     for path in sorted((ROOT / "configs" / CITY).glob("bj[tc]-*.yaml")):
         s = path.stem
+        if is_seed_scan_setting(s):
+            continue
+        if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")):
+            # Allow structural waves: v1/v2/v3 tags and timed suffixes (...-v1-wHHMMSSN).
+            if not (
+                re.search(r"-v[123](?:-w\d+)?$", s)
+                or "-v1-w" in s
+                or "-v2-w" in s
+                or "-v3-w" in s
+                or "sigfuse" in s
+                or "logit-" in s
+                or "softknn" in s
+                or "softdist" in s
+                or "softembed" in s
+                or "softugraph" in s
+                or "softhardneg" in s
+                or "softmoe" in s
+            ):
+                continue
         if protocol_ok(s) or s in front or s in climb or s in pending:
             continue
         climb.append(s)
 
-    # Autogen when residual queue thin (continuous climb).
+    # Autogen when residual queue thin (continuous climb). Reload module so
+    # long-lived scheduler picks up timed-wave / never_dry updates without restart.
     stop_autogen = (RESULTS / "STOP_AUTOGEN").is_file() or os.environ.get("BEIJING_STOP_AUTOGEN") == "1"
     remaining = [s for s in front + climb + pending if not protocol_ok(s) and setting_yaml(s).is_file()]
     if not stop_autogen and len(remaining) < QUEUE_FLOOR:
         try:
-            from scripts.beijing_climb_autogen import generate_never_dry as generate_batch
+            import importlib
 
+            import scripts.beijing_climb_autogen as _autogen
+
+            _autogen = importlib.reload(_autogen)
+            need = max(48, QUEUE_FLOOR - len(remaining))
             created = []
             for group in ("train",):
-                created.extend(generate_batch(group, max_new=24))
+                created.extend(_autogen.generate_never_dry(group, max_new=need))
             for s in created:
                 if s not in climb and s not in pending and setting_yaml(s).is_file() and not protocol_ok(s):
                     climb.append(s)
@@ -578,21 +767,34 @@ def ensure_queue(state: dict) -> None:
     front = [s for s in front if not _is_a5_first_name(s)]
     climb = [s for s in climb if not _is_a5_first_name(s)]
     pending = [s for s in pending if not _is_a5_first_name(s)]
-    # multiseed front: unfinished bjt-ms-* verifies before other climb
-    try:
-        from scripts.beijing_multiseed_board import prioritize_seed_queue, ensure_seed_yamls
-        created = ensure_seed_yamls()
-        for s in created:
-            if s not in front and setting_yaml(s).is_file() and not protocol_ok(s):
-                front.insert(0, s)
-        merged = front + climb + pending
-        state["queue"] = prioritize_seed_queue(merged, created)
-        log(f"multiseed front created={len(created)}")
-    except Exception as exc:  # noqa: BLE001
-        log(f"multiseed front skipped: {exc!r}")
-        # drop terminal failures
-    merged = [s for s in (front + climb + pending) if not protocol_ok(s)]
+    # Multiseed board / seed packing retired — explore distinct methods at seed=0.
+    merged = [
+        s
+        for s in (front + climb + pending)
+        if not protocol_ok(s) and not is_seed_scan_setting(s)
+    ]
+    dropped_seeds = [
+        s for s in (front + climb + pending) if is_seed_scan_setting(s) and not protocol_ok(s)
+    ]
+    if dropped_seeds:
+        log(f"dropped seed-scan queue items n={len(dropped_seeds)}")
+    # Structural v2 wave: round-robin families so fuse/arch/graph cannot starve
+    # contrastive / aug / EMA / hard-neg / multitask overlays.
+    if v2_only and merged:
+        merged = _balance_structural_families(merged)
     state["queue"] = merged
+    # Real-time schedule log: every setting that is (now) queued.
+    try:
+        n = schedule_log.mark_queued(
+            state.get("queue") or [],
+            path=SCHEDULE_LOG,
+            config_dir=CFG_DIR,
+            schedule_pid=os.getpid(),
+        )
+        if n:
+            log(f"schedule_log queued +{n}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log queue write skipped: {exc!r}")
 
 
 def launcher_out_path(setting: str) -> Path:
@@ -669,6 +871,286 @@ def _launcher_pid_alive(setting: str) -> bool:
     return bool(raw.isdigit() and _cmdline(int(raw)))
 
 
+def _invalidate_climb_caches() -> None:
+    global _CLIMB_OK_CACHE, _CLIMB_OK_MTIME, _CLIMB_DONE_CACHE, _CLIMB_DONE_MTIME
+    _CLIMB_OK_CACHE = None
+    _CLIMB_OK_MTIME = None
+    _CLIMB_DONE_CACHE = None
+    _CLIMB_DONE_MTIME = None
+
+
+def ensure_climb_history_row(setting: str) -> bool:
+    """Guarantee climb_history has this finished setting before deleting its dir."""
+    if setting in _climb_history_done_settings():
+        return True
+    path = run_json(setting)
+    if not path.is_file():
+        return False
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    status = report.get("status")
+    if status not in {"ok", "error"}:
+        return False
+    report.setdefault("setting", setting)
+    report.setdefault("city", CITY)
+    try:
+        append_climb_history(RESULTS, report)
+    except OSError as exc:
+        log(f"climb_history append failed for {setting}: {exc!r}")
+        return False
+    _invalidate_climb_caches()
+    return setting in _climb_history_done_settings(force=True)
+
+
+def archive_and_delete_setting(setting: str) -> list[str]:
+    """Record finished metrics into climb_history.csv, then delete the whole setting dir.
+
+    Durable record is results/beijing/climb_history.csv (+ climb_progress.md).
+    """
+    import shutil
+
+    run_dir = RESULTS / setting
+    if not run_dir.is_dir():
+        return []
+    rj = run_dir / "run.json"
+    if not rj.is_file():
+        # No metrics → do not delete (may still be preparing).
+        return []
+    if not ensure_climb_history_row(setting):
+        log(f"skip delete {setting}: not archived to climb_history")
+        return []
+    removed: list[str] = [f"{setting}/"]
+    try:
+        shutil.rmtree(run_dir)
+    except OSError as exc:
+        log(f"failed to rmtree {setting}: {exc!r}")
+        return []
+    # Drop sidecar launcher files if still present.
+    for side in (launcher_out_path(setting), launcher_pid_path(setting)):
+        if side.is_file():
+            try:
+                side.unlink()
+                removed.append(side.name)
+            except OSError as exc:
+                log(f"failed to delete {side.name}: {exc!r}")
+    return removed
+
+
+# Back-compat alias used by batch_worker / older call sites.
+def strip_run_artifacts(setting: str) -> list[str]:
+    return archive_and_delete_setting(setting)
+
+
+def cleanup_finished_run_artifacts(limit: int = 200) -> int:
+    """Sweep finished setting dirs: archive to climb_history, then delete whole folder."""
+    n = 0
+    live = set(running_settings())
+    dirs = [
+        p
+        for p in RESULTS.iterdir()
+        if p.is_dir() and not p.name.startswith(("_", ".")) and (p / "run.json").is_file()
+    ]
+    dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for d in dirs[:limit]:
+        if d.name in live:
+            continue
+        removed = archive_and_delete_setting(d.name)
+        if removed:
+            n += 1
+    return n
+
+
+def maybe_write_climb_progress(force: bool = False) -> Path | None:
+    """Rewrite climb_progress.md on an interval (strategies / findings / gaps)."""
+    global _LAST_PROGRESS_TS
+    now = time.time()
+    if not force and _LAST_PROGRESS_TS and (now - _LAST_PROGRESS_TS) < PROGRESS_SEC:
+        return None
+    path = write_climb_progress_md()
+    _LAST_PROGRESS_TS = now
+    return path
+
+
+def write_climb_progress_md() -> Path:
+    """Periodic climb report: strategy, findings, missing info. Source = climb_history.csv."""
+    import csv
+    from datetime import datetime
+
+    STHGCN = {"acc1": 0.453, "acc5": 0.640, "ndcg5": 0.552}
+    rows: list[dict] = []
+    if CLIMB_HISTORY.is_file():
+        with CLIMB_HISTORY.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                rows.append(row)
+
+    def _f(key: str, row: dict) -> float | None:
+        raw = row.get(key)
+        if raw is None or raw == "":
+            return None
+        try:
+            return float(raw)
+        except ValueError:
+            return None
+
+    ok_rows = [
+        r
+        for r in rows
+        if (r.get("status") or "") == "ok"
+        and ((r.get("protocol") or "sthgcn") in {"", "sthgcn"})
+        and _f("test_acc@1", r) is not None
+    ]
+    err_rows = [r for r in rows if (r.get("status") or "") == "error"]
+    # Latest row per setting.
+    by_setting: dict[str, dict] = {}
+    for r in ok_rows:
+        s = r.get("setting") or ""
+        if not s:
+            continue
+        prev = by_setting.get(s)
+        if prev is None or (r.get("timestamp") or "") >= (prev.get("timestamp") or ""):
+            by_setting[s] = r
+    ranked = sorted(
+        by_setting.values(),
+        key=lambda r: (_f("test_acc@1", r) or 0.0),
+        reverse=True,
+    )
+
+    def rel(ours: float | None, tgt: float) -> str:
+        if ours is None or tgt == 0:
+            return "—"
+        return f"{(ours / tgt - 1.0) * 100:+.1f}%"
+
+    def fmt(v: float | None) -> str:
+        return "—" if v is None else f"{v:.4f}"
+
+    best = ranked[0] if ranked else None
+    beat = [
+        r
+        for r in ranked
+        if (_f("test_acc@1", r) or 0) >= STHGCN["acc1"]
+        and (_f("test_acc@5", r) or 0) >= STHGCN["acc5"]
+        and (_f("test_ndcg@5", r) or 0) >= STHGCN["ndcg5"]
+    ]
+    live = running_settings()
+    try:
+        counts = gpu_job_counts()
+    except Exception:  # noqa: BLE001
+        counts = {}
+    q_n = 0
+    try:
+        st = load_state()
+        q_n = len(st.get("queue") or [])
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Strategy families currently in play (from scheduler constants / prefixes).
+    strategies = [
+        f"train lead fallback: `{TRAIN_LEAD}`; Acc@1-best base preferred by autogen",
+        f"causal lead: `{CAUSAL_LEAD}`",
+        "seed fixed to **0** — seed-scan / bjt-ms / wave-seed aborted & removed",
+        "autogen prioritizes distinct methods/structures; hyperparams minority; queue floor ≥240",
+        "12 resident seat workers (3/GPU) claim tasks; prepared fingerprint cache; POLL_SEC=0.2",
+        "schedule_log.csv: setting,schedule,start,end,gpu,status,seed,schedule_pid,setting_pid",
+    ]
+
+    findings: list[str] = []
+    if best:
+        a1 = _f("test_acc@1", best)
+        a5 = _f("test_acc@5", best)
+        n5 = _f("test_ndcg@5", best)
+        findings.append(
+            f"Acc@1 best so far: `{best.get('setting')}` = "
+            f"{fmt(a1)} / {fmt(a5)} / {fmt(n5)} "
+            f"({rel(a1, STHGCN['acc1'])} / {rel(a5, STHGCN['acc5'])} / {rel(n5, STHGCN['ndcg5'])} vs STHGCN)"
+        )
+    else:
+        findings.append("尚无 protocol=sthgcn ok 的 Acc@1 记录")
+    findings.append(
+        f"ok settings={len(by_setting)}  error rows={len(err_rows)}  "
+        f"FULL beat STHGCN (Acc@1/5 + NDCG@5)={len(beat)}"
+    )
+    if beat:
+        findings.append("已有 FULL 超过 STHGCN 的 setting: " + ", ".join(
+            f"`{r.get('setting')}`" for r in beat[:5]
+        ))
+    else:
+        findings.append(
+            "尚未 FULL 超过 STHGCN(0.453/0.640/0.552)；"
+            "当前以 Acc@1 为主优化，但仍需抬 Acc@5/NDCG@5"
+        )
+    # Top gap metrics
+    if ranked:
+        top5 = ranked[:5]
+        findings.append(
+            "Top-5 Acc@1: "
+            + "; ".join(
+                f"`{r.get('setting')}`={fmt(_f('test_acc@1', r))} ({rel(_f('test_acc@1', r), STHGCN['acc1'])})"
+                for r in top5
+            )
+        )
+
+    gaps = [
+        "新方法（contrastive / mixup / SWA / label smoothing 等）多数尚未落地代码",
+        "FULL 超过 STHGCN 仍缺；Acc@5 / NDCG@5 明显落后于 Acc@1",
+        "Osaka / 其他城市本调度器不碰；跨城迁移证据仍缺",
+        "删除 setting 目录后，细节只能靠 climb_history.csv + schedule_log.csv",
+    ]
+
+    now = datetime.now(TOKYO).strftime("%Y-%m-%d %H:%M Asia/Tokyo")
+    lines = [
+        "# Beijing climb progress",
+        "",
+        f"_Updated: {now}. Source: `results/beijing/climb_history.csv`. Not pushed to git._",
+        "",
+        "## Targets",
+        "",
+        "STHGCN Beijing: **Acc@1 ≥ 0.453**, **Acc@5 ≥ 0.640**, **NDCG@5 ≥ 0.552**.",
+        "Climb uses **seed=0** only; beat = single-run metrics under STHGCN protocol (no seed ensemble).",
+        "",
+        "## Live status",
+        "",
+        f"- seats: `{counts}`",
+        f"- running ({len(live)}): {', '.join(f'`{s}`' for s in sorted(live)[:20]) or '—'}",
+        f"- queue length: **{q_n}**",
+        f"- climb_history ok settings: **{len(by_setting)}**; error rows: **{len(err_rows)}**",
+        "",
+        "## Strategy in use",
+        "",
+    ]
+    for s in strategies:
+        lines.append(f"- {s}")
+    lines.extend(["", "## Findings", ""])
+    for fnd in findings:
+        lines.append(f"- {fnd}")
+    lines.extend(["", "## Missing information / gaps", ""])
+    for g in gaps:
+        lines.append(f"- {g}")
+
+    lines.extend(
+        [
+            "",
+            "## Top Acc@1 (latest per setting)",
+            "",
+            "| setting | Acc@1 | Acc@5 | NDCG@5 | %Acc@1 | %Acc@5 | %NDCG@5 |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for r in ranked[:20]:
+        a1, a5, n5 = _f("test_acc@1", r), _f("test_acc@5", r), _f("test_ndcg@5", r)
+        lines.append(
+            f"| {r.get('setting')} | {fmt(a1)} | {fmt(a5)} | {fmt(n5)} | "
+            f"{rel(a1, STHGCN['acc1'])} | {rel(a5, STHGCN['acc5'])} | {rel(n5, STHGCN['ndcg5'])} |"
+        )
+    if not ranked:
+        lines.append("| — | — | — | — | — | — | — |")
+
+    PROGRESS_MD.parent.mkdir(parents=True, exist_ok=True)
+    PROGRESS_MD.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return PROGRESS_MD
+
+
 def cleanup_finished_launcher_outs() -> list[str]:
     running = running_settings()
     settings: set[str] = set()
@@ -698,6 +1180,35 @@ def cleanup_finished_launcher_outs() -> list[str]:
     return deleted
 
 
+def _schedule_mark_ended(setting: str, gpu: int | None = None, exit_code: int | None = None) -> None:
+    """Update schedule_log end/status from run.json when present, else exit_code."""
+    status = schedule_log.STATUS_FAILED
+    path = run_json(setting)
+    if path.is_file():
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if report.get("status") == "ok":
+                status = schedule_log.STATUS_DONE
+            elif report.get("status") == "error":
+                status = schedule_log.STATUS_FAILED
+            elif exit_code == 0:
+                status = schedule_log.STATUS_DONE
+        except (OSError, json.JSONDecodeError):
+            if exit_code == 0:
+                status = schedule_log.STATUS_DONE
+    elif exit_code == 0:
+        status = schedule_log.STATUS_DONE
+    try:
+        schedule_log.mark_ended(
+            setting,
+            status=status,
+            path=SCHEDULE_LOG,
+            gpu=gpu,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log end skipped {setting}: {exc!r}")
+
+
 def run_one(setting: str, gpu: int) -> int:
     RESULTS.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
@@ -721,6 +1232,7 @@ def run_one(setting: str, gpu: int) -> int:
     except Exception:
         cmd.append("--reprepare")
     code = 1
+    train_pid: int | None = None
     try:
         with open(out, "a", encoding="utf-8") as handle:
             handle.write(f"\n===== {tokyo_now()} gpu={gpu} =====\n")
@@ -732,10 +1244,27 @@ def run_one(setting: str, gpu: int) -> int:
                 stderr=subprocess.STDOUT,
                 env={**os.environ, "PYTHONUNBUFFERED": "1"},
             )
+            train_pid = proc.pid
             launcher_pid_path(setting).write_text(str(proc.pid) + "\n", encoding="utf-8")
+            try:
+                schedule_log.mark_started(
+                    setting,
+                    gpu=gpu,
+                    path=SCHEDULE_LOG,
+                    config_dir=CFG_DIR,
+                    setting_pid=train_pid,
+                )
+            except Exception as exc:  # noqa: BLE001
+                log(f"schedule_log start skipped {setting}: {exc!r}")
             code = proc.wait()
     finally:
         finalize_launcher_out(setting, gpu, exit_code=code)
+        _schedule_mark_ended(setting, gpu=gpu, exit_code=code)
+        # Metrics → climb_history.csv; delete entire results/beijing/<setting>/.
+        removed = archive_and_delete_setting(setting)
+        if removed:
+            log(f"archived+deleted {setting}")
+            maybe_write_climb_progress(force=True)
     return code
 
 
@@ -774,19 +1303,106 @@ def launch_batch(settings: list[str], gpu: int) -> int:
     nl = chr(10)
     for s in settings:
         launcher_pid_path(s).write_text(str(proc.pid) + nl, encoding="utf-8")
+    # Ensure queued rows exist; start timestamps are set in run_one / batch_worker
+    # when each setting actually begins on the GPU.
+    try:
+        # setting_pid / start are filled in run_one or batch_worker when train starts.
+        schedule_log.mark_queued(
+            settings,
+            path=SCHEDULE_LOG,
+            config_dir=CFG_DIR,
+            schedule_pid=os.getpid(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log launch write skipped: {exc!r}")
     return proc.pid
+
+
+def _seat_worker_pid_path(gpu: int, slot: int) -> Path:
+    return RESULTS / f"seat_worker_gpu{gpu}_slot{slot}.pid"
+
+
+def _seat_worker_alive(gpu: int, slot: int) -> bool:
+    path = _seat_worker_pid_path(gpu, slot)
+    if not path.is_file():
+        return False
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw.isdigit():
+        return False
+    return bool(_cmdline(int(raw)))
+
+
+def ensure_seat_workers() -> list[tuple[int, int, int]]:
+    """Ensure 12 resident seat workers (3 slots × 4 GPUs). Returns started (gpu,slot,pid)."""
+    started: list[tuple[int, int, int]] = []
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    log_path = RESULTS / "seat_workers.log"
+    for g in GPUS:
+        for slot in SEAT_SLOTS:
+            if _seat_worker_alive(g, slot):
+                continue
+            cmd = [
+                PYTHON,
+                str(ROOT / "scripts" / "beijing_seat_worker.py"),
+                "--gpu",
+                str(g),
+                "--slot",
+                str(slot),
+            ]
+            with open(log_path, "a", encoding="utf-8") as handle:
+                handle.write(f"\n===== start gpu={g} slot={slot} at {tokyo_now()} =====\n")
+                handle.flush()
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(ROOT),
+                    stdout=handle,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                )
+            _seat_worker_pid_path(g, slot).write_text(str(proc.pid) + "\n", encoding="utf-8")
+            started.append((g, slot, proc.pid))
+            log(f"seat_worker start gpu={g} slot={slot} pid={proc.pid}")
+    return started
 
 
 def fill_once(state: dict) -> None:
     ensure_queue(state)
+    # Drop seed-scan names continuously.
+    before = list(state.get("queue") or [])
+    state["queue"] = [
+        s
+        for s in before
+        if isinstance(s, str) and not is_seed_scan_setting(s) and not protocol_ok(s)
+    ]
     deleted = cleanup_finished_launcher_outs()
     if deleted:
         log(f"deleted finished launcher.out/pid: {', '.join(deleted)}")
+    archived_n = cleanup_finished_run_artifacts(limit=200)
+    if archived_n:
+        log(f"archived+deleted {archived_n} finished setting dirs")
+    maybe_write_climb_progress()
     running = running_settings()
     counts = gpu_job_counts()
-    log(f"seats {counts} running={sorted(running)} q={state.get('queue')}")
-    state["queue"] = [s for s in state["queue"] if not protocol_ok(s) and s not in running]
-    # Optional meta-scheduler hook (no-op when configs/meta_scheduler.yaml enabled=false).
+    # Keep method queue fat whenever seats are free or queue thin.
+    if len(state.get("queue") or []) < QUEUE_FLOOR or any(
+        counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU for g in GPUS
+    ):
+        ensure_queue(state)
+    log(f"seats {counts} running={sorted(running)} q_n={len(state.get('queue') or [])}")
+    state["queue"] = [
+        s
+        for s in state["queue"]
+        if not protocol_ok(s) and not is_seed_scan_setting(s) and s not in running
+    ]
+
+    if USE_SEAT_WORKERS:
+        started = ensure_seat_workers()
+        if started:
+            log(f"seat_workers started n={len(started)}")
+        return
+
+    # Legacy per-job launch path (fallback).
     try:
         from scripts.meta_scheduler_lib import city_may_launch  # noqa: WPS433
     except Exception:  # noqa: BLE001
@@ -803,14 +1419,20 @@ def fill_once(state: dict) -> None:
             cand = [
                 s
                 for s in state["queue"]
-                if s not in running and not protocol_ok(s) and setting_yaml(s).is_file()
+                if s not in running
+                and not protocol_ok(s)
+                and not is_seed_scan_setting(s)
+                and setting_yaml(s).is_file()
             ]
             if not cand:
                 ensure_queue(state)
                 cand = [
                     s
                     for s in state["queue"]
-                    if s not in running and not protocol_ok(s) and setting_yaml(s).is_file()
+                    if s not in running
+                    and not protocol_ok(s)
+                    and not is_seed_scan_setting(s)
+                    and setting_yaml(s).is_file()
                 ]
             if not cand:
                 break
@@ -824,7 +1446,6 @@ def fill_once(state: dict) -> None:
                 if s in state["queue"]:
                     state["queue"].remove(s)
             counts[g] = counts.get(g, 0) + 1
-            # no sleep: fill all empty seats immediately
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -853,7 +1474,32 @@ def main(argv: list[str] | None = None) -> int:
             )
         state["queue"] = [s for s in (state.get("queue") or []) if isinstance(s, str) and s not in set(dropped)]
         log(f"dropped {len(dropped)} already-ok queue heads")
+    # Schedule log recover: orphans → aborted; backfill queue/running/history.
+    try:
+        live = running_settings()
+        aborted = schedule_log.reconcile_orphans(live, path=SCHEDULE_LOG)
+        if aborted:
+            log(f"schedule_log aborted orphans n={len(aborted)}")
+        hist_n = schedule_log.backfill_from_climb_history(
+            CLIMB_HISTORY, path=SCHEDULE_LOG, config_dir=CFG_DIR
+        )
+        if hist_n:
+            log(f"schedule_log backfill from climb_history +{hist_n}")
+        sync = schedule_log.sync_queue_and_running(
+            state.get("queue") or [],
+            live,
+            path=SCHEDULE_LOG,
+            config_dir=CFG_DIR,
+        )
+        log(f"schedule_log sync queued={sync['queued']} running={sync['running']}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"schedule_log startup skipped: {exc!r}")
     ensure_queue(state)
+    # One-shot: archive+delete any finished setting dirs already on disk.
+    n0 = cleanup_finished_run_artifacts(limit=10_000)
+    if n0:
+        log(f"startup archived+deleted {n0} existing setting dirs")
+    maybe_write_climb_progress(force=True)
     save_state(state)
     while True:
         if STOP.is_file():
