@@ -480,6 +480,8 @@ def _pure_xattn_base(
     t450u: with_magbal pins magbal-a01 (signal_scale_init=0.1) on xattn bases only.
     t458u: with_surd_moe pins dense sample+cand MoE (city.yaml still none).
     t462u: with_rankfuse pins scale-invariant rankfuse (city.yaml still sum).
+    t489u: encoder_layers=1 + ListNet(rec_n_neg=128) pinned on xattn bases
+    (city.yaml still encoder_layers=2 / rec_loss_mode=ce).
     """
     from src.model.blocks import UNIFORM16_HISTORY_WIDTHS
 
@@ -489,6 +491,7 @@ def _pure_xattn_base(
         "synergy_seq_pure": "true",
         "synergy_seq_mix_prod": "false",
         "synergy_seq_max_len": "32",
+        "encoder_layers": "1",
         "encoder_readout_mode": "mean",
         "interaction_dim": "16",
         "history_width_profile": "uniform16",
@@ -503,6 +506,8 @@ def _pure_xattn_base(
         "surd_block_gate_mode": "none",
         "surd_moe_mode": "none",
         "logit_fuse_mode": "sum",
+        "rec_loss_mode": "listnet",
+        "rec_n_neg": "128",
         "seed": "0",
     }
     if with_magbal:
@@ -519,8 +524,10 @@ def _pure_xattn_base(
     return out
 
 
-# Canonical control (t462u): magbal + dense SURD MoE + scale-invariant rankfuse.
-XATTN_PURE_CONTROL = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
+# Canonical control (t489u/base-v2): magbal + SURD MoE + rankfuse + elayers1 + ListNet.
+XATTN_PURE_CONTROL = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v2"
+# Previous control (t462u): same fusion stack but encoder_layers=2 + full-vocab CE.
+XATTN_PURE_CONTROL_V1 = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
 # Ablation: previous default without rankfuse.
 XATTN_PURE_SURDMOE = "bjt-xattn-pure-magbal-surdmoe-v1"
 # Ablations: magbal without SURD MoE; skeleton without magbal (and without MoE).
@@ -532,11 +539,54 @@ XATTN_PURE_CONTROL_LEGACY = "bjt-xattn-pure-base-v1"
 XATTN_PURE_CONTRASTS = frozenset(
     {
         XATTN_PURE_CONTROL,
+        XATTN_PURE_CONTROL_V1,
         XATTN_PURE_SURDMOE,
         XATTN_PURE_MAGBAL,
         XATTN_PURE_NOMAGBAL,
     }
 )
+# t487u promote: capacity wins that also lift val_ndcg@10 (city.yaml / XATTN_PURE_CONTROL unchanged).
+XATTN_PROMOTED_ELAYERS1 = "bjt-m-xattnpuremagbalsurdmoerankfusev1-xov-t479-elayers1-v1"
+XATTN_PROMOTED_SLIM = "bjt-m-xattnpuremagbalsurdmoerankfusev1-xov-t479-slim-v1"
+XATTN_PROMOTED_BASES: tuple[str, ...] = (XATTN_PROMOTED_ELAYERS1, XATTN_PROMOTED_SLIM)
+# Effective loss knobs to stack on promoted bases (seed=0; defaults stay OFF).
+XATTN_PROMOTED_LOSS_OVERLAYS: list[tuple[str, dict[str, str], str]] = [
+    (
+        "loss-bprhard-v1",
+        {"rec_loss_mode": "bpr_hard", "rec_n_neg": "32"},
+        "t487u promote: BPR-hard on capacity base (Acc@1 tied 0.4659 on rankfuse; check val)",
+    ),
+    (
+        "loss-amsoft-v1",
+        {"rec_loss_mode": "am_softmax", "rec_margin": "0.3", "logit_temp": "0.5"},
+        "t487u promote: AM-Softmax on capacity base (Acc@1=0.4545 + strong Acc@5 on rankfuse)",
+    ),
+    (
+        "loss-cosface-v1",
+        {"rec_loss_mode": "cosface", "rec_margin": "0.35", "logit_temp": "0.5"},
+        "t487u promote: CosFace on capacity base",
+    ),
+    (
+        "loss-focal-v1",
+        {"rec_loss_mode": "focal", "rec_focal_gamma": "2.0"},
+        "t487u promote: focal CE on capacity base",
+    ),
+    (
+        "loss-logitt05-v1",
+        {"logit_temp": "0.5"},
+        "t487u promote: CE logit_temp=0.5 on capacity base",
+    ),
+    (
+        "loss-cebpr05-v1",
+        {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.5", "rec_n_neg": "64"},
+        "t487u promote: CE+λBPR λ=0.5 (best Acc@5 among ctrl-tied losses)",
+    ),
+    (
+        "loss-listnet-v1",
+        {"rec_loss_mode": "listnet", "rec_n_neg": "128"},
+        "t487u promote: ListNet/sampled-softmax on capacity base",
+    ),
+]
 
 
 def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
@@ -546,9 +596,74 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
     Prefer structure; CL / aug / EMA / magbal / softtopk / logit / multitask follow.
     """
     out: list[tuple[str, dict[str, str], str, str]] = []
-    # --- t479u: speed/capacity levers on rankfuse control (do NOT change base defaults) ---
-    # Base facts: synergy_seq_max_len=32, encoder_dim=32, encoder_layers=2,
-    # interaction_dim=16, xattn = 1 cross-attn block with post_ffn=false.
+    # --- t489u: structure-first climbs on base-v2 (elayers1+listnet already in control) ---
+    out.append(
+        (
+            "xov-t489-postffn-v1",
+            {"synergy_seq_post_ffn": "true"},
+            "模型结构",
+            "t489u: enable post-attn LN+FFN residual on base-v2 (structure > loss retune)",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-ffn512-v1",
+            {"ffn_dim": "512"},
+            "模型容量",
+            "t489u: SourceEncoder FFN 256→512 on base-v2",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-gate-learnable-v1",
+            {"surd_block_gate_mode": "learnable"},
+            "模型结构",
+            "t489u: learnable SURD block gate on base-v2 (candidate-side routing)",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-moe-attnpool-v1",
+            {"surd_moe_pool": "attn"},
+            "模型结构",
+            "t489u: SURD MoE hist pool mean→attn on base-v2",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-bprhard-v1",
+            {"rec_loss_mode": "bpr_hard", "rec_n_neg": "32"},
+            "Logits公式",
+            "t489u: swap ListNet→BPR-hard on base-v2 (val-aware; Acc@1 grain≈0.011)",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-amsoft-v1",
+            {"rec_loss_mode": "am_softmax", "rec_margin": "0.3", "logit_temp": "0.5"},
+            "Logits公式",
+            "t489u: swap ListNet→AM-Softmax on base-v2",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-ema-v1",
+            {"use_ema": "true", "ema_decay": "0.999"},
+            "训练稳定",
+            "t489u: EMA weights on base-v2 (default was OFF)",
+        )
+    )
+    out.append(
+        (
+            "xov-t489-swa-v1",
+            {"use_swa": "true", "swa_start_frac": "0.75"},
+            "训练稳定",
+            "t489u: SWA on base-v2 (default was OFF)",
+        )
+    )
+    # --- t479u: speed/capacity levers (historical; base-v2 already has encoder_layers=1) ---
+    # Base-v2 facts: synergy_seq_max_len=32, encoder_dim=32, encoder_layers=1,
+    # interaction_dim=16, listnet, xattn = 1 cross-attn block with post_ffn=false.
     out.append(
         (
             "xov-t479-len16-v1",
@@ -592,6 +707,157 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
             },
             "模型容量",
             "t479u combo: len16 + encoder_dim16 + encoder_layers1; stacked speed cut vs Acc retention",
+        )
+    )
+    # --- t487u: rec / rank losses on rankfuse control (defaults stay OFF in city.yaml) ---
+    # Keep λ_surd=0.1; do not confuse with logit_fuse rankfuse (fusion, not loss).
+    out.append(
+        (
+            "xov-t487-lsmooth05-v1",
+            {"label_smoothing": "0.05"},
+            "Logits公式",
+            "t487u: full-vocab CE + label_smoothing=0.05; softer targets may help Acc@1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-lsmooth10-v1",
+            {"label_smoothing": "0.1"},
+            "Logits公式",
+            "t487u: full-vocab CE + label_smoothing=0.1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-focal-v1",
+            {"rec_loss_mode": "focal", "rec_focal_gamma": "2.0"},
+            "Logits公式",
+            "t487u: focal CE γ=2 focuses hard examples vs flat full CE",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-cosface-v1",
+            {"rec_loss_mode": "cosface", "rec_margin": "0.35", "logit_temp": "0.5"},
+            "Logits公式",
+            "t487u: CosFace-style additive margin m=0.35 on target logit (≠ rankfuse fusion)",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-amsoft-v1",
+            {"rec_loss_mode": "am_softmax", "rec_margin": "0.3", "logit_temp": "0.5"},
+            "Logits公式",
+            "t487u: AM-Softmax margin m=0.3 on target logit before CE",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-logitt05-v1",
+            {"logit_temp": "0.5"},
+            "Logits公式",
+            "t487u: CE with logit_temp=0.5 (sharper softmax); still full-vocab CE",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-bpr-v1",
+            {"rec_loss_mode": "bpr", "rec_n_neg": "64"},
+            "Logits公式",
+            "t487u: sampled BPR (64 uniform negs); pairwise rank vs full CE Acc@1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-bprhard-v1",
+            {"rec_loss_mode": "bpr_hard", "rec_n_neg": "32"},
+            "Logits公式",
+            "t487u: BPR vs top-32 hard negatives from current logits",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-ss-v1",
+            {"rec_loss_mode": "sampled_softmax", "rec_n_neg": "128", "logit_temp": "0.5"},
+            "Logits公式",
+            "t487u: sampled softmax / local CE over pos+128 negs",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-infonce-v1",
+            {"contrastive_weight": "0.2", "contrastive_temp": "0.1"},
+            "Logits公式",
+            "t487u: CE + in-batch InfoNCE on query encodings (λ_c=0.2); rankfuse fusion unchanged",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-hinge-v1",
+            {"rec_loss_mode": "margin", "rec_n_neg": "64", "rec_margin": "0.5"},
+            "Logits公式",
+            "t487u: pairwise hinge margin=0.5 / 64 negs",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-listnet-v1",
+            {"rec_loss_mode": "listnet", "rec_n_neg": "128"},
+            "Logits公式",
+            "t487u: ListNet-style CE on pos+sampled-neg list (sampled softmax)",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-approxndcg-v1",
+            {"rec_loss_mode": "approx_ndcg", "logit_temp": "1.0"},
+            "Logits公式",
+            "t487u: differentiable approx-NDCG (soft ranks); listwise vs CE Acc@1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-approxndcg-v2",
+            {"rec_loss_mode": "approx_ndcg", "logit_temp": "1.0"},
+            "Logits公式",
+            "t487u: approx-NDCG v2 after soft-rank sign fix; listwise vs CE Acc@1",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-ce-bpr-a02-v1",
+            {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.2", "rec_n_neg": "64"},
+            "Logits公式",
+            "t487u: CE + λ·BPR with λ=0.2 (small mix; keep Acc@1 CE)",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-ce-bpr-a05-v1",
+            {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.5", "rec_n_neg": "64"},
+            "Logits公式",
+            "t487u: CE + λ·BPR with λ=0.5",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-ce-hinge-a03-v1",
+            {
+                "rec_loss_mode": "ce_hinge",
+                "rec_mix_alpha": "0.3",
+                "rec_n_neg": "64",
+                "rec_margin": "0.5",
+            },
+            "Logits公式",
+            "t487u: CE + λ·hinge λ=0.3 (sampled-softmax+hinge style mix)",
+        )
+    )
+    out.append(
+        (
+            "xov-t487-hardneg-aux-v1",
+            {"hard_neg_weight": "0.2", "hard_neg_k": "16"},
+            "Logits公式",
+            "t487u: CE + hard-negative aux (k=16, w=0.2); main loss still CE",
         )
     )
     # --- structure first ---
@@ -1456,11 +1722,11 @@ def _parent_kv_for_xattn(group: str = "train") -> tuple[dict[str, str], str]:
 
 
 def ensure_xattn_pure_control(group: str = "train") -> str | None:
-    """Write magbal + dense SURD MoE + rankfuse control (t462u)."""
+    """Write magbal + SURD MoE + rankfuse + elayers1 + ListNet control (t489u)."""
     name = (
         XATTN_PURE_CONTROL
         if group == "train"
-        else "bjc-xattn-pure-magbal-surdmoe-rankfuse-v1"
+        else "bjc-xattn-pure-magbal-surdmoe-rankfuse-v2"
     )
     if (CFG / f"{name}.yaml").is_file():
         return name
@@ -1469,13 +1735,13 @@ def ensure_xattn_pure_control(group: str = "train") -> str | None:
         return None
     ud = int(float(base_kv.get("user_dim") or 32))
     note = (
-        f"t462u pure-xattn+magbal+surdmoe+rankfuse control "
-        f"(scale-invariant soft-rank RRF) on parent {parent}; seed=0"
+        f"t489u pure-xattn control v2 (magbal+surdmoe+rankfuse+elayers1+listnet) "
+        f"on parent {parent}; seed=0"
     )
     intent = (
-        "DEFAULT xattn strategy: magbal-a01 + dense SURD MoE both + "
-        "rankfuse (per-pathway soft-rank / τ·std, φ=RRF, softmax w≈0.5/0.5; "
-        "neither a nor s can swallow the other by magnitude)"
+        "DEFAULT xattn v2 (t489u): magbal-a01 + dense SURD MoE both + "
+        "rankfuse + encoder_layers=1 + ListNet(rec_n_neg=128); "
+        "promoted from elayers1+listnet (Acc@1=0.4773); other new knobs stay OFF"
     )
     if _write(
         name,
@@ -1587,6 +1853,45 @@ def ensure_xattn_nomagbal_ablation(group: str = "train") -> str | None:
     return None
 
 
+def generate_promoted_loss_batch(group: str = "train", max_new: int = 24) -> list[str]:
+    """Stack effective losses on promoted elayers1/slim bases (t487u; seed=0)."""
+    if group != "train":
+        return []
+    created: list[str] = []
+    for base_name in XATTN_PROMOTED_BASES:
+        if len(created) >= max_new:
+            break
+        if not (CFG / f"{base_name}.yaml").is_file():
+            continue
+        base_kv = _parse_setting_yaml(base_name)
+        if not base_kv:
+            continue
+        if "elayers1" in base_name:
+            short = "el1"
+        elif "slim" in base_name:
+            short = "slim"
+        else:
+            short = _base_tag(base_name)[:8]
+        for tag, overrides, intent in XATTN_PROMOTED_LOSS_OVERLAYS:
+            if len(created) >= max_new:
+                break
+            # Short stable names: bjt-m-xattnel1-xov-t487p-loss-... (avoid base_tag collisions).
+            name = f"bjt-m-xattn{short}-xov-t487p-{tag}"
+            note = (
+                f"INTENT: {intent}; structural 'xov-t487p-{short}-{tag}' (Logits公式) "
+                f"on base {base_name}; seed=0"
+            )
+            if _write(name, base_kv, overrides, note):
+                try:
+                    record_design_intent(name, "Logits公式", intent)
+                except OSError:
+                    pass
+                created.append(name)
+            elif (CFG / f"{name}.yaml").is_file() and name not in created:
+                created.append(name)
+    return created[:max_new]
+
+
 def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> list[str]:
     """t462u: rankfuse control first, overlays, surdmoe/magbal/nomagbal ablations."""
     created: list[str] = []
@@ -1597,6 +1902,14 @@ def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> 
     if max_new <= 1:
         return created[:max_new]
     prefix = "bjc" if group == "causal_all" else "bjt"
+    # Prefer loss stacks on promoted capacity bases before broad xov spam.
+    created.extend(
+        s
+        for s in generate_promoted_loss_batch(group=group, max_new=max(0, max_new - len(created)))
+        if s not in created
+    )
+    if len(created) >= max_new:
+        return created[:max_new]
     control_kv = _parse_setting_yaml(control)
     if not control_kv:
         return created

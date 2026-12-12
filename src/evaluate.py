@@ -66,6 +66,43 @@ def true_ranks(query, weight, bias, labels, chunk=4096, extra=None):
     return ranks
 
 
+def _topk_rerank(scores, content, k, mix):
+    """Rescore the current top-k pool with a content blend; leave the tail unchanged.
+
+    Monotonic transforms of the fused score cannot change order, so the second
+    score is the raw content logit. Membership of the pool stays the fused top-k;
+    only the order inside that pool can change, which is what Acc@5 / NDCG@5 see
+    when k >= 5.
+    """
+    k = max(1, min(int(k), scores.shape[-1]))
+    mix = min(max(float(mix), 0.0), 1.0)
+    topv, topi = scores.topk(k, dim=-1)
+    sec = content.gather(1, topi)
+
+    def _z(x):
+        mean = x.mean(dim=-1, keepdim=True)
+        std = x.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+        return (x - mean) / std
+
+    blended = (1.0 - mix) * _z(topv) + mix * _z(sec)
+    masked = scores.clone()
+    masked.scatter_(1, topi, float("-inf"))
+    floor = masked.max(dim=-1, keepdim=True).values
+    placed = floor + 1.0 + (blended - blended.min(dim=-1, keepdim=True).values)
+    out = scores.clone()
+    out.scatter_(1, topi, placed)
+    return out
+
+
+def _ranks_from_scores(scores, labels):
+    true = scores.gather(1, labels.view(-1, 1)).squeeze(1)
+    index = torch.arange(scores.shape[1], device=scores.device).view(1, -1)
+    not_self = index != labels.view(-1, 1)
+    ahead = (scores > true.unsqueeze(1)) & not_self
+    tie_ahead = (scores == true.unsqueeze(1)) & (index < labels.view(-1, 1))
+    return 1 + (ahead | tie_ahead).sum(dim=1)
+
+
 def ranking_metrics(ranks, ks):
     ranks = ranks.float()
     empty = ranks.numel() == 0
@@ -131,9 +168,21 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device):
         batch.to(device)
         tick = time.perf_counter()
         query = model.encode_query(batch)
-        rank = true_ranks(
-            query, model.W, model.b, batch.y, int(cfg["score_chunk"]), extra=model.extra_logits(batch)
-        )
+        if bool(cfg.get("topk_rerank", False)):
+            content = query @ model.W.T + model.b
+            extra = model.extra_logits(batch)
+            scores = content if extra is None else content + extra
+            scores = _topk_rerank(
+                scores,
+                content,
+                int(cfg.get("topk_rerank_k", 20) or 20),
+                float(cfg.get("topk_rerank_mix", 0.35) or 0.0),
+            )
+            rank = _ranks_from_scores(scores, batch.y)
+        else:
+            rank = true_ranks(
+                query, model.W, model.b, batch.y, int(cfg["score_chunk"]), extra=model.extra_logits(batch)
+            )
         latencies.append(time.perf_counter() - tick)
         ranks.append(rank.detach().cpu())
         labels = batch.y.detach().cpu().tolist()

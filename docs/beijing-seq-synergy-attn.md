@@ -174,3 +174,18 @@ r_i = 1 + \sum_{j\neq i}\sigma\!\Big(\frac{x_j-x_i}{\tau\cdot\mathrm{std}(x)}\Bi
 ### 与 magbal
 
 magbal 只压 \(\alpha\) 初值；rankfuse 在 \(a,s\) **之后**做排序合成。单测要求 \(s\leftarrow100s\) 时 rankfuse 输出不变——这是 magbal 做不到的「不被吞噬」保证。
+
+---
+
+## t489u：默认 xattn = v1 + encoder_layers=1 + ListNet（base-v2）
+
+用户审批默认化。对照底座改为 `bjt-xattn-pure-magbal-surdmoe-rankfuse-v2`；旧 v1 保留作消融。  
+完整指标与依据见 [`beijing-seq-synergy-design.md`](beijing-seq-synergy-design.md)。
+
+| 键 | v1 → v2 |
+|---|---|
+| `encoder_layers` | 2 → **1** |
+| `rec_loss_mode` | ce → **listnet** |
+| `rec_n_neg` | 64 → **128** |
+
+来源 setting：`bjt-m-xattnel1-xov-t487p-loss-listnet-v1`（Acc@1 **0.4773** / Acc@5 0.6023 / NDCG@5 0.5444，val_ndcg@10 0.551；相对 STHGCN **105.4% / 94.1% / 98.6%**）。`city.yaml` 全局默认仍 OFF。

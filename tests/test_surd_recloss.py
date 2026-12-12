@@ -89,7 +89,24 @@ class RecLossModeTests(unittest.TestCase):
         torch.manual_seed(0)
         logits = torch.randn(5, 40)
         labels = torch.arange(5)
-        for mode in ("ce", "bpr", "sampled_softmax", "margin", "ce_bpr", "focal"):
+        for mode in (
+            "ce",
+            "bpr",
+            "bpr_hard",
+            "sampled_softmax",
+            "listnet",
+            "margin",
+            "ce_bpr",
+            "ce_hinge",
+            "focal",
+            "cosface",
+            "approx_ndcg",
+            "ce_listnet",
+            "ss_topk_hinge",
+            "approx_ndcg5",
+            "lambdarank5",
+            "listnet_hard",
+        ):
             loss = recommendation_loss(
                 logits, labels, mode=mode, n_neg=8, mix_alpha=0.25, margin=0.5
             )

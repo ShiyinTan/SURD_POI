@@ -315,8 +315,41 @@ def materialize_city_config(city, setting, template_path, dest, topk, keep_ckpt_
     return cfg
 
 
+def _prepared_signal_version_ok(path):
+    """False when a cached signal index was written by an older SIGNAL_VERSION.
+
+    Fingerprints ignore the signal schema, so a v3 cache can be reused after the
+    loader requires v4 (EMA/SWA settings hit this when they symlink a stale copy).
+    """
+    root = Path(path)
+    try:
+        from src.data.signals import SIGNAL_VERSION
+    except Exception:
+        return True
+    names = ("signals_train.npz", "signals_train_val.npz", "signals_causal_all.npz")
+    for name in names:
+        blob_path = root / name
+        if not blob_path.is_file():
+            continue
+        try:
+            import numpy as np
+
+            with np.load(blob_path, allow_pickle=False) as blob:
+                if "version" not in blob.files:
+                    return False
+                version = str(blob["version"][0])
+        except Exception:
+            return False
+        if version != str(SIGNAL_VERSION):
+            return False
+    return True
+
+
 def prepared_ready(path):
-    return all((Path(path) / name).is_file() for name in PREPARED_FILES)
+    root = Path(path)
+    if not all((root / name).is_file() for name in PREPARED_FILES):
+        return False
+    return _prepared_signal_version_ok(root)
 
 
 def write_city_config(base, city, path, topk):
@@ -1097,11 +1130,13 @@ def is_xattn_pure_climb_setting(setting: str) -> bool:
     """
     name = (setting or "").lower()
     if name in (
+        "bjt-xattn-pure-magbal-surdmoe-rankfuse-v2",
         "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1",
         "bjt-xattn-pure-magbal-surdmoe-v1",
         "bjt-xattn-pure-magbal-v1",
         "bjt-xattn-pure-nomagbal-v1",
         "bjt-xattn-pure-base-v1",
+        "bjc-xattn-pure-magbal-surdmoe-rankfuse-v2",
         "bjc-xattn-pure-magbal-surdmoe-rankfuse-v1",
         "bjc-xattn-pure-magbal-surdmoe-v1",
         "bjc-xattn-pure-magbal-v1",
@@ -1111,6 +1146,7 @@ def is_xattn_pure_climb_setting(setting: str) -> bool:
         return True
     if name.endswith(
         (
+            "-xattn-pure-magbal-surdmoe-rankfuse-v2",
             "-xattn-pure-magbal-surdmoe-rankfuse-v1",
             "-xattn-pure-magbal-surdmoe-v1",
             "-xattn-pure-magbal-v1",

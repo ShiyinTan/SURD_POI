@@ -63,10 +63,11 @@ _CLIMB_DONE_MTIME: float | None = None
 _LAST_PROGRESS_TS: float = 0.0
 
 # Fallbacks if autogen import fails.
-_XATTN_CTRL = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1"
+_XATTN_CTRL = "bjt-xattn-pure-magbal-surdmoe-rankfuse-v2"
 _XATTN_CONTRASTS = frozenset(
     {
         _XATTN_CTRL,
+        "bjt-xattn-pure-magbal-surdmoe-rankfuse-v1",
         "bjt-xattn-pure-magbal-surdmoe-v1",
         "bjt-xattn-pure-magbal-v1",
         "bjt-xattn-pure-nomagbal-v1",
@@ -113,6 +114,22 @@ def keep_control(setting: str, ok_hist: set[str] | None = None) -> bool:
         return False
     ok = ok_hist if ok_hist is not None else _climb_history_ok_settings()
     return setting not in ok and setting_yaml(setting).is_file()
+
+
+def force_requeue_settings() -> set[str]:
+    """Optional results/beijing/FORCE_REQUEUE: one setting per line (retry past error history)."""
+    path = RESULTS / "FORCE_REQUEUE"
+    if not path.is_file():
+        return set()
+    out: set[str] = set()
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                out.add(s)
+    except OSError:
+        return set()
+    return out
 
 
 def _climb_history_ok_settings(force: bool = False) -> set[str]:
@@ -257,6 +274,9 @@ def should_skip_setting(setting: str, live: set[str] | None = None, ok_hist: set
     ok_hist = ok_hist if ok_hist is not None else _climb_history_ok_settings()
     if setting in ok_hist:
         return True
+    # Explicit force list: allow retry after error history (until ok metrics land).
+    if setting in force_requeue_settings():
+        return False
     if keep_control(setting, ok_hist=ok_hist):
         return False
     return protocol_ok(setting)
@@ -435,7 +455,12 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
         except Exception as exc:  # noqa: BLE001
             log(f"autogen skipped: {exc!r}")
 
-    # Prefer xattn contrasts at head when flag is set.
+    # Prefer force-requeue + xattn contrasts at head.
+    force_head = [
+        s
+        for s in force_requeue_settings()
+        if not should_skip_setting(s, live=live, ok_hist=ok_hist)
+    ]
     if xattn_only:
         ctrl, contrasts = _xattn_contrasts()
         head = [
@@ -445,13 +470,16 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
         ]
         seen: set[str] = set()
         head_u: list[str] = []
-        for s in head:
+        for s in force_head + head:
             if s in seen:
                 continue
             seen.add(s)
             head_u.append(s)
         rest = [s for s in remaining if s not in seen and is_xattn_pure_climb_setting(s)]
         remaining = head_u + rest
+    elif force_head:
+        seen = set(force_head)
+        remaining = force_head + [s for s in remaining if s not in seen]
 
     if len(remaining) > QUEUE_HARD_CAP:
         remaining = remaining[:QUEUE_HARD_CAP]

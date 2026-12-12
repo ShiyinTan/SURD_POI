@@ -189,16 +189,22 @@ class Recommender(nn.Module):
                 enc_dim=int(cfg["encoder_dim"]),
                 hidden=int(cfg.get("surd_hist_token_hidden", 32) or 32),
             )
+        self.surd_moe_cand = None
+        self.surd_moe_cand_separate = bool(cfg.get("surd_moe_cand_separate", False))
         if self.surd_moe_mode not in {"", "none", "off", "false", "0"}:
             from src.model.surd_inject import SurdMoERouter
 
-            self.surd_moe = SurdMoERouter(
+            moe_kw = dict(
                 hidden=int(cfg.get("surd_moe_hidden", 32) or 32),
                 temperature=float(cfg.get("surd_moe_temp", 1.0) or 1.0),
                 pool=str(cfg.get("surd_moe_pool", "mean") or "mean"),
                 lb_weight=float(cfg.get("surd_moe_lb_weight", 0.0) or 0.0),
                 zloss_weight=float(cfg.get("surd_moe_zloss_weight", 0.0) or 0.0),
             )
+            self.surd_moe = SurdMoERouter(**moe_kw)
+            if self.surd_moe_cand_separate:
+                # Candidate routing gets its own gates; sample routing stays shared-init identical.
+                self.surd_moe_cand = SurdMoERouter(**moe_kw)
 
     def attach_surd_prior(self, prior) -> None:
         """Attach per-POI teacher table + fill teacher_global mean when needed."""
@@ -260,7 +266,8 @@ class Recommender(nn.Module):
             omega_s, aux_s = self.surd_moe.route(s_bar)
             aux_acc.update({f"sample_{k}": v for k, v in aux_s.items()})
         if mode in {"candidate", "cand", "both", "sample_cand", "all"}:
-            omega_c, aux_c = self.surd_moe.route(teacher)
+            router = self.surd_moe_cand if self.surd_moe_cand is not None else self.surd_moe
+            omega_c, aux_c = router.route(teacher)
             aux_acc.update({f"cand_{k}": v for k, v in aux_c.items()})
         self._surd_moe_aux = aux_acc
         return omega_s, omega_c
@@ -269,7 +276,10 @@ class Recommender(nn.Module):
         """Optional LB / z-loss (default weights 0 → zero)."""
         if self.surd_moe is None:
             return self.W.new_zeros(())
-        return self.surd_moe.aux_loss(self._surd_moe_aux, self.W.new_zeros(()))
+        aux = self.surd_moe.aux_loss(self._surd_moe_aux, self.W.new_zeros(()))
+        if self.surd_moe_cand is not None:
+            aux = aux + self.surd_moe_cand.aux_loss(self._surd_moe_aux, self.W.new_zeros(()))
+        return aux
 
     def _inject_hist_surd_tokens(self, full, batch):
         """Add projected history-POI SURD into encoder token states (no label)."""
