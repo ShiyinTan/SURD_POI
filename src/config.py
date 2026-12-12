@@ -723,6 +723,104 @@ def load_config(path):
         chunk = cfg["logit_fuse_chunk"]
         if isinstance(chunk, bool) or int(chunk) < 1:
             raise ValueError("logit_fuse_chunk must be an integer >= 1")
+    if "logit_fuse_balanced" in cfg:
+        balanced = str(cfg["logit_fuse_balanced"] or "off").lower()
+        if balanced not in {
+            "",
+            "off",
+            "none",
+            "false",
+            "0",
+            "zscore",
+            "z",
+            "std",
+            "std_norm",
+            "magbal",
+            "std_match",
+            "logsoftmax",
+            "log_softmax",
+        }:
+            raise ValueError(
+                "logit_fuse_balanced must be off|zscore|std|magbal|logsoftmax"
+            )
+    if "logit_fuse_rank_accel" in cfg:
+        accel = str(cfg["logit_fuse_rank_accel"] or "off").lower()
+        if accel not in {
+            "",
+            "off",
+            "none",
+            "false",
+            "0",
+            "exact",
+            "equiv",
+            "checkpoint",
+            "topm",
+            "top_m",
+            "topk",
+            "sampled",
+            "sample",
+            "listnet_sample",
+            "sortwin",
+            "sort",
+            "window",
+            "bincdf",
+            "bin_cdf",
+            "cdf",
+            "anchor",
+            "anchors",
+            "quantile_anchor",
+            "anchor_rand",
+            "anchor_random",
+            "random_anchor",
+            "sortlocal",
+            "localwin",
+            "hardwin",
+            "fastdiff",
+            "pava",
+            "isotonic",
+            "torchsort",
+        }:
+            raise ValueError(
+                "logit_fuse_rank_accel must be off|exact|topm|sampled|sortwin|"
+                "bincdf|anchor|anchor_rand|sortlocal|fastdiff"
+            )
+    if "logit_fuse_rank_bins" in cfg:
+        bins = cfg["logit_fuse_rank_bins"]
+        if isinstance(bins, bool) or int(bins) < 2:
+            raise ValueError("logit_fuse_rank_bins must be an integer >= 2")
+    if "logit_fuse_rank_anchors" in cfg:
+        anchors = cfg["logit_fuse_rank_anchors"]
+        if isinstance(anchors, bool) or int(anchors) < 1:
+            raise ValueError("logit_fuse_rank_anchors must be an integer >= 1")
+    if "logit_fuse_rank_reg" in cfg and float(cfg["logit_fuse_rank_reg"]) <= 0.0:
+        raise ValueError("logit_fuse_rank_reg must be positive")
+    if "logit_fuse_rank_topm" in cfg:
+        topm = cfg["logit_fuse_rank_topm"]
+        if isinstance(topm, bool) or int(topm) < 1:
+            raise ValueError("logit_fuse_rank_topm must be an integer >= 1")
+    if "logit_fuse_rank_topm_src" in cfg:
+        src = str(cfg["logit_fuse_rank_topm_src"] or "union").lower()
+        if src not in {"union", "both", "each", "self", "own"}:
+            raise ValueError("logit_fuse_rank_topm_src must be union|each")
+    if "logit_fuse_rank_fill" in cfg:
+        fill = str(cfg["logit_fuse_rank_fill"] or "hard").lower()
+        if fill not in {"hard", "const", "constant", "m1"}:
+            raise ValueError("logit_fuse_rank_fill must be hard|const")
+    if "logit_fuse_rank_chunk" in cfg:
+        rchunk = cfg["logit_fuse_rank_chunk"]
+        if isinstance(rchunk, bool) or int(rchunk) < 1:
+            raise ValueError("logit_fuse_rank_chunk must be an integer >= 1")
+    if "logit_fuse_rank_window" in cfg:
+        window = cfg["logit_fuse_rank_window"]
+        if isinstance(window, bool) or int(window) < 1:
+            raise ValueError("logit_fuse_rank_window must be an integer >= 1")
+    for key in ("logit_fuse_rank_checkpoint", "logit_fuse_rank_compile"):
+        if key in cfg and not isinstance(cfg[key], bool):
+            raise ValueError(f"{key} must be true or false")
+    if "logit_fuse_rank_amp" in cfg:
+        amp = str(cfg["logit_fuse_rank_amp"] or "off").lower()
+        if amp not in {"off", "none", "false", "bf16", "bfloat16", "fp16", "float16", "half"}:
+            raise ValueError("logit_fuse_rank_amp must be off|bf16|fp16")
     if "logit_fuse_recall_by" in cfg:
         rb = str(cfg["logit_fuse_recall_by"]).lower()
         if rb not in {"signal", "s", "extra", "model", "a", "content", "dot"}:

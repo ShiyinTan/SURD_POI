@@ -472,12 +472,16 @@ class Recommender(nn.Module):
                 logits = logits * scale
             extra = self.extra_logits(batch, query=query)
             extra = self._align_signal_extra(extra, logits)
+            if hasattr(self.logit_fuse, "bind_rank_labels"):
+                self.logit_fuse.bind_rank_labels(getattr(batch, "y", None))
             logits = self.logit_fuse(logits, extra)
             return self._add_surd_cand_bias(logits)
         if not self._strong_logit_expr():
             logits = self._dot_logits(query)
             extra = self.extra_logits(batch, query=query)
             extra = self._align_signal_extra(extra, logits)
+            if hasattr(self.logit_fuse, "bind_rank_labels"):
+                self.logit_fuse.bind_rank_labels(getattr(batch, "y", None))
             logits = self.logit_fuse(logits, extra)
             return self._add_surd_cand_bias(logits)
         flags: list[str] = []

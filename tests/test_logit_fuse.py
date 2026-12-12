@@ -6,7 +6,19 @@ import unittest
 
 import torch
 
-from src.model.logit_fuse import LogitFuse, hard_rank, soft_rank
+from src.model.logit_fuse import (
+    LogitFuse,
+    hard_rank,
+    soft_rank,
+    soft_rank_anchor,
+    soft_rank_bincdf,
+    soft_rank_exact,
+    soft_rank_fastdiff,
+    soft_rank_sampled,
+    soft_rank_sortlocal,
+    soft_rank_sortwin,
+    soft_rank_topm,
+)
 
 
 def _cfg(**overrides):
@@ -146,6 +158,18 @@ class RankFuseTests(unittest.TestCase):
 
 
 class LegacyModeTests(unittest.TestCase):
+    def _rankfuse_cfg(self, **kw):
+        base = dict(
+            logit_fuse_mode="rankfuse",
+            logit_fuse_w_softmax=True,
+            logit_fuse_phi="rrf",
+            logit_fuse_rrf_k=60.0,
+            logit_fuse_scale_invariant=True,
+            logit_fuse_chunk=8,
+        )
+        base.update(kw)
+        return _cfg(**base)
+
     def test_soft_rrf_shape(self) -> None:
         fuse = LogitFuse(_cfg(logit_fuse_mode="soft_rrf", logit_fuse_learn_w=True))
         out = fuse(torch.randn(2, 12), torch.randn(2, 12))
@@ -173,6 +197,101 @@ class LegacyModeTests(unittest.TestCase):
         fuse.train()
         out = fuse(a, s)
         self.assertLess(float(out[0, 2]), -100.0)
+
+    def test_exact_matches_reference_and_gradients(self) -> None:
+        torch.manual_seed(3)
+        scores = torch.randn(3, 37, requires_grad=True)
+        ref = soft_rank(scores, tau=1.0, chunk=8, scale_invariant=True, start_at_one=True)
+        got = soft_rank_exact(
+            scores,
+            1.0,
+            chunk=16,
+            scale_invariant=True,
+            start_at_one=True,
+            checkpoint_chunks=True,
+        )
+        self.assertTrue(torch.allclose(ref, got, atol=1e-5, rtol=1e-5))
+        ref.sum().backward(retain_graph=True)
+        ref_grad = scores.grad.detach().clone()
+        scores.grad = None
+        got.sum().backward()
+        self.assertTrue(torch.allclose(ref_grad, scores.grad, atol=1e-4, rtol=1e-4))
+
+    def test_topm_full_vocab_matches_reference(self) -> None:
+        torch.manual_seed(4)
+        scores = torch.randn(2, 19)
+        ref = soft_rank(scores, tau=1.0, chunk=8, scale_invariant=True, start_at_one=True)
+        got = soft_rank_topm(scores, 1.0, 19, scale_invariant=True, start_at_one=True)
+        self.assertTrue(torch.allclose(ref, got, atol=1e-5, rtol=1e-5))
+
+    def test_accel_scale_invariance_and_gradients(self) -> None:
+        torch.manual_seed(5)
+        for accel, extra in (
+            ("exact", {}),
+            ("topm", {"logit_fuse_rank_topm": 8, "logit_fuse_rank_topm_src": "union"}),
+            ("topm", {"logit_fuse_rank_topm": 8, "logit_fuse_rank_topm_src": "each", "logit_fuse_rank_fill": "const"}),
+            ("sampled", {"logit_fuse_rank_topm": 6}),
+            ("sortwin", {"logit_fuse_rank_window": 4}),
+            ("bincdf", {"logit_fuse_rank_bins": 16}),
+            ("anchor", {"logit_fuse_rank_anchors": 8}),
+            ("anchor_rand", {"logit_fuse_rank_anchors": 8}),
+            ("sortlocal", {"logit_fuse_rank_window": 4}),
+            ("fastdiff", {}),
+        ):
+            fuse = LogitFuse(
+                self._rankfuse_cfg(logit_fuse_rank_accel=accel, logit_fuse_hard_eval=True, **extra)
+            )
+            fuse.train()
+            a = torch.randn(2, 20, requires_grad=True)
+            s = torch.randn(2, 20, requires_grad=True)
+            fuse.bind_rank_labels(torch.tensor([1, 2]))
+            out1 = fuse(a, s)
+            out2 = fuse(a, s * 100.0)
+            self.assertTrue(torch.allclose(out1, out2, atol=1e-4, rtol=1e-3), accel)
+            out1.sum().backward()
+            self.assertTrue(torch.isfinite(a.grad).all(), accel)
+            self.assertGreater(float(a.grad.abs().sum()), 0.0, accel)
+            fuse.eval()
+            with torch.no_grad():
+                hard = fuse(a.detach(), s.detach())
+            self.assertTrue(torch.isfinite(hard).all(), accel)
+
+    def test_default_accel_stays_off(self) -> None:
+        fuse = LogitFuse(self._rankfuse_cfg())
+        self.assertEqual(fuse.rank_accel, "off")
+        self.assertEqual(fuse.balanced, "off")
+
+    def test_balanced_fusion_modes(self) -> None:
+        torch.manual_seed(0)
+        a = torch.randn(3, 12, requires_grad=True)
+        s = torch.randn(3, 12, requires_grad=True)
+        base = LogitFuse(self._rankfuse_cfg(logit_fuse_hard_eval=False))
+        base.train()
+        ranked = base(a, s)
+        for mode in ("zscore", "std", "magbal", "logsoftmax"):
+            fuse = LogitFuse(
+                self._rankfuse_cfg(
+                    logit_fuse_balanced=mode,
+                    logit_fuse_w_softmax=True,
+                    logit_fuse_hard_eval=True,
+                )
+            )
+            fuse.train()
+            out = fuse(a, s)
+            self.assertEqual(tuple(out.shape), (3, 12), mode)
+            self.assertTrue(torch.isfinite(out).all(), mode)
+            self.assertFalse(torch.allclose(out, ranked), mode)
+            if mode == "zscore":
+                scaled = fuse(a * 3.0, s * 7.0)
+                self.assertTrue(torch.allclose(out, scaled, atol=1e-5), mode)
+            out.sum().backward(retain_graph=True)
+            self.assertTrue(torch.isfinite(a.grad).all(), mode)
+            a.grad = None
+            s.grad = None
+            fuse.eval()
+            with torch.no_grad():
+                ev = fuse(a.detach(), s.detach())
+            self.assertTrue(torch.isfinite(ev).all(), mode)
 
     def test_unknown_mode_raises(self) -> None:
         fuse = LogitFuse(_cfg(logit_fuse_mode="bogus"))
