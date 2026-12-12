@@ -2,8 +2,8 @@
 """Restart tokyo_queue_scheduler.py if it dies unexpectedly.
 
 Intended to run from the SURD_POI_sthgcn worktree (same ROOT as the scheduler).
-Does nothing when results/tokyo/QUEUE_STOP exists. Writes its own pid to
-results/tokyo/queue_scheduler_watchdog.pid and appends to queue_scheduler.out.
+Does nothing when results/scheduler/tokyo/QUEUE_STOP exists. Writes its own pid to
+results/scheduler/tokyo/queue_scheduler_watchdog.pid and appends to queue_scheduler.out.
 
 Usage:
   python scripts/tokyo_scheduler_watchdog.py           # one check
@@ -23,11 +23,12 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "results" / "tokyo"
-STOP = RESULTS / "QUEUE_STOP"
-PID_FILE = RESULTS / "queue_scheduler.pid"
-HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
-WATCH_PID = RESULTS / "queue_scheduler_watchdog.pid"
-OUT = RESULTS / "queue_scheduler.out"
+SCHED = ROOT / "results" / "scheduler" / "tokyo"
+STOP = SCHED / "QUEUE_STOP"
+PID_FILE = SCHED / "queue_scheduler.pid"
+HEARTBEAT = SCHED / "queue_scheduler.heartbeat"
+WATCH_PID = SCHED / "queue_scheduler_watchdog.pid"
+OUT = SCHED / "queue_scheduler.out"
 SCHEDULER = ROOT / "scripts" / "tokyo_queue_scheduler.py"
 PYTHON = sys.executable
 TOKYO = ZoneInfo("Asia/Tokyo")
@@ -42,7 +43,7 @@ def now() -> str:
 def log(msg: str) -> None:
     line = f"[{now()} watchdog] {msg}"
     print(line, flush=True)
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     with OUT.open("a", encoding="utf-8") as handle:
         handle.write(line + "\n")
 
@@ -78,7 +79,7 @@ def scheduler_alive() -> tuple[bool, str]:
 
 
 def start_scheduler() -> int:
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     out = OUT.open("a", encoding="utf-8")
     proc = subprocess.Popen(
         [PYTHON, str(SCHEDULER)],
@@ -111,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--loop", action="store_true", help="Keep polling")
     parser.add_argument("--interval", type=int, default=60, help="Seconds between checks in --loop")
     args = parser.parse_args(argv)
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     WATCH_PID.write_text(str(os.getpid()) + "\n", encoding="utf-8")
     if not args.loop:
         check_once()

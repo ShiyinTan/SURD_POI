@@ -4,7 +4,7 @@
 Runs from the SURD_POI_sthgcn worktree. Does not touch other checkouts.
 Skips a setting when results/tokyo/<setting>/run.json is status=ok and protocol=sthgcn,
 or when climb_history.csv already has a matching protocol=sthgcn ok row (durable even if
-run.json was cleaned). Logs to logs/tokyo-launch.log. Stop with: touch results/tokyo/QUEUE_STOP
+run.json was cleaned). Logs to logs/tokyo-launch.log. Stop with: touch results/scheduler/tokyo/QUEUE_STOP
 """
 
 from __future__ import annotations
@@ -27,11 +27,12 @@ from scripts.run_all import MAX_SURD_JOBS_PER_GPU, append_city_launch_log  # noq
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 RESULTS = ROOT / "results" / "tokyo"
+SCHED = ROOT / "results" / "scheduler" / "tokyo"
 LOGS = ROOT / "logs"
-STOP = RESULTS / "QUEUE_STOP"
-STATE = RESULTS / "queue_scheduler_state.json"
-PID_FILE = RESULTS / "queue_scheduler.pid"
-HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
+STOP = SCHED / "QUEUE_STOP"
+STATE = SCHED / "queue_scheduler_state.json"
+PID_FILE = SCHED / "queue_scheduler.pid"
+HEARTBEAT = SCHED / "queue_scheduler.heartbeat"
 CLIMB_HISTORY = RESULTS / "climb_history.csv"
 PYTHON = sys.executable
 CITY = "tokyo"
@@ -482,7 +483,7 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
@@ -605,7 +606,7 @@ def ensure_queue(state: dict) -> None:
     # Tonight (Beijing climb): touch results/tokyo/STOP_AUTOGEN to freeze expansion; leftover
     # Tokyo queue items stay behind Beijing via shared seats + empty/low Tokyo priority.
     remaining14 = [s for s in phase14 if not protocol_ok(s)]
-    stop_autogen = (RESULTS / "STOP_AUTOGEN").is_file() or os.environ.get("TOKYO_STOP_AUTOGEN") == "1"
+    stop_autogen = (SCHED / "STOP_AUTOGEN").is_file() or os.environ.get("TOKYO_STOP_AUTOGEN") == "1"
     if stop_autogen:
         if not state.get("_autogen_stopped_logged"):
             log("STOP_AUTOGEN set; not expanding Tokyo Phase-14 autogen")
@@ -874,6 +875,7 @@ def main(argv: list[str] | None = None) -> int:
 
     os.chdir(ROOT)
     RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     PID_FILE.write_text(str(os.getpid()) + "\n", encoding="utf-8")
     HEARTBEAT.write_text(tokyo_now() + "\n", encoding="utf-8")

@@ -42,8 +42,8 @@ from scripts.meta_scheduler_lib import (  # noqa: E402
 )
 
 LOGS = ROOT / "logs"
-PID_FILE = ROOT / "results" / "meta_scheduler.pid"
-HEARTBEAT = ROOT / "results" / "meta_scheduler.heartbeat"
+PID_FILE = ROOT / "results" / "scheduler" / "meta_scheduler.pid"
+HEARTBEAT = ROOT / "results" / "scheduler" / "meta_scheduler.heartbeat"
 
 
 def log(msg: str) -> None:
@@ -243,7 +243,7 @@ def cmd_once(_: argparse.Namespace) -> int:
 
 def cmd_run(_: argparse.Namespace) -> int:
     LOGS.mkdir(parents=True, exist_ok=True)
-    (ROOT / "results").mkdir(parents=True, exist_ok=True)
+    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
     PID_FILE.write_text(str(os.getpid()) + "\n", encoding="utf-8")
     log(f"daemon start pid={os.getpid()} config={load_config().source_path}")
     last_mtime = None
