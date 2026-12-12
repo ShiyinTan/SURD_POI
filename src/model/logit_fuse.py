@@ -679,6 +679,15 @@ class LogitFuse(nn.Module):
         self.rank_bins = max(2, int(cfg.get("logit_fuse_rank_bins", 64) or 64))
         self.rank_anchors = max(1, int(cfg.get("logit_fuse_rank_anchors", 64) or 64))
         self.rank_reg = float(cfg.get("logit_fuse_rank_reg", 0.05) or 0.05)
+        # Balanced direct fusion stays off unless a setting turns it on.
+        self.balanced = str(cfg.get("logit_fuse_balanced", "off") or "off").lower()
+        # Learnable positive scalars for std-normalized fusion. Init at 1.
+        self.bal_a_raw = nn.Parameter(torch.tensor(self._inv_softplus(1.0)))
+        self.bal_s_raw = nn.Parameter(torch.tensor(self._inv_softplus(1.0)))
+        # Learnable scale after magnitude match. Init 1 so std(s) starts near std(a).
+        self.bal_signal_scale = nn.Parameter(
+            torch.tensor(float(cfg.get("signal_scale_init", 1.0) or 1.0) * 0.0 + 1.0)
+        )
         self._rank_labels = None
         self._rank_partner = None
         self.w_softmax = bool(cfg.get("logit_fuse_w_softmax", False))
@@ -886,6 +895,10 @@ class LogitFuse(nn.Module):
     def forward(self, a: torch.Tensor, s: torch.Tensor | None) -> torch.Tensor:
         if s is None:
             return a
+        balanced = self.balanced
+        if balanced not in {"", "off", "none", "false", "0"}:
+            return self._balanced(a, s, balanced)
+
         mode = self.mode
         if mode in {"", "none", "off", "false", "sum", "add"}:
             return a + s
@@ -915,6 +928,33 @@ class LogitFuse(nn.Module):
             return self._two_stage(a, s, w_a, w_s)
 
         raise ValueError(f"unknown logit_fuse_mode: {mode}")
+
+    def _balanced(self, a: torch.Tensor, s: torch.Tensor, mode: str) -> torch.Tensor:
+        """Direct fusion after matching the two logit scales. No ranking."""
+        mode = str(mode or "off").lower()
+        if mode in {"zscore", "z", "a"}:
+            a_n = normalize_scores(a, "zscore")
+            s_n = normalize_scores(s, "zscore")
+            w_a, w_s = self.weights(a, s)
+            return w_a * a_n + w_s * s_n
+        if mode in {"std", "std_norm", "b"}:
+            a_std = a.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+            s_std = s.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+            scale_a = F.softplus(self.bal_a_raw).clamp_min(1e-4)
+            scale_s = F.softplus(self.bal_s_raw).clamp_min(1e-4)
+            return scale_a * (a / a_std) + scale_s * (s / s_std)
+        if mode in {"magbal", "std_match", "c"}:
+            a_std = a.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+            s_std = s.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+            # Match signal std to the model-logit std, then apply the learned scale.
+            aligned = s * (a_std / s_std)
+            return a + self.bal_signal_scale * aligned
+        if mode in {"logsoftmax", "log_softmax", "d"}:
+            return F.log_softmax(a, dim=-1) + F.log_softmax(s, dim=-1)
+        raise ValueError(
+            "logit_fuse_balanced must be off|zscore|std|magbal|logsoftmax, "
+            f"got {mode!r}"
+        )
 
     def _rankfuse(
         self,

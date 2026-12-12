@@ -181,6 +181,8 @@ logit_fuse_hard_eval: false
 logit_fuse_recall_by: signal
 logit_fuse_topk: 50
 logit_fuse_chunk: 64
+# Balanced direct fusion without rankfuse. Global default stays off.
+logit_fuse_balanced: off
 # Soft-rank acceleration. Global default stays off; enable only in a setting.
 logit_fuse_rank_accel: off
 logit_fuse_rank_topm: 256

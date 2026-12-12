@@ -723,6 +723,26 @@ def load_config(path):
         chunk = cfg["logit_fuse_chunk"]
         if isinstance(chunk, bool) or int(chunk) < 1:
             raise ValueError("logit_fuse_chunk must be an integer >= 1")
+    if "logit_fuse_balanced" in cfg:
+        balanced = str(cfg["logit_fuse_balanced"] or "off").lower()
+        if balanced not in {
+            "",
+            "off",
+            "none",
+            "false",
+            "0",
+            "zscore",
+            "z",
+            "std",
+            "std_norm",
+            "magbal",
+            "std_match",
+            "logsoftmax",
+            "log_softmax",
+        }:
+            raise ValueError(
+                "logit_fuse_balanced must be off|zscore|std|magbal|logsoftmax"
+            )
     if "logit_fuse_rank_accel" in cfg:
         accel = str(cfg["logit_fuse_rank_accel"] or "off").lower()
         if accel not in {

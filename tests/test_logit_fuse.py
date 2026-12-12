@@ -259,6 +259,39 @@ class LegacyModeTests(unittest.TestCase):
     def test_default_accel_stays_off(self) -> None:
         fuse = LogitFuse(self._rankfuse_cfg())
         self.assertEqual(fuse.rank_accel, "off")
+        self.assertEqual(fuse.balanced, "off")
+
+    def test_balanced_fusion_modes(self) -> None:
+        torch.manual_seed(0)
+        a = torch.randn(3, 12, requires_grad=True)
+        s = torch.randn(3, 12, requires_grad=True)
+        base = LogitFuse(self._rankfuse_cfg(logit_fuse_hard_eval=False))
+        base.train()
+        ranked = base(a, s)
+        for mode in ("zscore", "std", "magbal", "logsoftmax"):
+            fuse = LogitFuse(
+                self._rankfuse_cfg(
+                    logit_fuse_balanced=mode,
+                    logit_fuse_w_softmax=True,
+                    logit_fuse_hard_eval=True,
+                )
+            )
+            fuse.train()
+            out = fuse(a, s)
+            self.assertEqual(tuple(out.shape), (3, 12), mode)
+            self.assertTrue(torch.isfinite(out).all(), mode)
+            self.assertFalse(torch.allclose(out, ranked), mode)
+            if mode == "zscore":
+                scaled = fuse(a * 3.0, s * 7.0)
+                self.assertTrue(torch.allclose(out, scaled, atol=1e-5), mode)
+            out.sum().backward(retain_graph=True)
+            self.assertTrue(torch.isfinite(a.grad).all(), mode)
+            a.grad = None
+            s.grad = None
+            fuse.eval()
+            with torch.no_grad():
+                ev = fuse(a.detach(), s.detach())
+            self.assertTrue(torch.isfinite(ev).all(), mode)
 
     def test_unknown_mode_raises(self) -> None:
         fuse = LogitFuse(_cfg(logit_fuse_mode="bogus"))
