@@ -27,6 +27,8 @@ from scripts.run_all import (  # noqa: E402
     MAX_SURD_JOBS_PER_GPU,
     append_city_launch_log,
     append_climb_history,
+    is_xattn_pure_climb_setting,
+    is_xattn_series_setting,
 )
 from scripts import beijing_schedule_log as schedule_log  # noqa: E402
 
@@ -38,13 +40,17 @@ STATE = RESULTS / "queue_scheduler_state.json"
 PID_FILE = RESULTS / "queue_scheduler.pid"
 HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
 CLIMB_HISTORY = RESULTS / "climb_history.csv"
+CLIMB_HISTORY_XATTN = RESULTS / "climb_history_xattn.csv"
 SCHEDULE_LOG = RESULTS / "schedule_log.csv"
 CFG_DIR = ROOT / "configs" / "beijing"
 PYTHON = sys.executable
 CITY = "beijing"
 GPUS = (0, 1, 2, 3)  # Beijing owns all GPUs
 POLL_SEC = 0.2
-QUEUE_FLOOR = 240  # keep method candidates far above 12 seats
+# t447u: design-focused queue — small buffer over free seats, not a fat floor.
+QUEUE_BUFFER = 4
+QUEUE_HARD_CAP = 24
+QUEUE_FLOOR = QUEUE_HARD_CAP  # back-compat alias; no longer means "keep ≥240"
 PROGRESS_SEC = 900  # rewrite climb_progress.md every 15 min
 PROGRESS_MD = RESULTS / "climb_progress.md"
 SEAT_SLOTS = (0, 1, 2)  # 3 resident workers per GPU → 12 seats
@@ -572,6 +578,8 @@ def save_state(state: dict) -> None:
 
 def _structural_family(name: str) -> str:
     s = (name or "").lower()
+    if "seqsyn" in s or "seq-synergy" in s or "seqsnergy" in s:
+        return "序列Synergy"
     if "seqread" in s or "readout-" in s or "timegap-pos" in s or "enc-readout" in s:
         return "序列读出"
     if "magbal" in s or "sigscale" in s or "dot-align" in s:
@@ -610,6 +618,7 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
     from collections import defaultdict
 
     priority = [
+        "序列Synergy",
         "序列读出",
         "量级平衡",
         "Synergy融合",
@@ -657,8 +666,8 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
                 buckets[k] = buckets[k][:cap]
     out: list[str] = []
     seen: set[str] = set()
-    # t430u / t424u / t417u / t414u: seq readout first, then magnitude + synergy / soft-topk / logits.
-    for head_fam in ("序列读出", "量级平衡", "Synergy融合", "软TopK", "更强Logits"):
+    # t434u / t430u / t424u: seq synergy first, then readout / magnitude / synergy / soft-topk / logits.
+    for head_fam in ("序列Synergy", "序列读出", "量级平衡", "Synergy融合", "软TopK", "更强Logits"):
         if buckets.get(head_fam):
             for s in buckets[head_fam]:
                 if s not in seen:
@@ -702,77 +711,104 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
     return out
 
 
-def ensure_queue(state: dict) -> None:
+def _free_seat_count() -> int:
+    counts = gpu_job_counts()
+    return sum(max(0, MAX_SURD_JOBS_PER_GPU - counts.get(g, 0)) for g in GPUS)
+
+
+def ensure_queue(state: dict, design_focused: bool = True) -> None:
+    """Rebuild queue. Default design_focused=True (t447u): no disk flood / fat floor."""
     pending = [s for s in (state.get("queue") or []) if isinstance(s, str)]
     front: list[str] = []
     climb: list[str] = []
+    # t442u/t444u: when flag present, only enqueue seqsyn/xattn-series settings.
+    xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
+    # Design-focused is the default; legacy fat disk pickup only if explicitly disabled.
+    design_focused = design_focused and not (RESULTS / "FAT_QUEUE_OK").is_file()
 
     # Priority Acc@5/NDCG stack on TRAIN_LEAD baseline (skip retired seed-scan names).
-    for s in PRIORITY_CLIMB:
-        if is_seed_scan_setting(s):
-            continue
-        if not setting_yaml(s).is_file() or protocol_ok(s):
-            continue
-        if s in pending:
-            pending.remove(s)
-        if s not in front:
-            front.append(s)
-
-    # Disk pickup: bjt-* train / bjc-* causal overlays (method candidates; not seed scans).
-    # When STRUCTURAL_V2_ONLY is present, only pick unfinished *-v2 method overlays
-    # (plus non bjt-m-/bjc-m- names) so older unfinished method yamls cannot re-skew families.
-    v2_only = (RESULTS / "STRUCTURAL_V2_ONLY").is_file()
-    for path in sorted((ROOT / "configs" / CITY).glob("bj[tc]-*.yaml")):
-        s = path.stem
-        if is_seed_scan_setting(s):
-            continue
-        if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")):
-            # Allow structural waves: v1/v2/v3 tags and timed suffixes (...-v1-wHHMMSSN).
-            if not (
-                re.search(r"-v[123](?:-w\d+)?$", s)
-                or "-v1-w" in s
-                or "-v2-w" in s
-                or "-v3-w" in s
-                or "sigfuse" in s
-                or "logit-" in s
-                or "softknn" in s
-                or "softdist" in s
-                or "softembed" in s
-                or "softugraph" in s
-                or "softhardneg" in s
-                or "softmoe" in s
-                or "magbal" in s
-                or "synfuse" in s
-            ):
+    if not xattn_only and not design_focused:
+        for s in PRIORITY_CLIMB:
+            if is_seed_scan_setting(s):
                 continue
-        if protocol_ok(s) or s in front or s in climb or s in pending:
-            continue
-        climb.append(s)
+            if not setting_yaml(s).is_file() or protocol_ok(s):
+                continue
+            if s in pending:
+                pending.remove(s)
+            if s not in front:
+                front.append(s)
 
-    # Autogen when residual queue thin (continuous climb). Reload module so
-    # long-lived scheduler picks up timed-wave / never_dry updates without restart.
+    # Disk pickup of unfinished yamls — skipped in design-focused mode (was the 240 flood).
+    v2_only = (RESULTS / "STRUCTURAL_V2_ONLY").is_file()
+    if not design_focused:
+        for path in sorted((ROOT / "configs" / CITY).glob("bj[tc]-*.yaml")):
+            s = path.stem
+            if is_seed_scan_setting(s):
+                continue
+            if xattn_only and not is_xattn_pure_climb_setting(s):
+                continue
+            if v2_only and (s.startswith("bjt-m-") or s.startswith("bjc-m-")):
+                if not (
+                    re.search(r"-v[123](?:-w\d+)?$", s)
+                    or "-v1-w" in s
+                    or "-v2-w" in s
+                    or "-v3-w" in s
+                    or "sigfuse" in s
+                    or "logit-" in s
+                    or "softknn" in s
+                    or "softdist" in s
+                    or "softembed" in s
+                    or "softugraph" in s
+                    or "softhardneg" in s
+                    or "softmoe" in s
+                    or "magbal" in s
+                    or "synfuse" in s
+                    or "seqsyn" in s
+                    or "xattn" in s
+                    or "xov-" in s
+                ):
+                    continue
+            if protocol_ok(s) or s in front or s in climb or s in pending:
+                continue
+            climb.append(s)
+
+    # Autogen only when free seats need a small designed buffer (t447u).
     stop_autogen = (RESULTS / "STOP_AUTOGEN").is_file() or os.environ.get("BEIJING_STOP_AUTOGEN") == "1"
     remaining = [s for s in front + climb + pending if not protocol_ok(s) and setting_yaml(s).is_file()]
-    if not stop_autogen and len(remaining) < QUEUE_FLOOR:
+    free = _free_seat_count()
+    target = min(QUEUE_HARD_CAP, free + QUEUE_BUFFER)
+    if not stop_autogen and len(remaining) < target:
         try:
             import importlib
 
             import scripts.beijing_climb_autogen as _autogen
 
             _autogen = importlib.reload(_autogen)
-            need = max(48, QUEUE_FLOOR - len(remaining))
+            need = min(QUEUE_HARD_CAP - len(remaining), max(0, target - len(remaining)))
             created = []
-            for group in ("train",):
-                created.extend(_autogen.generate_never_dry(group, max_new=need))
+            if need > 0:
+                for group in ("train",):
+                    created.extend(_autogen.generate_never_dry(group, max_new=need))
             for s in created:
                 if s not in climb and s not in pending and setting_yaml(s).is_file() and not protocol_ok(s):
                     climb.append(s)
             if created:
-                log(f"beijing autogen created {len(created)}: {', '.join(created[:8])}...")
+                log(
+                    f"beijing autogen created {len(created)} "
+                    f"(need={need} free={free} target={target}): {', '.join(created[:8])}..."
+                )
+            elif need > 0:
+                try:
+                    _autogen.write_design_gaps(
+                        missing=need,
+                        note="scheduler: no new designed settings; seats may idle",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log(f"write_design_gaps skipped: {exc!r}")
         except Exception as exc:  # noqa: BLE001
             log(f"beijing autogen skipped: {exc!r}")
 
-    if setting_yaml(LEAD).is_file() and not protocol_ok(LEAD):
+    if (not xattn_only) and setting_yaml(LEAD).is_file() and not protocol_ok(LEAD):
         if LEAD in pending:
             pending.remove(LEAD)
         if LEAD not in front:
@@ -789,8 +825,36 @@ def ensure_queue(state: dict) -> None:
     merged = [
         s
         for s in (front + climb + pending)
-        if not protocol_ok(s) and not is_seed_scan_setting(s)
+        if not protocol_ok(s)
+        and not is_seed_scan_setting(s)
+        and (not xattn_only or is_xattn_pure_climb_setting(s))
     ]
+    if xattn_only:
+        # Prefer magbal pure-xattn control, then one-per-recipe xov overlays.
+        # Control stays at head even if a prior aborted/error row made protocol_ok True —
+        # the对照 must remain runnable for the pure-xattn climb wave.
+        try:
+            from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+        except Exception:
+            _ctrl = "bjt-xattn-pure-magbal-v1"
+        control = _ctrl
+        live = running_settings()
+        head = []
+        if setting_yaml(control).is_file() and control not in live:
+            head = [control]
+        rest = [s for s in merged if s not in head]
+        # Dedupe timed duplicates of the same xov recipe.
+        seen_keys: set[str] = set()
+        deduped: list[str] = []
+        for s in rest:
+            key = re.sub(r"-w\d+$", "", s)
+            key = re.sub(r"-r\d+.*$", "", key)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            deduped.append(s)
+        deduped.sort(key=lambda s: (0 if re.search(r"-w\d+$|-r\d+", s) else -1, s))
+        merged = head + deduped
     dropped_seeds = [
         s for s in (front + climb + pending) if is_seed_scan_setting(s) and not protocol_ok(s)
     ]
@@ -798,8 +862,11 @@ def ensure_queue(state: dict) -> None:
         log(f"dropped seed-scan queue items n={len(dropped_seeds)}")
     # Structural v2 wave: round-robin families so fuse/arch/graph cannot starve
     # contrastive / aug / EMA / hard-neg / multitask overlays.
-    if v2_only and merged:
+    if v2_only and merged and not design_focused:
         merged = _balance_structural_families(merged)
+    if design_focused and len(merged) > QUEUE_HARD_CAP:
+        log(f"design-focused cap queue {len(merged)} -> {QUEUE_HARD_CAP}")
+        merged = merged[:QUEUE_HARD_CAP]
     state["queue"] = merged
     # Real-time schedule log: every setting that is (now) queued.
     try:
@@ -1068,9 +1135,9 @@ def write_climb_progress_md() -> Path:
         f"train lead fallback: `{TRAIN_LEAD}`; Acc@1-best base preferred by autogen",
         f"causal lead: `{CAUSAL_LEAD}`",
         "seed fixed to **0** — seed-scan / bjt-ms / wave-seed aborted & removed",
-        "autogen prioritizes distinct methods/structures; hyperparams minority; queue floor ≥240",
+        "autogen is design-focused: only refill free seats + small buffer (no ≥240 floor)",
         "12 resident seat workers (3/GPU) claim tasks; prepared fingerprint cache; POLL_SEC=0.2",
-        "schedule_log.csv: setting,schedule,start,end,gpu,status,seed,schedule_pid,setting_pid",
+        "schedule_log.csv + design_intents.csv (structure hypothesis per setting)",
     ]
 
     findings: list[str] = []
@@ -1113,14 +1180,40 @@ def write_climb_progress_md() -> Path:
         "新方法（contrastive / mixup / SWA / label smoothing 等）多数尚未落地代码",
         "FULL 超过 STHGCN 仍缺；Acc@5 / NDCG@5 明显落后于 Acc@1",
         "Osaka / 其他城市本调度器不碰；跨城迁移证据仍缺",
-        "删除 setting 目录后，细节只能靠 climb_history.csv + schedule_log.csv",
+        "删除 setting 目录后，细节靠 climb_history.csv + climb_history_xattn.csv + schedule_log.csv",
     ]
+
+    # t444u: xattn-series board reads the small sidecar only (not the full main table).
+    xattn_rows: list[dict] = []
+    if CLIMB_HISTORY_XATTN.is_file():
+        with CLIMB_HISTORY_XATTN.open(encoding="utf-8", newline="") as handle:
+            xattn_rows = list(csv.DictReader(handle))
+    xattn_ok = [
+        r
+        for r in xattn_rows
+        if (r.get("status") or "") == "ok"
+        and ((r.get("protocol") or "sthgcn") in {"", "sthgcn"})
+        and _f("test_acc@1", r) is not None
+    ]
+    xattn_by: dict[str, dict] = {}
+    for r in xattn_ok:
+        s = r.get("setting") or ""
+        if not s:
+            continue
+        prev = xattn_by.get(s)
+        if prev is None or (r.get("timestamp") or "") >= (prev.get("timestamp") or ""):
+            xattn_by[s] = r
+    xattn_ranked = sorted(
+        xattn_by.values(),
+        key=lambda r: (_f("test_acc@1", r) or 0.0),
+        reverse=True,
+    )
 
     now = datetime.now(TOKYO).strftime("%Y-%m-%d %H:%M Asia/Tokyo")
     lines = [
         "# Beijing climb progress",
         "",
-        f"_Updated: {now}. Source: `results/beijing/climb_history.csv`. Not pushed to git._",
+        f"_Updated: {now}. Sources: `climb_history.csv` (full) + `climb_history_xattn.csv` (xattn series). Not pushed to git._",
         "",
         "## Targets",
         "",
@@ -1133,6 +1226,7 @@ def write_climb_progress_md() -> Path:
         f"- running ({len(live)}): {', '.join(f'`{s}`' for s in sorted(live)[:20]) or '—'}",
         f"- queue length: **{q_n}**",
         f"- climb_history ok settings: **{len(by_setting)}**; error rows: **{len(err_rows)}**",
+        f"- climb_history_xattn ok settings: **{len(xattn_by)}** (sidecar rows={len(xattn_rows)})",
         "",
         "## Strategy in use",
         "",
@@ -1162,6 +1256,28 @@ def write_climb_progress_md() -> Path:
             f"{rel(a1, STHGCN['acc1'])} | {rel(a5, STHGCN['acc5'])} | {rel(n5, STHGCN['ndcg5'])} |"
         )
     if not ranked:
+        lines.append("| — | — | — | — | — | — | — |")
+
+    lines.extend(
+        [
+            "",
+            "## XAttn series (from `climb_history_xattn.csv` only)",
+            "",
+            "Rule: setting name contains `seqsyn` / `xattn` / `xattnpure`, or "
+            "`xov-`+`xattnpure`, or config `synergy_seq_mode=xattn` / `synergy_seq_pure`.",
+            "Main `climb_history.csv` still keeps every row; this sidecar is the fast board.",
+            "",
+            "| setting | Acc@1 | Acc@5 | NDCG@5 | %Acc@1 | %Acc@5 | %NDCG@5 |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for r in xattn_ranked[:20]:
+        a1, a5, n5 = _f("test_acc@1", r), _f("test_acc@5", r), _f("test_ndcg@5", r)
+        lines.append(
+            f"| {r.get('setting')} | {fmt(a1)} | {fmt(a5)} | {fmt(n5)} | "
+            f"{rel(a1, STHGCN['acc1'])} | {rel(a5, STHGCN['acc5'])} | {rel(n5, STHGCN['ndcg5'])} |"
+        )
+    if not xattn_ranked:
         lines.append("| — | — | — | — | — | — | — |")
 
     PROGRESS_MD.parent.mkdir(parents=True, exist_ok=True)
@@ -1402,17 +1518,30 @@ def fill_once(state: dict) -> None:
     maybe_write_climb_progress()
     running = running_settings()
     counts = gpu_job_counts()
-    # Keep method queue fat whenever seats are free or queue thin.
-    if len(state.get("queue") or []) < QUEUE_FLOOR or any(
-        counts.get(g, 0) < MAX_SURD_JOBS_PER_GPU for g in GPUS
-    ):
-        ensure_queue(state)
+    # Design-focused refill: only when free seats exceed queued candidates + buffer.
+    free = sum(max(0, MAX_SURD_JOBS_PER_GPU - counts.get(g, 0)) for g in GPUS)
+    qn = len(state.get("queue") or [])
+    if qn < min(QUEUE_HARD_CAP, free + QUEUE_BUFFER):
+        ensure_queue(state, design_focused=True)
     log(f"seats {counts} running={sorted(running)} q_n={len(state.get('queue') or [])}")
-    state["queue"] = [
-        s
-        for s in state["queue"]
-        if not protocol_ok(s) and not is_seed_scan_setting(s) and s not in running
-    ]
+    xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
+    try:
+        from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+    except Exception:
+        _ctrl = "bjt-xattn-pure-magbal-v1"
+    control = _ctrl
+
+    def _keep_queued(s: str) -> bool:
+        if not isinstance(s, str) or is_seed_scan_setting(s) or s in running:
+            return False
+        # Keep pure-xattn对照 even if a prior abort marked protocol_ok.
+        if xattn_only and s == control and setting_yaml(control).is_file():
+            return True
+        return not protocol_ok(s)
+
+    state["queue"] = [s for s in state["queue"] if _keep_queued(s)]
+    if xattn_only and setting_yaml(control).is_file() and control not in running:
+        state["queue"] = [control] + [s for s in state["queue"] if s != control]
 
     if USE_SEAT_WORKERS:
         started = ensure_seat_workers()

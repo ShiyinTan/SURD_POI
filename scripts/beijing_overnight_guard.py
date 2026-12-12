@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Beijing overnight anti-idle guard until 2026-12-11 08:00 JST.
+"""Beijing overnight anti-idle guard until 2026-12-12 08:00 JST.
 
 - Keep exactly one queue_scheduler alive (restart on crash / stale heartbeat)
-- Keep method-only queue >= QUEUE_FLOOR via autogen (seed fixed at 0; no multiseed)
+- Design-focused queue: only top-up when free seats need candidates (small buffer)
 - Seat workers (USE_SEAT_WORKERS) own GPU fill; do NOT call fill_once/--run-one
 - Independent of agent turns; safe under nohup / cron
 """
@@ -32,7 +32,9 @@ SCHED_PID = RESULTS / "queue_scheduler.pid"
 SCHED_HB = RESULTS / "queue_scheduler.heartbeat"
 STOP = RESULTS / "OVERNIGHT_GUARD_STOP"
 DEADLINE = datetime(2026, 12, 12, 8, 0, 0, tzinfo=JST)
-QUEUE_FLOOR = 240
+# t447u: no fat floor. Target ≈ free seats + small buffer; never bulk-fill.
+QUEUE_BUFFER = 4
+QUEUE_HARD_CAP = 24
 SCHED_STALE_SEC = 90
 LOOP_SEC = 8
 LEAD_FALLBACK = "bjt-1p0em5-lr-0p0028"
@@ -173,7 +175,7 @@ def start_scheduler() -> None:
 
 
 def ensure_autogen_and_queue() -> None:
-    """Method-only queue top-up. No multiseed. No fill_once (seat workers fill)."""
+    """Design-focused top-up: only when free seats need candidates. No fat floor."""
     from importlib.util import module_from_spec, spec_from_file_location
 
     try:
@@ -181,6 +183,7 @@ def ensure_autogen_and_queue() -> None:
             DEFAULT_LEAD,
             generate_never_dry,
             pick_lead,
+            write_design_gaps,
         )
 
         lead = pick_lead("train")
@@ -196,6 +199,7 @@ def ensure_autogen_and_queue() -> None:
         lead_name = LEAD_FALLBACK
         DEFAULT_LEAD["train"] = lead_name
         gen = generate_batch
+        write_design_gaps = None  # type: ignore[assignment]
 
     spec = spec_from_file_location("bjq", "scripts/beijing_queue_scheduler.py")
     bjq = module_from_spec(spec)
@@ -210,23 +214,90 @@ def ensure_autogen_and_queue() -> None:
         state["queue"] = q_clean
         bjq.save_state(state)
 
+    counts = bjq.gpu_job_counts()
+    free_seats = sum(
+        max(0, bjq.MAX_SURD_JOBS_PER_GPU - counts.get(g, 0)) for g in getattr(bjq, "GPUS", (0, 1, 2, 3))
+    )
+    target = min(QUEUE_HARD_CAP, free_seats + QUEUE_BUFFER)
     qn = len(state.get("queue") or [])
-    if qn < QUEUE_FLOOR:
-        need = max(QUEUE_FLOOR - qn + 40, 48)
-        created = gen(group="train", max_new=need)
-        # Drop seeds if any generator still emits them
+
+    # Cap an already-fat queue (legacy 240-era); prefer designed stable overlays.
+    if qn > QUEUE_HARD_CAP:
+        try:
+            from scripts.beijing_climb_autogen import list_designed_pending
+
+            designed = list_designed_pending(group="train", max_n=QUEUE_HARD_CAP)
+        except Exception:
+            designed = []
+        try:
+            from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+        except Exception:
+            _ctrl = "bjt-xattn-pure-magbal-v1"
+        control = _ctrl
+        q = list(state.get("queue") or [])
+        head = [control] if control in q or (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []
+        merged: list[str] = []
+        for s in head + designed + q:
+            if s not in merged:
+                merged.append(s)
+            if len(merged) >= QUEUE_HARD_CAP:
+                break
+        state["queue"] = merged
+        bjq.save_state(state)
+        log(f"trimmed fat queue {qn} -> {len(state['queue'])} (hard_cap={QUEUE_HARD_CAP})")
+        qn = len(state["queue"])
+
+    if qn < target:
+        need = min(QUEUE_HARD_CAP - qn, max(0, target - qn))
+        created = gen(group="train", max_new=need) if need > 0 else []
         created = [s for s in created if not bjq.is_seed_scan_setting(s)]
-        log(f"autogen created={len(created)} queue_before={qn}")
+        log(
+            f"autogen created={len(created)} queue_before={qn} "
+            f"free_seats={free_seats} target={target} need={need}"
+        )
+        if need > 0 and len(created) < need and write_design_gaps:
+            try:
+                write_design_gaps(
+                    missing=need - len(created),
+                    note="autogen could not invent more designed overlays; need new structure ideas",
+                )
+            except Exception as exc:
+                log(f"write_design_gaps err {exc!r}")
         q = list(state.get("queue") or [])
         front = [s for s in created if s not in q]
-        state["queue"] = front + q
+        xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
+        if xattn_only:
+            try:
+                from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
+            except Exception:
+                _ctrl = "bjt-xattn-pure-magbal-v1"
+            control = _ctrl
+            rest = [s for s in (q + front) if s != control]
+            head = [control] if (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []
+            seen: set[str] = set()
+            deduped: list[str] = []
+            for s in head + rest:
+                if s in seen:
+                    continue
+                seen.add(s)
+                deduped.append(s)
+            state["queue"] = deduped[:QUEUE_HARD_CAP]
+        else:
+            state["queue"] = (front + q)[:QUEUE_HARD_CAP]
         bjq.save_state(state)
+    elif free_seats > 0 and qn == 0 and write_design_gaps:
+        try:
+            write_design_gaps(
+                missing=free_seats,
+                note="queue empty while seats free — waiting for new designed settings",
+            )
+        except Exception as exc:
+            log(f"write_design_gaps err {exc!r}")
 
     state = bjq.load_state()
-    bjq.ensure_queue(state)
-    # IMPORTANT: do not call fill_once — resident seat workers claim tasks.
+    # Design-focused: do not disk-flood; only reconcile existing queue + seat workers.
+    bjq.ensure_queue(state, design_focused=True)
     bjq.save_state(state)
-    # Keep seat workers alive if master missed them
     if getattr(bjq, "USE_SEAT_WORKERS", False):
         try:
             started = bjq.ensure_seat_workers()
@@ -239,9 +310,11 @@ def ensure_autogen_and_queue() -> None:
     running = bjq.running_settings()
     seed_live = sum(1 for s in running if bjq.is_seed_scan_setting(s))
     short = [g for g, c in counts.items() if c < bjq.MAX_SURD_JOBS_PER_GPU]
+    free_seats = sum(max(0, bjq.MAX_SURD_JOBS_PER_GPU - counts.get(g, 0)) for g in getattr(bjq, "GPUS", (0, 1, 2, 3)))
     log(
         f"seats={counts} running_n={len(running)} seed_live={seed_live} "
-        f"queue_n={len(state.get('queue') or [])} short={short} "
+        f"queue_n={len(state.get('queue') or [])} free={free_seats} "
+        f"target~{min(QUEUE_HARD_CAP, free_seats + QUEUE_BUFFER)} short={short} "
         f"masters={len(scheduler_masters())} seats_w={len(pgrep_pat('beijing_seat_worker.py'))}"
     )
 
@@ -300,7 +373,10 @@ def write_morning_summary() -> None:
 def main() -> int:
     RESULTS.mkdir(parents=True, exist_ok=True)
     write_hb()
-    log(f"guard start pid={os.getpid()} deadline={DEADLINE.isoformat()} floor={QUEUE_FLOOR}")
+    log(
+        f"guard start pid={os.getpid()} deadline={DEADLINE.isoformat()} "
+        f"buffer={QUEUE_BUFFER} hard_cap={QUEUE_HARD_CAP} (no fat floor)"
+    )
     while True:
         write_hb()
         if STOP.is_file():

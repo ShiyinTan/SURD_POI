@@ -95,6 +95,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         store = load_snapshot_dir(cfg["snapshot_dir"])
         snapshot_text = dumps_manifest(store)
     model = build_recommender(cfg, vocab, store).to(device)
+    if hasattr(model, "attach_surd_prior"):
+        model.attach_surd_prior(prior)
     decoder = PriorDecoder(model.widths[0], len(MULTIS)).to(device)
     if model.candidate_signals is not None and bool(cfg.get("freeze_signal_scales", False)):
         for param in model.candidate_signals.parameters():
