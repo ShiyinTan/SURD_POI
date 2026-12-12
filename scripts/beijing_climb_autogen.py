@@ -22,8 +22,9 @@ CFG = ROOT / "configs" / "beijing"
 RESULTS = ROOT / "results" / "beijing"
 CLIMB = RESULTS / "climb_history.csv"
 CLIMB_XATTN = RESULTS / "climb_history_xattn.csv"
-DESIGN_INTENTS = RESULTS / "design_intents.csv"
-DESIGN_GAPS = RESULTS / "design_gaps.md"
+SCHED = ROOT / "results" / "scheduler" / "beijing"
+DESIGN_INTENTS = SCHED / "design_intents.csv"
+DESIGN_GAPS = SCHED / "design_gaps.md"
 DESIGN_INTENT_COLUMNS = ("timestamp", "setting", "family", "intent")
 STHGCN = (0.453, 0.640, 0.552)
 
@@ -1035,8 +1036,8 @@ XATTN_STRATEGY_OVERLAYS: list[tuple[str, dict[str, str], str, str]] = _xattn_str
 
 
 def record_design_intent(setting: str, family: str, intent: str) -> None:
-    """Append one structure-hypothesis row to results/beijing/design_intents.csv."""
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    """Append one structure-hypothesis row to results/scheduler/beijing/design_intents.csv."""
+    SCHED.mkdir(parents=True, exist_ok=True)
     write_header = not DESIGN_INTENTS.is_file() or DESIGN_INTENTS.stat().st_size == 0
     with DESIGN_INTENTS.open("a", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(DESIGN_INTENT_COLUMNS))
@@ -1054,7 +1055,7 @@ def record_design_intent(setting: str, family: str, intent: str) -> None:
 
 def write_design_gaps(*, missing: int, note: str) -> Path:
     """Record that seats may idle because designed candidates ran out."""
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     lines = [
         "# Beijing design gaps",
         "",
