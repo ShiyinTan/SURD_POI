@@ -836,7 +836,7 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
         try:
             from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
         except Exception:
-            _ctrl = "bjt-xattn-pure-magbal-v1"
+            _ctrl = "bjt-xattn-pure-magbal-surdmoe-v1"
         control = _ctrl
         live = running_settings()
         head = []
@@ -1528,7 +1528,7 @@ def fill_once(state: dict) -> None:
     try:
         from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
     except Exception:
-        _ctrl = "bjt-xattn-pure-magbal-v1"
+        _ctrl = "bjt-xattn-pure-magbal-surdmoe-v1"
     control = _ctrl
 
     def _keep_queued(s: str) -> bool:

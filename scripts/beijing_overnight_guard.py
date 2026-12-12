@@ -232,7 +232,7 @@ def ensure_autogen_and_queue() -> None:
         try:
             from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
         except Exception:
-            _ctrl = "bjt-xattn-pure-magbal-v1"
+            _ctrl = "bjt-xattn-pure-magbal-surdmoe-v1"
         control = _ctrl
         q = list(state.get("queue") or [])
         head = [control] if control in q or (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []
@@ -270,7 +270,7 @@ def ensure_autogen_and_queue() -> None:
             try:
                 from scripts.beijing_climb_autogen import XATTN_PURE_CONTROL as _ctrl
             except Exception:
-                _ctrl = "bjt-xattn-pure-magbal-v1"
+                _ctrl = "bjt-xattn-pure-magbal-surdmoe-v1"
             control = _ctrl
             rest = [s for s in (q + front) if s != control]
             head = [control] if (ROOT / "configs" / "beijing" / f"{control}.yaml").is_file() else []

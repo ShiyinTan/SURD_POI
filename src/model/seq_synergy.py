@@ -333,7 +333,11 @@ class SurdBlockGate(nn.Module):
         gates = torch.cat([shares[:, :1], u, multi], dim=-1).clamp_min(EPS)
         return gates.log()
 
-    def forward(self, pieces: list[torch.Tensor]) -> list[torch.Tensor]:
+    def forward(
+        self,
+        pieces: list[torch.Tensor],
+        teacher_rows: torch.Tensor | None = None,
+    ) -> list[torch.Tensor]:
         mode = self.mode
         if mode in {"", "none", "off", "false"}:
             return pieces
@@ -349,13 +353,21 @@ class SurdBlockGate(nn.Module):
                 # Fallback: uniform until attach_surd_prior fills the buffer.
                 weights = self._normalize(torch.zeros(pieces[0].shape[0], self.n_blocks, device=pieces[0].device))
             else:
-                u = row[:4]
-                r = row[4 : 4 + len(MULTIS)]
-                s = row[4 + len(MULTIS) :]
-                multi = r + s
-                base = r.sum().clamp_min(EPS)
-                gates = torch.cat([base.view(1), u, multi], dim=0).clamp_min(EPS)
+                from src.model.surd_inject import teacher_row_to_block_gates
+
+                gates = teacher_row_to_block_gates(row).clamp_min(EPS)
                 weights = self._normalize(gates.log()).expand(pieces[0].shape[0], -1)
+        elif mode in {"teacher_hist", "hist_teacher", "surd_hist"}:
+            # Per-sample gates from mean history-POI teacher (passed in); never uses label y.
+            if teacher_rows is None or teacher_rows.numel() == 0:
+                weights = self._normalize(
+                    torch.zeros(pieces[0].shape[0], self.n_blocks, device=pieces[0].device)
+                )
+            else:
+                from src.model.surd_inject import teacher_row_to_block_gates
+
+                gates = teacher_row_to_block_gates(teacher_rows).clamp_min(EPS)
+                weights = self._normalize(gates.log())
         else:
             raise ValueError(f"unknown surd_block_gate_mode: {mode}")
         # Rescale so mean gate ≈ 1 keeps logit scale comparable.

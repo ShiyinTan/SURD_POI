@@ -1080,9 +1080,11 @@ def is_xattn_pure_climb_setting(setting: str) -> bool:
     """
     name = (setting or "").lower()
     if name in (
+        "bjt-xattn-pure-magbal-surdmoe-v1",
         "bjt-xattn-pure-magbal-v1",
         "bjt-xattn-pure-nomagbal-v1",
         "bjt-xattn-pure-base-v1",
+        "bjc-xattn-pure-magbal-surdmoe-v1",
         "bjc-xattn-pure-magbal-v1",
         "bjc-xattn-pure-nomagbal-v1",
         "bjc-xattn-pure-base-v1",
@@ -1090,6 +1092,7 @@ def is_xattn_pure_climb_setting(setting: str) -> bool:
         return True
     if name.endswith(
         (
+            "-xattn-pure-magbal-surdmoe-v1",
             "-xattn-pure-magbal-v1",
             "-xattn-pure-nomagbal-v1",
             "-xattn-pure-base-v1",

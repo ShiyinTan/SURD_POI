@@ -437,14 +437,29 @@ SEQ_SYNERGY_RECIPES: list[tuple[str, dict[str, str]]] = [
 XATTN_MAGBAL_OVERRIDES: dict[str, str] = {
     "signal_scale_init": "0.1",
 }
+# t458u default strategy: dense SURD MoE (sample+candidate), no top-k / LB / z-loss.
+XATTN_SURDMOE_OVERRIDES: dict[str, str] = {
+    "surd_moe_mode": "both",
+    "surd_moe_temp": "1.0",
+    "surd_moe_pool": "mean",
+    "surd_moe_hidden": "32",
+    "surd_moe_lb_weight": "0.0",
+    "surd_moe_zloss_weight": "0.0",
+}
 
 
-def _pure_xattn_base(user_dim: int = 32, *, with_magbal: bool = True) -> dict[str, str]:
-    """t441u/t450u skeleton: mean readout, N=32, pure xattn, uniform16, idim=16.
+def _pure_xattn_base(
+    user_dim: int = 32,
+    *,
+    with_magbal: bool = True,
+    with_surd_moe: bool = False,
+) -> dict[str, str]:
+    """t441u/t458u skeleton: mean readout, N=32, pure xattn, uniform16, idim=16.
 
     Explicit control defaults (also the off-state for overlays):
     sum KV, causal on, heads=2, type emb on, post_ffn off, gate none, drop 0.
-    t450u: with_magbal=True pins magbal-a01 (signal_scale_init=0.1) on xattn bases only.
+    t450u: with_magbal pins magbal-a01 (signal_scale_init=0.1) on xattn bases only.
+    t458u: with_surd_moe pins dense sample+cand MoE (city.yaml still none).
     """
     from src.model.blocks import UNIFORM16_HISTORY_WIDTHS
 
@@ -466,6 +481,7 @@ def _pure_xattn_base(user_dim: int = 32, *, with_magbal: bool = True) -> dict[st
         "synergy_seq_post_ffn": "false",
         "synergy_seq_dropout": "0.0",
         "surd_block_gate_mode": "none",
+        "surd_moe_mode": "none",
         "seed": "0",
     }
     if with_magbal:
@@ -473,11 +489,15 @@ def _pure_xattn_base(user_dim: int = 32, *, with_magbal: bool = True) -> dict[st
     else:
         # Explicit default (city.yaml) so overlays cannot inherit a stale 0.1.
         out["signal_scale_init"] = "1.0"
+    if with_surd_moe:
+        out.update(XATTN_SURDMOE_OVERRIDES)
     return out
 
 
-# Canonical control: pure xattn + magbal-a01. Ablation: same skeleton without magbal.
-XATTN_PURE_CONTROL = "bjt-xattn-pure-magbal-v1"
+# Canonical control (t458u): pure xattn + magbal-a01 + dense SURD MoE (sample+cand).
+XATTN_PURE_CONTROL = "bjt-xattn-pure-magbal-surdmoe-v1"
+# Ablations: magbal without SURD MoE; skeleton without magbal (and without MoE).
+XATTN_PURE_MAGBAL = "bjt-xattn-pure-magbal-v1"
 XATTN_PURE_NOMAGBAL = "bjt-xattn-pure-nomagbal-v1"
 # Legacy name kept for history matching / climb_history_xattn filters.
 XATTN_PURE_CONTROL_LEGACY = "bjt-xattn-pure-base-v1"
@@ -565,6 +585,60 @@ def _xattn_strategy_overlays() -> list[tuple[str, dict[str, str], str, str]]:
             },
             "软TopK",
             "Soft embed top-k on POI transitions (on magbal-a01 base)",
+        ),
+        # --- t455u: optional extras (not in default base) ---
+        (
+            "xov-surd-candbias-v1",
+            {"use_surd_cand_bias": "true", "surd_cand_bias_hidden": "32"},
+            "量级平衡",
+            "Extra candidate SURD MLP bias on top of dense MoE base",
+        ),
+        (
+            "xov-surd-histtoken-v1",
+            {
+                "use_surd_hist_token": "true",
+                "surd_hist_token_hidden": "32",
+                "surd_hist_token_targets": "p",
+            },
+            "序列Synergy",
+            "Extra history-step SURD→P token add on MoE base",
+        ),
+        (
+            "xov-surdmoe-sample-v1",
+            {"surd_moe_mode": "sample"},
+            "序列Synergy",
+            "ABLATION vs both: dense SURD MoE sample-side only (history pool → 16 experts)",
+        ),
+        (
+            "xov-surdmoe-cand-v1",
+            {"surd_moe_mode": "candidate"},
+            "序列Synergy",
+            "ABLATION vs both: dense SURD MoE candidate-side only (per-POI ω on block dots)",
+        ),
+        # --- t455u: optional rec losses on MoE base (not default) ---
+        (
+            "xov-recloss-bpr-v1",
+            {"rec_loss_mode": "bpr", "rec_n_neg": "64"},
+            "Logits公式",
+            "Sampled BPR on MoE base: pairwise rank proxy; Acc@1 needs top-1 sharpness",
+        ),
+        (
+            "xov-recloss-ss-v1",
+            {"rec_loss_mode": "sampled_softmax", "rec_n_neg": "128", "logit_temp": "0.5"},
+            "Logits公式",
+            "Sampled-softmax on MoE base: local CE over pos+128 negs T=0.5",
+        ),
+        (
+            "xov-recloss-margin-v1",
+            {"rec_loss_mode": "margin", "rec_n_neg": "64", "rec_margin": "0.5"},
+            "Logits公式",
+            "Pairwise hinge on MoE base: margin=0.5 / 64 negs",
+        ),
+        (
+            "xov-recloss-cebpr-v1",
+            {"rec_loss_mode": "ce_bpr", "rec_mix_alpha": "0.3", "rec_n_neg": "64"},
+            "Logits公式",
+            "CE+BPR mix α=0.3 on MoE base: keep Acc@1 CE + pairwise push",
         ),
     ):
         out.append((tag, ov, fam, intent))
@@ -1262,8 +1336,8 @@ def _parent_kv_for_xattn(group: str = "train") -> tuple[dict[str, str], str]:
 
 
 def ensure_xattn_pure_control(group: str = "train") -> str | None:
-    """Write the magbal-a01 pure-xattn control (t450u)."""
-    name = XATTN_PURE_CONTROL if group == "train" else "bjc-xattn-pure-magbal-v1"
+    """Write magbal-a01 + dense SURD MoE (sample+cand) control (t458u)."""
+    name = XATTN_PURE_CONTROL if group == "train" else "bjc-xattn-pure-magbal-surdmoe-v1"
     if (CFG / f"{name}.yaml").is_file():
         return name
     base_kv, parent = _parent_kv_for_xattn(group)
@@ -1271,14 +1345,19 @@ def ensure_xattn_pure_control(group: str = "train") -> str | None:
         return None
     ud = int(float(base_kv.get("user_dim") or 32))
     note = (
-        f"t450u pure-xattn+magbal-a01 control (mean/N=32/uniform16/no-prod, "
-        f"signal_scale_init=0.1) on parent {parent}; seed=0"
+        f"t458u pure-xattn+magbal+dense-surdmoe control "
+        f"(surd_moe_mode=both, τ=1, pool=mean) on parent {parent}; seed=0"
     )
     intent = (
-        "pure-xattn + magbal-a01 (signal_scale_init=0.1): shrink Σαf vs qWᵀ; "
-        "best magbal Acc@1=0.4432 on knn lead; baseline for all xov overlays"
+        "DEFAULT xattn strategy: magbal-a01 (scale=0.1) + dense SURD MoE both "
+        "(sample hist-pool + candidate block gates, ω=16·softmax, no top-k)"
     )
-    if _write(name, base_kv, _pure_xattn_base(user_dim=ud, with_magbal=True), f"INTENT: {intent}; {note}"):
+    if _write(
+        name,
+        base_kv,
+        _pure_xattn_base(user_dim=ud, with_magbal=True, with_surd_moe=True),
+        f"INTENT: {intent}; {note}",
+    ):
         try:
             record_design_intent(name, "序列Synergy", intent)
         except OSError:
@@ -1289,8 +1368,38 @@ def ensure_xattn_pure_control(group: str = "train") -> str | None:
     return None
 
 
+def ensure_xattn_magbal_ablation(group: str = "train") -> str | None:
+    """Ablation: magbal-a01 without SURD MoE gate."""
+    name = XATTN_PURE_MAGBAL if group == "train" else "bjc-xattn-pure-magbal-v1"
+    if (CFG / f"{name}.yaml").is_file():
+        return name
+    base_kv, parent = _parent_kv_for_xattn(group)
+    if not base_kv:
+        return None
+    ud = int(float(base_kv.get("user_dim") or 32))
+    intent = (
+        "ABLATION: magbal-a01 without SURD MoE (surd_moe_mode=none) — "
+        "isolate dense MoE contribution vs magbal-surdmoe control"
+    )
+    note = f"t458u magbal-only ablation on parent {parent}; seed=0"
+    if _write(
+        name,
+        base_kv,
+        _pure_xattn_base(user_dim=ud, with_magbal=True, with_surd_moe=False),
+        f"INTENT: {intent}; {note}",
+    ):
+        try:
+            record_design_intent(name, "量级平衡", intent)
+        except OSError:
+            pass
+        return name
+    if (CFG / f"{name}.yaml").is_file():
+        return name
+    return None
+
+
 def ensure_xattn_nomagbal_ablation(group: str = "train") -> str | None:
-    """Single ablation: same pure-xattn skeleton without magbal (signal_scale_init=1.0)."""
+    """Ablation: pure-xattn skeleton without magbal and without SURD MoE."""
     name = XATTN_PURE_NOMAGBAL if group == "train" else "bjc-xattn-pure-nomagbal-v1"
     if (CFG / f"{name}.yaml").is_file():
         return name
@@ -1299,14 +1408,14 @@ def ensure_xattn_nomagbal_ablation(group: str = "train") -> str | None:
         return None
     ud = int(float(base_kv.get("user_dim") or 32))
     intent = (
-        "ABLATION: pure-xattn without magbal (signal_scale_init=1.0) — "
-        "isolate magbal-a01 contribution vs magbal control"
+        "ABLATION: pure-xattn without magbal and without SURD MoE "
+        "(signal_scale_init=1.0, surd_moe_mode=none)"
     )
-    note = f"t450u nomagbal ablation on parent {parent}; seed=0"
+    note = f"t450u/t458u nomagbal ablation on parent {parent}; seed=0"
     if _write(
         name,
         base_kv,
-        _pure_xattn_base(user_dim=ud, with_magbal=False),
+        _pure_xattn_base(user_dim=ud, with_magbal=False, with_surd_moe=False),
         f"INTENT: {intent}; {note}",
     ):
         try:
@@ -1320,7 +1429,7 @@ def ensure_xattn_nomagbal_ablation(group: str = "train") -> str | None:
 
 
 def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> list[str]:
-    """t450u: magbal control first, designed overlays, one nomagbal ablation."""
+    """t458u: surdmoe control first, overlays, magbal + nomagbal ablations."""
     created: list[str] = []
     control = ensure_xattn_pure_control(group=group)
     if not control:
@@ -1341,15 +1450,16 @@ def generate_seq_synergy_pure_batch(group: str = "train", max_new: int = 80) -> 
     for tag, overrides, fam, intent in XATTN_STRATEGY_OVERLAYS:
         if len(created) >= max_new:
             break
-        # Pin magbal skeleton; overlay only the strategy keys.
-        pinned = dict(_pure_xattn_base(user_dim=ud, with_magbal=True))
+        # Pin magbal+surdmoe skeleton; overlay only the strategy keys.
+        pinned = dict(_pure_xattn_base(user_dim=ud, with_magbal=True, with_surd_moe=True))
         pinned.update(overrides)
-        # Stable tag (no -wHHMMSS) so re-runs do not invent duplicate grids.
         name = _try_write_overlay(prefix, base, tag, pinned, fam, intent=intent)
         if name:
             created.append(name)
-    if len(created) < max_new:
-        abl = ensure_xattn_nomagbal_ablation(group=group)
+    for ensure in (ensure_xattn_magbal_ablation, ensure_xattn_nomagbal_ablation):
+        if len(created) >= max_new:
+            break
+        abl = ensure(group=group)
         if abl and abl not in created:
             created.append(abl)
     return created[:max_new]
@@ -1487,6 +1597,7 @@ def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
     stable: list[str] = []
     timed: list[str] = []
     for pattern in (
+        "bjt-m-xattnpuremagbalsurdmoev1-xov-*.yaml",
         "bjt-m-xattnpuremagbalv1-xov-*.yaml",
         "bjt-m-xattnpurebasev1-xov-*.yaml",
     ):
@@ -1508,9 +1619,12 @@ def list_designed_pending(group: str = "train", max_n: int = 24) -> list[str]:
         if len(out) >= max_n:
             break
     # Single nomagbal ablation near the end of the designed set (if present).
-    abl = XATTN_PURE_NOMAGBAL if group == "train" else "bjc-xattn-pure-nomagbal-v1"
-    if len(out) < max_n and (CFG / f"{abl}.yaml").is_file() and abl not in out:
-        out.append(abl)
+    for abl in (
+        XATTN_PURE_MAGBAL if group == "train" else "bjc-xattn-pure-magbal-v1",
+        XATTN_PURE_NOMAGBAL if group == "train" else "bjc-xattn-pure-nomagbal-v1",
+    ):
+        if len(out) < max_n and (CFG / f"{abl}.yaml").is_file() and abl not in out:
+            out.append(abl)
     return out[:max_n]
 
 

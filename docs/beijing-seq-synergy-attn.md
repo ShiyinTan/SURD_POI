@@ -102,3 +102,23 @@ STHGCN Acc@1 = **0.453**。队头 80×`seqsyn-*`；座位 **12/12**。
 | 继承 | 所有 `xov-*` 从 magbal 底座写出，默认带 `signal_scale_init=0.1` |
 
 意图：把 \(\Sigma\alpha f\) 相对 \(qW^\top\) 压一个数量级，避免信号通路淹没 query。
+
+---
+
+## t458u：xattn 默认 = magbal + 稠密 SURD MoE
+
+**对照底座** `bjt-xattn-pure-magbal-surdmoe-v1`（仅 setting 打开；`city.yaml` 仍 `surd_moe_mode=none`）。
+
+| 键 | 默认底座值 | 含义 |
+|---|---|---|
+| `signal_scale_init` | `0.1` | magbal-a01 |
+| `surd_moe_mode` | `both` | 样本侧池化 + 候选侧块门控 |
+| `surd_moe_temp` | `1.0` | \(\omega=16\cdot\mathrm{softmax}(z/\tau)\) |
+| `surd_moe_pool` | `mean` | 历史有效步 mean（可 `attn`） |
+| `surd_moe_lb_weight` | `0` | 稠密下默认关 |
+| `surd_moe_zloss_weight` | `0` | 默认关 |
+| `rec_loss_mode` | `ce` | 全词表 CE；BPR 等仅作 xov 实验 |
+
+消融：`bjt-xattn-pure-magbal-v1`（无 MoE）、`bjt-xattn-pure-nomagbal-v1`。
+
+Teacher \(T\in\mathbb{R}^{V\times 26}\) 仅由 train、`target_time < prior_cutoff` 统计（无 val/test 泄漏）。

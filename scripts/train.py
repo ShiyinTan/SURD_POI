@@ -201,6 +201,11 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
                 soft_hard_neg_temp=soft_hard_neg_temp,
                 poi_to_cat=poi_to_cat,
                 poi_to_loc=poi_to_loc,
+                rec_loss_mode=str(cfg.get("rec_loss_mode", "ce") or "ce"),
+                rec_n_neg=int(cfg.get("rec_n_neg", 64) or 64),
+                rec_margin=float(cfg.get("rec_margin", 0.5) or 0.5),
+                rec_mix_alpha=float(cfg.get("rec_mix_alpha", 0.3) or 0.3),
+                rec_focal_gamma=float(cfg.get("rec_focal_gamma", 2.0) or 2.0),
             )
             if not torch.isfinite(loss):
                 raise RuntimeError(f"non-finite loss at epoch {epoch} step {steps}")
