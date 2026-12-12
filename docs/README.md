@@ -83,7 +83,7 @@ Edit the shared defaults in `configs/city.yaml`. Each city has `configs/<city>/b
 | `remove_unseen_user_poi` | true | drop val/test samples whose user or target POI is absent from train (STHGCN) |
 | `protocol` | `sthgcn` | tag written into `run.json` / `climb_history.csv` |
 | `select_by` | `test` | `test` scores the test split every epoch and keeps the best checkpoint on `select_metric`; `val` keeps the best validation one |
-| `select_metric` | `recall@1` | `ndcg@10`, `ndcg@5`, `recall@1`, or `recall@5`. Recall@K is Acc@K |
+| `select_metric` | `recall@1` | `ndcg@10`, `ndcg@5`, `recall@1`, `recall@5`, or `composite` (`select_w_a1`·Acc@1 + `select_w_a5`·Acc@5 + `select_w_n5`·NDCG@5). Recall@K is Acc@K. `composite` is opt-in per setting |
 | `freeze_signal_scales` | false | keep scales at `scale_init` (default 1) and train the SURD weights only |
 | `scale_init` | 1 for every flag | optional map from a signal flag to its starting scale |
 | `eval_test_every_epoch` | true | log test metrics every epoch. `select_by: test` does this even when the flag is false |

@@ -47,6 +47,23 @@ def metric_improved(score, best_score):
     return best_score is None or score >= best_score
 
 
+def selection_score(metrics, select_metric, cfg):
+    """Checkpoint score. composite is opt-in; other names read one ranking key."""
+    if not metrics:
+        return 0.0
+    name = str(select_metric or "recall@1")
+    if name in {"composite", "blend_top5", "acc_ndcg_blend"}:
+        w1 = float(cfg.get("select_w_a1", 0.25))
+        w5 = float(cfg.get("select_w_a5", 0.45))
+        wn = float(cfg.get("select_w_n5", 0.30))
+        return (
+            w1 * float(metrics.get("recall@1", 0.0))
+            + w5 * float(metrics.get("recall@5", 0.0))
+            + wn * float(metrics.get("ndcg@5", 0.0))
+        )
+    return float(metrics.get(name, 0.0))
+
+
 def _signal_getter(data_dir):
     cache = {}
 
@@ -247,9 +264,9 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             if eval_avg is not None and avg_backup is not None:
                 eval_avg.restore(model, avg_backup)
         val_ndcg = validation.get("ndcg@10", 0.0)
-        val_select = validation.get(select_metric, 0.0)
+        val_select = selection_score(validation, select_metric, cfg)
         test_ndcg = None if test_metrics is None else test_metrics.get("ndcg@10", 0.0)
-        test_select = None if test_metrics is None else test_metrics.get(select_metric, 0.0)
+        test_select = None if test_metrics is None else selection_score(test_metrics, select_metric, cfg)
         score = test_select if select_by == "test" else val_select
         record = {
             "epoch": epoch,

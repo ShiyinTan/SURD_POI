@@ -159,9 +159,67 @@ def recommendation_loss(
         dcg = (gain / torch.log2(1.0 + soft_rank)).sum(dim=-1)
         # Ideal DCG for one relevant at rank 1: 1 / log2(2) = 1.
         return (1.0 - dcg).mean()
+    if mode in {"listnet_hard", "hard_listnet"}:
+        # ListNet / sampled softmax over the current hardest negatives.
+        neg = scaled.gather(1, _hard_neg_indices(scaled, labels, n_neg))
+        scores = torch.cat([pos.unsqueeze(1), neg], dim=1)
+        target = torch.zeros(scores.shape[0], dtype=torch.long, device=scores.device)
+        return F.cross_entropy(scores, target)
+    if mode in {"ce_listnet", "ce_listwise"}:
+        ce = F.cross_entropy(scaled, labels, label_smoothing=ls)
+        neg_idx = _sample_neg_indices(scaled, labels, n_neg)
+        neg = scaled.gather(1, neg_idx)
+        scores = torch.cat([pos.unsqueeze(1), neg], dim=1)
+        target = torch.zeros(scores.shape[0], dtype=torch.long, device=scores.device)
+        listwise = F.cross_entropy(scores, target)
+        a = min(max(float(mix_alpha), 0.0), 1.0)
+        return (1.0 - a) * ce + a * listwise
+    if mode in {"ss_topk_hinge", "listnet_hinge"}:
+        # Sampled softmax plus a hinge that pushes the label above hard competitors
+        # (the candidates that decide Acc@5 / NDCG@5).
+        neg_idx = _sample_neg_indices(scaled, labels, n_neg)
+        neg = scaled.gather(1, neg_idx)
+        scores = torch.cat([pos.unsqueeze(1), neg], dim=1)
+        target = torch.zeros(scores.shape[0], dtype=torch.long, device=scores.device)
+        listwise = F.cross_entropy(scores, target)
+        hard = scaled.gather(1, _hard_neg_indices(scaled, labels, n_neg))
+        hinge = F.relu(float(margin) - (pos.unsqueeze(1) - hard)).mean()
+        a = min(max(float(mix_alpha), 0.0), 1.0)
+        return (1.0 - a) * listwise + a * hinge
+    if mode in {"approx_ndcg5", "approxndcg5"}:
+        # ApproxNDCG with gain concentrated on ranks that affect NDCG@5.
+        # Positions whose soft rank is past 5 keep a small tail so the loss
+        # still pulls a miss toward the top-5 boundary.
+        diff = scaled.unsqueeze(2) - scaled.unsqueeze(1)
+        pairwise = torch.sigmoid(-diff)
+        soft_rank = (pairwise.sum(dim=-1) - 0.5).clamp_min(1.0)
+        pos_rank = soft_rank.gather(1, labels.view(-1, 1)).squeeze(1)
+        disc = torch.log2(1.0 + pos_rank)
+        in_top = torch.sigmoid((5.5 - pos_rank) / 0.75)
+        dcg = in_top / disc
+        # Tail: encourage ranks above 5 to move toward the cutoff.
+        tail = (1.0 - in_top) * F.relu(pos_rank - 5.0) / disc
+        return (1.0 - dcg + 0.15 * tail).mean()
+    if mode in {"lambdarank5", "lambda_rank5"}:
+        # LambdaRank weights |ΔNDCG@5| for swapping the label with each competitor.
+        # Competitors currently inside the top-5 get the largest gradient.
+        diff = scaled.unsqueeze(2) - scaled.unsqueeze(1)
+        pairwise = torch.sigmoid(-diff)
+        soft_rank = (pairwise.sum(dim=-1) - 0.5).clamp_min(1.0)
+        pos_rank = soft_rank.gather(1, labels.view(-1, 1))
+        disc_pos = torch.log2(1.0 + pos_rank)
+        disc_neg = torch.log2(1.0 + soft_rank)
+        delta = (1.0 / disc_pos - 1.0 / disc_neg).abs()
+        near = torch.sigmoid((5.5 - soft_rank) / 0.75)
+        near = near * torch.sigmoid((8.0 - pos_rank) / 1.0)
+        pair = F.softplus(-(pos.unsqueeze(1) - scaled))
+        self_mask = torch.zeros_like(pair).scatter_(1, labels.view(-1, 1), 1.0)
+        weight = delta * (0.2 + 0.8 * near) * (1.0 - self_mask)
+        return (weight * pair).sum() / weight.sum().clamp_min(1e-6)
     raise ValueError(
         "rec_loss_mode must be ce|bpr|bpr_hard|sampled_softmax|listnet|margin|"
-        "ce_bpr|ce_hinge|focal|cosface|approx_ndcg, "
+        "ce_bpr|ce_hinge|focal|cosface|approx_ndcg|ce_listnet|ss_topk_hinge|"
+        "approx_ndcg5|lambdarank5|listnet_hard, "
         f"got {mode!r}"
     )
 

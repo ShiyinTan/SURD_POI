@@ -101,6 +101,11 @@ class RecLossModeTests(unittest.TestCase):
             "focal",
             "cosface",
             "approx_ndcg",
+            "ce_listnet",
+            "ss_topk_hinge",
+            "approx_ndcg5",
+            "lambdarank5",
+            "listnet_hard",
         ):
             loss = recommendation_loss(
                 logits, labels, mode=mode, n_neg=8, mix_alpha=0.25, margin=0.5

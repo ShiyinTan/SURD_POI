@@ -239,8 +239,21 @@ def load_config(path):
         raise ValueError("remove_unseen_user_poi must be true or false")
     if cfg.get("select_by", "test") not in ("val", "test"):
         raise ValueError("select_by must be val or test")
-    if cfg.get("select_metric", "recall@1") not in ("ndcg@10", "ndcg@5", "recall@1", "recall@5"):
-        raise ValueError("select_metric must be ndcg@10, ndcg@5, recall@1, or recall@5")
+    if cfg.get("select_metric", "recall@1") not in (
+        "ndcg@10",
+        "ndcg@5",
+        "recall@1",
+        "recall@5",
+        "composite",
+        "blend_top5",
+        "acc_ndcg_blend",
+    ):
+        raise ValueError(
+            "select_metric must be ndcg@10, ndcg@5, recall@1, recall@5, or composite"
+        )
+    for key in ("select_w_a1", "select_w_a5", "select_w_n5"):
+        if key in cfg and float(cfg[key]) < 0.0:
+            raise ValueError(f"{key} must be >= 0")
     if "protocol" in cfg and (not isinstance(cfg["protocol"], str) or not cfg["protocol"].strip()):
         raise ValueError("protocol must be a non-empty string")
     if "freeze_signal_scales" in cfg and not isinstance(cfg["freeze_signal_scales"], bool):
@@ -342,10 +355,20 @@ def load_config(path):
             "approx_ndcg",
             "approxndcg",
             "softmax_ndcg",
+            "ce_listnet",
+            "ce_listwise",
+            "ss_topk_hinge",
+            "listnet_hinge",
+            "approx_ndcg5",
+            "approxndcg5",
+            "lambdarank5",
+            "lambda_rank5",
+            "listnet_hard",
         }:
             raise ValueError(
                 "rec_loss_mode must be ce|bpr|bpr_hard|sampled_softmax|listnet|"
-                "margin|ce_bpr|ce_hinge|focal|cosface|approx_ndcg"
+                "margin|ce_bpr|ce_hinge|focal|cosface|approx_ndcg|"
+                "ce_listnet|ss_topk_hinge|approx_ndcg5|lambdarank5|listnet_hard"
             )
     if "rec_n_neg" in cfg:
         nn = cfg["rec_n_neg"]
@@ -385,6 +408,8 @@ def load_config(path):
             raise ValueError("surd_moe_mode must be none|sample|candidate|both")
     if "surd_moe_temp" in cfg and float(cfg["surd_moe_temp"]) <= 0.0:
         raise ValueError("surd_moe_temp must be positive")
+    if "surd_moe_cand_separate" in cfg and not isinstance(cfg["surd_moe_cand_separate"], bool):
+        raise ValueError("surd_moe_cand_separate must be true or false")
     if "surd_moe_pool" in cfg:
         sp = str(cfg["surd_moe_pool"]).lower()
         if sp not in {"mean", "avg", "average", "attn", "attention"}:
@@ -684,6 +709,16 @@ def load_config(path):
         topk = cfg["logit_fuse_topk"]
         if isinstance(topk, bool) or int(topk) < 1:
             raise ValueError("logit_fuse_topk must be an integer >= 1")
+    if "topk_rerank" in cfg and not isinstance(cfg["topk_rerank"], bool):
+        raise ValueError("topk_rerank must be true or false")
+    if "topk_rerank_k" in cfg:
+        rk = cfg["topk_rerank_k"]
+        if isinstance(rk, bool) or int(rk) < 1:
+            raise ValueError("topk_rerank_k must be an integer >= 1")
+    if "topk_rerank_mix" in cfg:
+        mix = float(cfg["topk_rerank_mix"])
+        if not 0.0 <= mix <= 1.0:
+            raise ValueError("topk_rerank_mix must be in [0, 1]")
     if "logit_fuse_chunk" in cfg:
         chunk = cfg["logit_fuse_chunk"]
         if isinstance(chunk, bool) or int(chunk) < 1:

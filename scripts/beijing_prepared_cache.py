@@ -87,6 +87,12 @@ def prepare_fingerprint(setting: str) -> str:
     for key in sorted(kv):
         if any(key.startswith(p) for p in SIGNAL_PREFIXES):
             parts.append(f"{key}={kv[key]}")
+    try:
+        from src.data.signals import SIGNAL_VERSION
+
+        parts.append(f"SIGNAL_VERSION={SIGNAL_VERSION}")
+    except Exception:
+        parts.append("SIGNAL_VERSION=unknown")
     blob = "|".join(parts).encode("utf-8")
     return hashlib.sha1(blob).hexdigest()[:16]
 

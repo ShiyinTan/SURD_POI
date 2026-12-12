@@ -68,7 +68,8 @@ surd_moe_hidden: 32
 surd_moe_lb_weight: 0.0
 surd_moe_zloss_weight: 0.0
 # Recommendation main loss (default full-vocab CE). Opt-in only via setting yaml:
-# bpr|bpr_hard|sampled_softmax|listnet|margin|ce_bpr|ce_hinge|focal|cosface|approx_ndcg.
+# bpr|bpr_hard|sampled_softmax|listnet|margin|ce_bpr|ce_hinge|focal|cosface|approx_ndcg|
+# ce_listnet|ss_topk_hinge|approx_ndcg5|lambdarank5|listnet_hard.
 # Distinct from logit_fuse_mode=rankfuse (a⊕s fusion), which is not a training loss.
 rec_loss_mode: ce
 rec_n_neg: 64
@@ -322,6 +323,14 @@ protocol: sthgcn
 select_by: test
 # Metric on that split. recall@1 is Acc@1 (STHGCN-aligned climb default).
 select_metric: recall@1
+# Weights used only when a setting sets select_metric: composite. Global metric stays recall@1.
+select_w_a1: 0.25
+select_w_a5: 0.45
+select_w_n5: 0.30
+# Eval-time top-k rescoring. Default off; membership stays the current top-k.
+topk_rerank: false
+topk_rerank_k: 20
+topk_rerank_mix: 0.35
 # true keeps signal scales at scale_init (or 1) and trains only the SURD weights.
 freeze_signal_scales: false
 # Log the test split every epoch. select_by: test scores test every epoch either way.
