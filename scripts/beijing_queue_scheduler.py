@@ -572,6 +572,8 @@ def save_state(state: dict) -> None:
 
 def _structural_family(name: str) -> str:
     s = (name or "").lower()
+    if "seqread" in s or "readout-" in s or "timegap-pos" in s or "enc-readout" in s:
+        return "序列读出"
     if "magbal" in s or "sigscale" in s or "dot-align" in s:
         return "量级平衡"
     if "synfuse" in s or "synergy-" in s:
@@ -608,6 +610,7 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
     from collections import defaultdict
 
     priority = [
+        "序列读出",
         "量级平衡",
         "Synergy融合",
         "软TopK",
@@ -654,8 +657,8 @@ def _balance_structural_families(settings: list[str]) -> list[str]:
                 buckets[k] = buckets[k][:cap]
     out: list[str] = []
     seen: set[str] = set()
-    # t424u / t417u / t414u: drain magnitude + synergy, then soft-topk / logits first.
-    for head_fam in ("量级平衡", "Synergy融合", "软TopK", "更强Logits"):
+    # t430u / t424u / t417u / t414u: seq readout first, then magnitude + synergy / soft-topk / logits.
+    for head_fam in ("序列读出", "量级平衡", "Synergy融合", "软TopK", "更强Logits"):
         if buckets.get(head_fam):
             for s in buckets[head_fam]:
                 if s not in seen:

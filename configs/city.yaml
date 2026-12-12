@@ -23,6 +23,12 @@ encoder_dim: 32
 encoder_layers: 2
 attention_heads: 4
 ffn_dim: 128
+# SourceEncoder sequence → h_s readout (default = last valid step). Off-path alternatives:
+# mean | attn | multi (last+mean+attn→Linear) | lastk_mean | lastk_attn. Always emits B×d_enc.
+encoder_readout_mode: last
+encoder_readout_k: 8
+# Additive interval-aware position bias from (log_gap_hours, gap_valid); default off.
+encoder_time_gap_pos: false
 interaction_dim: 8
 # null uses DEFAULT_HISTORY_WIDTHS in src/model/blocks.py: 12 + 4*8 + 6*8 + 5*4.
 history_widths: null

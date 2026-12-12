@@ -107,6 +107,37 @@ def load_config(path):
         raise ValueError("category_field must be venue_category_id or venue_category_id_code")
     if cfg["encoder_dim"] % cfg["attention_heads"] != 0:
         raise ValueError("encoder_dim must be divisible by attention_heads")
+    if "encoder_readout_mode" in cfg:
+        rmode = str(cfg["encoder_readout_mode"]).lower()
+        if rmode not in {
+            "last",
+            "last_valid",
+            "none",
+            "off",
+            "false",
+            "",
+            "mean",
+            "avg",
+            "average",
+            "attn",
+            "attention",
+            "multi",
+            "lma",
+            "last_mean_attn",
+            "lastk_mean",
+            "recent_mean",
+            "lastk_attn",
+            "recent_attn",
+        }:
+            raise ValueError(
+                "encoder_readout_mode must be last|mean|attn|multi|lastk_mean|lastk_attn"
+            )
+    if "encoder_readout_k" in cfg:
+        rk = cfg["encoder_readout_k"]
+        if isinstance(rk, bool) or int(rk) < 1:
+            raise ValueError("encoder_readout_k must be an integer >= 1")
+    if "encoder_time_gap_pos" in cfg and not isinstance(cfg["encoder_time_gap_pos"], bool):
+        raise ValueError("encoder_time_gap_pos must be true or false")
     if cfg["eval_targets"] == "manifest" and not cfg.get("eval_manifest"):
         raise ValueError("eval_targets manifest needs eval_manifest")
     for flag in SIGNAL_FLAGS:

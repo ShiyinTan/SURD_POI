@@ -347,6 +347,31 @@ def _build_synergy_fuse_recipes() -> list[tuple[str, dict[str, str]]]:
 
 SYNERGY_FUSE_RECIPES: list[tuple[str, dict[str, str]]] = _build_synergy_fuse_recipes()
 
+# t430u: SourceEncoder sequence-structure readout (default remains last-valid).
+SEQ_READOUT_RECIPES: list[tuple[str, dict[str, str]]] = [
+    ("seqread-mean-v1", {"encoder_readout_mode": "mean"}),
+    ("seqread-attn-v1", {"encoder_readout_mode": "attn"}),
+    ("seqread-multi-v1", {"encoder_readout_mode": "multi"}),
+    ("seqread-lastk8-attn-v1", {
+        "encoder_readout_mode": "lastk_attn",
+        "encoder_readout_k": "8",
+    }),
+    ("seqread-timegap-pos-v1", {"encoder_time_gap_pos": "true"}),
+    ("seqread-attn-timegap-v1", {
+        "encoder_readout_mode": "attn",
+        "encoder_time_gap_pos": "true",
+    }),
+    ("seqread-lastk5-mean-v1", {
+        "encoder_readout_mode": "lastk_mean",
+        "encoder_readout_k": "5",
+    }),
+    ("seqread-multi-timegap-v1", {
+        "encoder_readout_mode": "multi",
+        "encoder_time_gap_pos": "true",
+    }),
+]
+
+
 # t414u: stronger logits beyond qWᵀ+b+Σαf — queue head over other structural families.
 LOGIT_EXPR_RECIPES: list[tuple[str, dict[str, str]]] = [
     ("logit-candmlp-v1", {
@@ -777,6 +802,25 @@ def generate_mag_balance_batch(group: str = "train", max_new: int = 48) -> list[
     return created
 
 
+def generate_seq_readout_batch(group: str = "train", max_new: int = 48) -> list[str]:
+    """t430u: SourceEncoder readout / time-gap-pos overlays on top-N bases (seed=0)."""
+    bases = pick_top_bases(group=group, n=TOP_BASES_N)
+    if not bases:
+        return []
+    prefix = "bjc" if group == "causal_all" else "bjt"
+    created: list[str] = []
+    wave = time.strftime("%H%M%S")
+    for tag, overrides in SEQ_READOUT_RECIPES:
+        for i, base in enumerate(bases):
+            if len(created) >= max_new:
+                return created
+            timed = f"{tag}-w{wave}{i % 10}"
+            name = _try_write_overlay(prefix, base, timed, overrides, "序列读出")
+            if name:
+                created.append(name)
+    return created
+
+
 def generate_synergy_fuse_batch(group: str = "train", max_new: int = 48) -> list[str]:
     """t424u-B: synergy fusion / higher-order width overlays on top-N bases."""
     bases = pick_top_bases(group=group, n=TOP_BASES_N)
@@ -890,10 +934,14 @@ def pct_vs_sthgcn(a1: float, a5: float, n5: float) -> tuple[float, float, float]
 def generate_never_dry(group: str = "train", max_new: int = 48) -> list[str]:
     """Keep queue fed with structural diversity on top bases."""
     created: list[str] = []
-    # t424u: magnitude balance + synergy fuse at head, then soft-topk / logits / sigfuse.
+    # t430u: sequence readout at head; then t424u magbal/synfuse; then soft-topk / logits.
     head_n = max(16, int(round(max_new * 0.45)))
-    half = max(8, head_n // 2)
-    created.extend(generate_mag_balance_batch(group=group, max_new=half))
+    third = max(6, head_n // 3)
+    created.extend(generate_seq_readout_batch(group=group, max_new=third))
+    if len(created) < head_n:
+        created.extend(
+            generate_mag_balance_batch(group=group, max_new=min(third, head_n - len(created)))
+        )
     if len(created) < head_n:
         created.extend(
             generate_synergy_fuse_batch(group=group, max_new=head_n - len(created))

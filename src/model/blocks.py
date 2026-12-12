@@ -176,11 +176,32 @@ class CausalEncoder(nn.Module):
 
 
 class SourceEncoder(nn.Module):
-    """Four separate encoders. Position ids are shared; weights are not."""
+    """Four separate causal Transformer encoders. Position ids are shared; weights are not.
 
-    def __init__(self, n_poi, n_category, d_model, n_layers, n_heads, d_ff, max_history, dropout=0.0):
+    Default readout is last-valid (B×d_enc). Optional modes (mean / attn / multi /
+    last-k) still emit one vector per source so InteractionBlocks stay unchanged.
+    Per-step states are discarded unless return_states=True.
+    """
+
+    def __init__(
+        self,
+        n_poi,
+        n_category,
+        d_model,
+        n_layers,
+        n_heads,
+        d_ff,
+        max_history,
+        dropout=0.0,
+        readout_mode="last",
+        readout_k=8,
+        time_gap_pos=False,
+    ):
         super().__init__()
         self.max_history = max_history
+        self.readout_mode = str(readout_mode or "last").lower()
+        self.readout_k = max(1, int(readout_k))
+        self.time_gap_pos = bool(time_gap_pos)
         self.poi = nn.Embedding(n_poi, d_model, padding_idx=0)
         self.category = nn.Embedding(n_category, d_model, padding_idx=0)
         self.time_proj = nn.Linear(TIME_DIM, d_model)
@@ -192,12 +213,91 @@ class SourceEncoder(nn.Module):
                 for name in SOURCES
             }
         )
+        needs_attn = self.readout_mode in {
+            "attn",
+            "attention",
+            "multi",
+            "lma",
+            "last_mean_attn",
+            "lastk_attn",
+            "recent_attn",
+        }
+        if needs_attn:
+            self.readout_score = nn.Linear(d_model, 1)
+        else:
+            self.readout_score = None
+        if self.readout_mode in {"multi", "lma", "last_mean_attn"}:
+            # Near-identity on the last-valid slice at init so default behaviour is preserved.
+            self.readout_fuse = nn.Linear(3 * d_model, d_model)
+            nn.init.zeros_(self.readout_fuse.bias)
+            with torch.no_grad():
+                self.readout_fuse.weight.zero_()
+                self.readout_fuse.weight[:, :d_model].copy_(torch.eye(d_model))
+        else:
+            self.readout_fuse = None
+        if self.time_gap_pos:
+            # Additive gap bias from (log_gap_hours, gap_valid); zero-init ≈ absolute pos only.
+            self.gap_pos = nn.Linear(2, d_model)
+            nn.init.zeros_(self.gap_pos.weight)
+            nn.init.zeros_(self.gap_pos.bias)
+        else:
+            self.gap_pos = None
+
+    def _masked_mean(self, states, mask):
+        weights = mask.unsqueeze(-1).to(dtype=states.dtype)
+        denom = weights.sum(dim=1).clamp_min(1.0)
+        return (states * weights).sum(dim=1) / denom
+
+    def _attn_pool(self, states, valid, score_mask=None):
+        scores = self.readout_score(states).squeeze(-1)
+        invalid = ~valid
+        if score_mask is not None:
+            invalid = invalid | (~score_mask)
+        scores = scores.masked_fill(invalid, float("-inf"))
+        blocked = torch.isinf(scores).all(dim=-1, keepdim=True)
+        scores = scores.masked_fill(blocked, 0.0)
+        weights = torch.softmax(scores, dim=-1)
+        weights = weights.masked_fill(blocked, 0.0)
+        return (weights.unsqueeze(-1) * states).sum(dim=1)
+
+    def _lastk_mask(self, valid, last, k):
+        length = valid.shape[1]
+        positions = torch.arange(length, device=valid.device).unsqueeze(0)
+        start = (last - (k - 1)).clamp_min(0).unsqueeze(1)
+        end = last.unsqueeze(1)
+        return valid & (positions >= start) & (positions <= end)
+
+    def _readout(self, states, valid, last, rows):
+        mode = self.readout_mode
+        last_vec = states[rows, last]
+        if mode in {"", "last", "last_valid", "none", "off", "false"}:
+            return last_vec
+        if mode in {"mean", "avg", "average"}:
+            return self._masked_mean(states, valid)
+        if mode in {"attn", "attention"}:
+            return self._attn_pool(states, valid)
+        if mode in {"lastk_mean", "recent_mean"}:
+            return self._masked_mean(states, self._lastk_mask(valid, last, self.readout_k))
+        if mode in {"lastk_attn", "recent_attn"}:
+            window = self._lastk_mask(valid, last, self.readout_k)
+            return self._attn_pool(states, valid, score_mask=window)
+        if mode in {"multi", "lma", "last_mean_attn"}:
+            mean_vec = self._masked_mean(states, valid)
+            attn_vec = self._attn_pool(states, valid)
+            return self.readout_fuse(torch.cat([last_vec, mean_vec, attn_vec], dim=-1))
+        raise ValueError(
+            "encoder_readout_mode must be last|mean|attn|multi|lastk_mean|lastk_attn, "
+            f"got {mode!r}"
+        )
 
     def forward(self, batch, return_states=False, token_deltas=None):
         length = batch.poi.shape[1]
         if length > self.max_history:
             raise ValueError(f"prefix length {length} exceeds max_history {self.max_history}")
         pos = self.position(torch.arange(length, device=batch.poi.device)).unsqueeze(0)
+        if self.gap_pos is not None:
+            # TIME_FIELDS[4:6] = log_gap_hours, gap_valid — interval-aware additive PE.
+            pos = pos + self.gap_pos(batch.time[..., 4:6])
         tokens = {
             "P": self.poi(batch.poi) + pos,
             "C": self.category(batch.category) + pos,
@@ -208,7 +308,7 @@ class SourceEncoder(nn.Module):
             for name, delta in token_deltas.items():
                 if name in tokens and delta is not None:
                     tokens[name] = tokens[name] + delta
-        # True = ignore. Right-padding, so the last valid step is the readout.
+        # True = ignore. Right-padding. Default readout = last valid step.
         padding = ~batch.valid
         last = last_valid_index(batch.valid)
         hidden = {}
@@ -216,7 +316,7 @@ class SourceEncoder(nn.Module):
         rows = torch.arange(batch.poi.shape[0], device=batch.poi.device)
         for name in SOURCES:
             states = self.encoders[name](tokens[name], padding)
-            hidden[name] = states[rows, last]
+            hidden[name] = self._readout(states, batch.valid, last, rows)
             if return_states:
                 full[name] = states
         if return_states:
