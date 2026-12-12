@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Durable Beijing schedule timeline CSV (lab-local; not pushed to git).
 
-Path: results/beijing/schedule_log.csv
+Path: results/scheduler/beijing/schedule_log.csv
 Columns (fixed order, first four required by name):
   setting, schedule, start, end, gpu, status, seed, schedule_pid, setting_pid
 
@@ -69,7 +69,7 @@ def pid_alive(pid: int | str | None) -> bool:
 def default_path(results_dir: Path | str | None = None) -> Path:
     if results_dir is None:
         root = Path(__file__).resolve().parents[1]
-        results_dir = root / "results" / "beijing"
+        results_dir = root / "results" / "scheduler" / "beijing"
     return Path(results_dir) / "schedule_log.csv"
 
 

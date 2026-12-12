@@ -7,7 +7,7 @@ Responsibilities:
   - Write schedule_log + climb_history, then delete finished setting dirs
   - Single flock on queue_scheduler_state.json for all queue mutations
 
-Stop with: touch results/beijing/QUEUE_STOP
+Stop with: touch results/scheduler/beijing/QUEUE_STOP
 """
 
 from __future__ import annotations
@@ -38,14 +38,16 @@ from scripts import beijing_schedule_log as schedule_log  # noqa: E402
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 RESULTS = ROOT / "results" / "beijing"
+SCHED = ROOT / "results" / "scheduler" / "beijing"
+SEATS = SCHED / "seats"
 LOGS = ROOT / "logs"
-STOP = RESULTS / "QUEUE_STOP"
-STATE = RESULTS / "queue_scheduler_state.json"
-STATE_LOCK = RESULTS / "queue_scheduler_state.json.lock"
-PID_FILE = RESULTS / "queue_scheduler.pid"
-HEARTBEAT = RESULTS / "queue_scheduler.heartbeat"
+STOP = SCHED / "QUEUE_STOP"
+STATE = SCHED / "queue_scheduler_state.json"
+STATE_LOCK = SCHED / "queue_scheduler_state.json.lock"
+PID_FILE = SCHED / "queue_scheduler.pid"
+HEARTBEAT = SCHED / "queue_scheduler.heartbeat"
 CLIMB_HISTORY = RESULTS / "climb_history.csv"
-SCHEDULE_LOG = RESULTS / "schedule_log.csv"
+SCHEDULE_LOG = SCHED / "schedule_log.csv"
 CFG_DIR = ROOT / "configs" / "beijing"
 CITY = "beijing"
 GPUS = (0, 1, 2, 3)
@@ -54,7 +56,7 @@ POLL_SEC = 1.0
 QUEUE_BUFFER = 4
 QUEUE_HARD_CAP = 24
 PROGRESS_SEC = 900
-PROGRESS_MD = RESULTS / "climb_progress.md"
+PROGRESS_MD = SCHED / "climb_progress.md"
 
 _CLIMB_OK_CACHE: set[str] | None = None
 _CLIMB_OK_MTIME: float | None = None
@@ -117,8 +119,8 @@ def keep_control(setting: str, ok_hist: set[str] | None = None) -> bool:
 
 
 def force_requeue_settings() -> set[str]:
-    """Optional results/beijing/FORCE_REQUEUE: one setting per line (retry past error history)."""
-    path = RESULTS / "FORCE_REQUEUE"
+    """Optional results/scheduler/beijing/FORCE_REQUEUE: one setting per line (retry past error history)."""
+    path = SCHED / "FORCE_REQUEUE"
     if not path.is_file():
         return set()
     out: set[str] = set()
@@ -354,8 +356,10 @@ def _load_state_unlocked() -> dict:
 
 
 def _save_state_unlocked(state: dict) -> None:
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    tmp = STATE.with_suffix(".tmp")
+    SCHED.mkdir(parents=True, exist_ok=True)
+    tmp_dir = SCHED / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp = tmp_dir / "queue_scheduler_state.json.tmp"
     tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     tmp.replace(STATE)
 
@@ -363,7 +367,7 @@ def _save_state_unlocked(state: dict) -> None:
 @contextmanager
 def state_lock():
     """Exclusive flock for all queue_scheduler_state.json reads/writes."""
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     with open(STATE_LOCK, "a+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
@@ -417,7 +421,7 @@ def claim_next(gpu: int) -> str | None:
 def ensure_queue(state: dict, design_focused: bool = True) -> None:
     """Rebuild a small design-focused queue. Autogen is the single writer here."""
     del design_focused  # always design-focused; FAT_QUEUE_OK ignored
-    xattn_only = (RESULTS / "XATTN_CLIMB_ONLY").is_file()
+    xattn_only = (SCHED / "XATTN_CLIMB_ONLY").is_file()
     pending = [s for s in (state.get("queue") or []) if isinstance(s, str)]
     live = set(running_settings())
     ok_hist = _climb_history_ok_settings()
@@ -429,7 +433,7 @@ def ensure_queue(state: dict, design_focused: bool = True) -> None:
     ]
     free = _free_seat_count()
     target = min(QUEUE_HARD_CAP, free + QUEUE_BUFFER)
-    stop_autogen = (RESULTS / "STOP_AUTOGEN").is_file() or os.environ.get("BEIJING_STOP_AUTOGEN") == "1"
+    stop_autogen = (SCHED / "STOP_AUTOGEN").is_file() or os.environ.get("BEIJING_STOP_AUTOGEN") == "1"
 
     if not stop_autogen and len(remaining) < target:
         try:
@@ -585,7 +589,7 @@ def cleanup_finished_run_artifacts(limit: int = 200) -> int:
 
 
 def write_climb_progress_md(queue: list[str] | None = None) -> Path:
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     ok = sorted(_climb_history_ok_settings())
     if queue is None:
         # Best-effort unlocked peek (callers holding state_lock should pass queue).
@@ -617,7 +621,7 @@ def maybe_write_climb_progress(force: bool = False, queue: list[str] | None = No
 
 
 def _seat_worker_pid_path(gpu: int, slot: int) -> Path:
-    return RESULTS / f"seat_worker_gpu{gpu}_slot{slot}.pid"
+    return SEATS / f"seat_worker_gpu{gpu}_slot{slot}.pid"
 
 
 def _seat_worker_alive(gpu: int, slot: int) -> bool:
@@ -634,13 +638,13 @@ def _seat_worker_alive(gpu: int, slot: int) -> bool:
 
 
 def ensure_seat_workers() -> list[tuple[int, int, int]]:
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SEATS.mkdir(parents=True, exist_ok=True)
     started: list[tuple[int, int, int]] = []
     for g in GPUS:
         for slot in SEAT_SLOTS:
             if _seat_worker_alive(g, slot):
                 continue
-            out = RESULTS / f"seat_worker_gpu{g}_slot{slot}.out"
+            out = SEATS / f"seat_worker_gpu{g}_slot{slot}.out"
             cmd = [
                 sys.executable,
                 "-u",
@@ -727,6 +731,7 @@ def main(argv: list[str] | None = None) -> int:
 
     os.chdir(ROOT)
     RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     PID_FILE.write_text(str(os.getpid()) + "\n", encoding="utf-8")
     HEARTBEAT.write_text(tokyo_now() + "\n", encoding="utf-8")

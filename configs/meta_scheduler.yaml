@@ -22,7 +22,7 @@ poll_sec: 15
 override_city_schedulers: false
 
 # Path written every tick for hooks / status (relative to repo root).
-budget_path: results/meta_scheduler_budget.json
+budget_path: results/scheduler/meta_scheduler_budget.json
 
 datasets:
   - name: tokyo
@@ -36,9 +36,9 @@ datasets:
     gpus: [0, 1, 2, 3]
     # module providing ensure_queue / launch / peek (optional)
     scheduler: scripts.tokyo_queue_scheduler
-    stop_file: results/tokyo/QUEUE_STOP
-    stop_autogen_file: results/tokyo/STOP_AUTOGEN
-    state_file: results/tokyo/queue_scheduler_state.json
+    stop_file: results/scheduler/tokyo/QUEUE_STOP
+    stop_autogen_file: results/scheduler/tokyo/STOP_AUTOGEN
+    state_file: results/scheduler/tokyo/queue_scheduler_state.json
     # If true and STOP_AUTOGEN is present, still run leftover queue but
     # do not treat "need refill" as work for backfill priority.
     honor_stop_autogen: true
@@ -49,9 +49,9 @@ datasets:
     quota: null
     gpus: [0, 1, 2, 3]
     scheduler: scripts.beijing_queue_scheduler
-    stop_file: results/beijing/QUEUE_STOP
-    stop_autogen_file: results/beijing/STOP_AUTOGEN
-    state_file: results/beijing/queue_scheduler_state.json
+    stop_file: results/scheduler/beijing/QUEUE_STOP
+    stop_autogen_file: results/scheduler/beijing/STOP_AUTOGEN
+    state_file: results/scheduler/beijing/queue_scheduler_state.json
     honor_stop_autogen: true
 
 # Example GPU partition (use with mode: partitioned + idle backfill):

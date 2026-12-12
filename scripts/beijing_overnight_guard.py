@@ -2,7 +2,7 @@
 """Light Beijing overnight guard: keep one queue scheduler + seats alive.
 
 Does NOT fill/autogen the queue (scheduler owns that single writer).
-Does NOT enforce a fat queue floor. Stop: touch results/beijing/OVERNIGHT_GUARD_STOP
+Does NOT enforce a fat queue floor. Stop: touch results/scheduler/beijing/OVERNIGHT_GUARD_STOP
 """
 
 from __future__ import annotations
@@ -23,12 +23,14 @@ if str(ROOT) not in sys.path:
 
 JST = ZoneInfo("Asia/Tokyo")
 RESULTS = ROOT / "results" / "beijing"
-LOG = RESULTS / "overnight_guard.log"
-HB = RESULTS / "overnight_guard.heartbeat"
-PID = RESULTS / "overnight_guard.pid"
-SCHED_PID = RESULTS / "queue_scheduler.pid"
-SCHED_HB = RESULTS / "queue_scheduler.heartbeat"
-STOP = RESULTS / "OVERNIGHT_GUARD_STOP"
+SCHED = ROOT / "results" / "scheduler" / "beijing"
+LOG_DIR = SCHED / "logs"
+LOG = LOG_DIR / "overnight_guard.log"
+HB = SCHED / "overnight_guard.heartbeat"
+PID = SCHED / "overnight_guard.pid"
+SCHED_PID = SCHED / "queue_scheduler.pid"
+SCHED_HB = SCHED / "queue_scheduler.heartbeat"
+STOP = SCHED / "OVERNIGHT_GUARD_STOP"
 DEADLINE = datetime(2026, 12, 13, 8, 0, 0, tzinfo=JST)
 SCHED_STALE_SEC = 90
 LOOP_SEC = 8
@@ -40,7 +42,7 @@ def now() -> datetime:
 
 
 def log(msg: str) -> None:
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     line = f"[{now().isoformat(timespec='seconds')}] {msg}\n"
     with LOG.open("a", encoding="utf-8") as f:
         f.write(line)
@@ -137,7 +139,7 @@ def kill_legacy_run_ones() -> None:
 
 
 def start_scheduler() -> None:
-    qstop = RESULTS / "QUEUE_STOP"
+    qstop = SCHED / "QUEUE_STOP"
     if qstop.is_file():
         qstop.unlink()
         log("removed QUEUE_STOP")
@@ -152,7 +154,8 @@ def start_scheduler() -> None:
             os.kill(p, signal.SIGKILL)
         except OSError:
             pass
-    out = RESULTS / "queue_scheduler.nohup.out"
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    out = LOG_DIR / "queue_scheduler.nohup.out"
     cmd = (
         f"cd {ROOT} && nohup {PY} -u "
         f"scripts/beijing_queue_scheduler.py >> {out} 2>&1 & echo $!"
@@ -197,14 +200,16 @@ def write_morning_summary() -> None:
             f"- Acc@5={a5:.4f} ({pct[1]:+.2f}%), NDCG@5={n5:.4f} ({pct[2]:+.2f}%)\n"
             f"- Deadline: {DEADLINE.isoformat()}\n"
         )
-        (RESULTS / "_overnight_morning_summary.md").write_text(text, encoding="utf-8")
+        SCHED.mkdir(parents=True, exist_ok=True)
+        (SCHED / "_overnight_morning_summary.md").write_text(text, encoding="utf-8")
         log(f"wrote morning summary lead={lead.get('setting')} a1={a1:.4f}")
     except Exception as exc:  # noqa: BLE001
         log(f"summary err {exc!r}")
 
 
 def main() -> int:
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    SCHED.mkdir(parents=True, exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     write_hb()
     log(f"guard start pid={os.getpid()} deadline={DEADLINE.isoformat()} (no autogen/fat fill)")
     while True:
