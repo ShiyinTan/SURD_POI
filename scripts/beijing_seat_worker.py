@@ -22,10 +22,12 @@ from scripts import beijing_schedule_log as schedule_log  # noqa: E402
 from scripts.beijing_prepared_cache import ensure_prepared_link  # noqa: E402
 
 RESULTS = ROOT / "results" / "beijing"
+SCHED = ROOT / "results" / "scheduler" / "beijing"
+SEATS = SCHED / "seats"
 CFG = ROOT / "configs" / "beijing"
-STOP = RESULTS / "QUEUE_STOP"
-SEAT_STOP = RESULTS / "SEAT_STOP"
-SCHEDULE_LOG = RESULTS / "schedule_log.csv"
+STOP = SCHED / "QUEUE_STOP"
+SEAT_STOP = SCHED / "SEAT_STOP"
+SCHEDULE_LOG = SCHED / "schedule_log.csv"
 SEAT_ROOT = Path("/tmp/surd_poi_gpu_slots")
 IDLE_SEC = 0.2
 PY = sys.executable
@@ -117,7 +119,8 @@ def main() -> int:
     ap.add_argument("--slot", type=int, default=0)
     args = ap.parse_args()
     RESULTS.mkdir(parents=True, exist_ok=True)
-    pid_path = RESULTS / f"seat_worker_gpu{args.gpu}_slot{args.slot}.pid"
+    SEATS.mkdir(parents=True, exist_ok=True)
+    pid_path = SEATS / f"seat_worker_gpu{args.gpu}_slot{args.slot}.pid"
     pid_path.write_text(str(os.getpid()) + "\n", encoding="utf-8")
     held = _hold_seat(args.gpu)
     print(

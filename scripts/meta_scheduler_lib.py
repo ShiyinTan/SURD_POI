@@ -47,7 +47,7 @@ class MetaConfig:
     max_per_gpu: int = DEFAULT_MAX_PER_GPU
     poll_sec: float = 15.0
     override_city_schedulers: bool = False
-    budget_path: str = "results/meta_scheduler_budget.json"
+    budget_path: str = "results/scheduler/meta_scheduler_budget.json"
     datasets: list[DatasetSpec] = field(default_factory=list)
     source_path: Path | None = None
     mtime: float | None = None
@@ -166,12 +166,12 @@ def load_config(path: Path | None = None) -> MetaConfig:
                 quota=int(quota) if quota is not None else None,
                 gpus=gpus,
                 scheduler=(str(item["scheduler"]) if item.get("scheduler") else None),
-                stop_file=str(item.get("stop_file") or f"results/{item.get('name')}/QUEUE_STOP"),
+                stop_file=str(item.get("stop_file") or f"results/scheduler/{item.get('name')}/QUEUE_STOP"),
                 stop_autogen_file=str(
-                    item.get("stop_autogen_file") or f"results/{item.get('name')}/STOP_AUTOGEN"
+                    item.get("stop_autogen_file") or f"results/scheduler/{item.get('name')}/STOP_AUTOGEN"
                 ),
                 state_file=str(
-                    item.get("state_file") or f"results/{item.get('name')}/queue_scheduler_state.json"
+                    item.get("state_file") or f"results/scheduler/{item.get('name')}/queue_scheduler_state.json"
                 ),
                 honor_stop_autogen=bool(item.get("honor_stop_autogen", True)),
             )
@@ -187,7 +187,7 @@ def load_config(path: Path | None = None) -> MetaConfig:
         max_per_gpu=int(raw.get("max_per_gpu") or DEFAULT_MAX_PER_GPU),
         poll_sec=float(raw.get("poll_sec") or 15),
         override_city_schedulers=bool(raw.get("override_city_schedulers", False)),
-        budget_path=str(raw.get("budget_path") or "results/meta_scheduler_budget.json"),
+        budget_path=str(raw.get("budget_path") or "results/scheduler/meta_scheduler_budget.json"),
         datasets=[d for d in datasets if d.name],
         source_path=path,
         mtime=mtime,
