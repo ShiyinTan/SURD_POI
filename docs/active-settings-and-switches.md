@@ -29,6 +29,30 @@ Improved ⊥ mode: both can combine. Incremental re-smooths from **raw** cumulat
 
 Old RankFuse xattn settings are untouched. Global defaults stay OFF; only `configs/<city>/<city>-xattn-ppt.yaml` opens the ppt bundle.
 
+## Score residuals (t599 / 4GPU plan)
+
+Post-`logit_fuse` additives. Coefficients are learnable scalars **initialized at 0** (identity until trained). Neighborhood transition stays second-priority and default OFF.
+
+| Key | Default | Notes |
+|---|---|---|
+| `use_stay_residual` | `false` | $I_j=1[j=p_{last}]$ on **true** last check-in (no `last_poi` fallback) |
+| `use_personal_timed` | `false` | $H_j=\log(1+n)$ personal next-hop by depart hour±`personal_timed_hour_window` |
+| `personal_timed_hour_window` | `2` | circular hour distance ≤ window |
+| `use_nbhd_transition` | `false` | reserved; keep OFF unless coverage evidence |
+| `stay_pair_loss_weight` | `0.0` | optional `softplus(z_last−z_y)` when last≠y; train-only |
+
+Prepare always writes `timed_dest.npz` from train prefixes. Train/eval attach it only when `use_personal_timed=true`.
+
+### City settings (global OFF; open only here)
+
+| Setting | Intent |
+|---|---|
+| `bandung-t599-trans-uffn` | TRANS_UFFN strong baseline (residuals OFF); `synergy_seq_max_len=max_history=50`; `select_by=val` |
+| `bandung-t599-stay` / `-timed` / `-joint` | Minimal ablations on TRANS_UFFN |
+| `bandung-t599-ppt-joint` / `-plain-joint` / `-ref-joint` | Same residuals under PPT / PLAIN / REF |
+| `beijing-t599-timed` | Beijing validate: timed ON, **stay OFF** |
+| `tokyo-t599-timed` / `-joint` | Tokyo validate: timed first; joint allows learnable stay (protect true stays) |
+
 ## Train start (after prepare)
 
 ```bash
@@ -36,4 +60,8 @@ python3 scripts/prepare.py --config configs/beijing/beijing-xattn-ppt.yaml --out
 python3 scripts/train.py --config configs/beijing/beijing-xattn-ppt.yaml --data results/beijing/beijing-xattn-ppt
 ```
 
-Same pattern for `tokyo`, `bandung`, … (15 cities).
+Same pattern for `tokyo`, `bandung`, … (15 cities). t599 Bandung climb example:
+
+```bash
+python3 scripts/run_all.py --cities bandung --setting bandung-t599-trans-uffn --gpus 0
+```

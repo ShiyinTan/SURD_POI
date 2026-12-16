@@ -30,6 +30,7 @@ from src.data.signals import (
     signal_index_path,
 )
 from src.data.surd import load_prior, torch_prior
+from src.data.timed_dest import load_timed_dest, timed_dest_path
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS
 from src.model.objectives import PriorDecoder, training_step
@@ -187,6 +188,11 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     us_red = surd_loss_mode in {"us_red", "us+red", "usred"}
     if hasattr(model, "attach_surd_prior") and not incremental:
         model.attach_surd_prior(prior)
+    timed_path = timed_dest_path(data_dir)
+    if bool(cfg.get("use_personal_timed", False)) and timed_path.is_file() and hasattr(model, "attach_timed_dest"):
+        model.attach_timed_dest(load_timed_dest(timed_path))
+    elif bool(cfg.get("use_personal_timed", False)) and not timed_path.is_file():
+        raise FileNotFoundError(f"missing {timed_path.name}; re-run prepare.py for personal timed dest")
     decoder = PriorDecoder(model.widths[0], len(MULTIS)).to(device)
     if us_red:
         for param in decoder.parameters():
@@ -334,6 +340,7 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
                 surd_us_weight=float(cfg.get("surd_us_weight", 1.0) or 0.0),
                 surd_red_weight=float(cfg.get("surd_red_weight", 1.0) or 0.0),
                 use_cutoff_filter=not incremental,
+                stay_pair_loss_weight=float(cfg.get("stay_pair_loss_weight", 0.0) or 0.0),
             )
             if not torch.isfinite(loss):
                 raise RuntimeError(f"non-finite loss at epoch {epoch} step {steps}")

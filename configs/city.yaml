@@ -59,6 +59,12 @@ surd_cand_bias_scale: 1.0
 use_surd_hist_token: false
 surd_hist_token_hidden: 32
 surd_hist_token_targets: p
+# Score residuals after logit_fuse (default OFF; open only in city settings).
+use_stay_residual: false
+use_personal_timed: false
+use_nbhd_transition: false
+personal_timed_hour_window: 2
+stay_pair_loss_weight: 0.0
 # Dense SURD MoE over 16 blocks (default off). none|sample|candidate|both.
 # ω=16·softmax(g(s)/τ); no top-k. LB/z-loss optional and off.
 surd_moe_mode: none

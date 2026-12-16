@@ -132,6 +132,11 @@ class Recommender(nn.Module):
         )
         # Rank-aware a⊕s fusion (default sum = legacy add). Opt-in via logit_fuse_mode.
         self.logit_fuse = LogitFuse(cfg)
+        from src.model.score_residual import ScoreResidual
+
+        self.score_residual = ScoreResidual(cfg)
+        if not self.score_residual.enabled():
+            self.score_residual = None
         self.embed_fusion = build_embed_fusion(
             cfg,
             n_poi_in,
@@ -491,6 +496,16 @@ class Recommender(nn.Module):
             return logits
         return logits + bias.unsqueeze(0)
 
+    def _apply_score_residual(self, logits: torch.Tensor, batch) -> torch.Tensor:
+        """Post-fuse residuals (stay I_j / personal timed H_j). No-op when off."""
+        if self.score_residual is None:
+            return logits
+        return self.score_residual(logits, batch)
+
+    def attach_timed_dest(self, index) -> None:
+        if self.score_residual is not None:
+            self.score_residual.attach_timed_index(index)
+
     def forward(self, batch):
         query = self.encode_query(batch)
         omega_s, omega_c = self._surd_moe_omegas(batch)
@@ -515,7 +530,7 @@ class Recommender(nn.Module):
             if hasattr(self.logit_fuse, "bind_rank_labels"):
                 self.logit_fuse.bind_rank_labels(getattr(batch, "y", None))
             logits = self.logit_fuse(logits, extra)
-            return self._add_surd_cand_bias(logits)
+            return self._apply_score_residual(self._add_surd_cand_bias(logits), batch)
         if not self._strong_logit_expr():
             logits = self._dot_logits(query)
             extra = self.extra_logits(batch, query=query)
@@ -523,7 +538,7 @@ class Recommender(nn.Module):
             if hasattr(self.logit_fuse, "bind_rank_labels"):
                 self.logit_fuse.bind_rank_labels(getattr(batch, "y", None))
             logits = self.logit_fuse(logits, extra)
-            return self._add_surd_cand_bias(logits)
+            return self._apply_score_residual(self._add_surd_cand_bias(logits), batch)
         flags: list[str] = []
         stack = None
         if self.candidate_signals is not None:
@@ -551,7 +566,7 @@ class Recommender(nn.Module):
             history_states=hist_states,
             history_valid=hist_valid,
         )
-        return self._add_surd_cand_bias(logits)
+        return self._apply_score_residual(self._add_surd_cand_bias(logits), batch)
 
     def explain_one(self, query, poi_index):
         if query.ndim != 1:

@@ -40,6 +40,7 @@ from src.data.surd import (
     save_quantizer,
     smoothing_alpha_from_cfg,
 )
+from src.data.timed_dest import build_timed_dest_records, save_timed_dest, timed_dest_path
 from src.data.synthetic import make_synthetic_splits
 from src.data.user_gnn import ensure_user_gnn_snapshots
 from src.evaluate import coverage_counts
@@ -138,6 +139,9 @@ def prepare(cfg, splits, out_dir):
         split_ids=causal_split_ids,
     )
     save_signal_index(signal_index_path(out_dir, "causal_all"), causal_index)
+    # Personal timed-destination index (always written; cheap; used when use_personal_timed).
+    timed_payload = build_timed_dest_records(examples["train"], float(cfg["utc_offset_hours"]))
+    save_timed_dest(timed_dest_path(out_dir), timed_payload)
     counts = train_poi_counts(examples["train"], vocab.n_poi)
     threshold = head_threshold(counts, cfg["head_quantile"])
     conflicts = trail_key_conflicts(splits)
@@ -179,6 +183,7 @@ def prepare(cfg, splits, out_dir):
         "select_metric": cfg.get("select_metric", "recall@1"),
         "surd_prior_mode": prior_mode,
         "surd_prior_improved": bool(cfg.get("surd_prior_improved", False)),
+        "timed_dest_n_records": int(timed_payload.get("n_records", 0) or 0),
         "surd_alpha": alpha,
         "surd_num_segments": (
             len(incremental_meta) if incremental_meta is not None else None

@@ -419,6 +419,18 @@ def load_config(path):
             raise ValueError(f"{key} must be >= 0")
     if "surd_prior_improved" in cfg and not isinstance(cfg["surd_prior_improved"], bool):
         raise ValueError("surd_prior_improved must be true or false")
+    for key in ("use_stay_residual", "use_personal_timed", "use_nbhd_transition"):
+        if key in cfg and not isinstance(cfg[key], bool):
+            raise ValueError(f"{key} must be true or false")
+    if "personal_timed_hour_window" in cfg:
+        w = cfg["personal_timed_hour_window"]
+        if isinstance(w, bool) or int(w) < 0:
+            raise ValueError("personal_timed_hour_window must be an integer >= 0")
+    if "stay_pair_loss_weight" in cfg and float(cfg["stay_pair_loss_weight"]) < 0.0:
+        raise ValueError("stay_pair_loss_weight must be >= 0")
+    if bool(cfg.get("use_nbhd_transition", False)):
+        # Second-priority: keep off unless evidence justifies enabling.
+        pass
     if "surd_prior_mode" in cfg:
         spm = str(cfg["surd_prior_mode"]).lower()
         if spm not in {"legacy", "static", "incremental", "incr", "snapshot", "segments"}:
