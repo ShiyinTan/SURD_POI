@@ -19,8 +19,8 @@ def _batch(batch=2, length=6, n_poi=20, n_cat=8):
     time[..., 5] = 1.0
     loc = torch.randn(batch, length, 8)
     valid = torch.ones(batch, length, dtype=torch.bool)
-    # Right-pad last two steps on row 1.
-    valid[1, -2:] = False
+    # Left-pad first two steps on row 1 (right-aligned history).
+    valid[1, :2] = False
     return SimpleNamespace(poi=poi, category=category, time=time, loc=loc, valid=valid)
 
 

@@ -198,7 +198,7 @@ Fixed choices in those modules: post-norm ReLU encoders, one shared position tab
 | `test_all_prefix_and_future_does_not_enter_history` | length-4 trail → 3 samples; the target does not enter the features |
 | `test_truncated_window_clears_the_first_step` | a truncated window still zeros its own first step |
 | `test_tie_exclusion_and_duplicates` | tie windows drop; exact duplicate rows drop; repeat POIs stay |
-| `test_oov_history_and_padding` | unknown history ids, right padding |
+| `test_oov_history_and_padding` | unknown history ids, left padding (right-aligned) |
 | `test_manifest_reconcile` | matched / OOV / mismatch books; a foreign manifest city raises |
 | `test_hand_allocation` | the hand-worked 26-d allocation |
 | `test_joint_conserves_and_shrinks` | teacher sums to 1; shrinkage weight |

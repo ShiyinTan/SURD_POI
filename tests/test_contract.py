@@ -192,8 +192,10 @@ class TestFeatures(unittest.TestCase):
         short["event_key"] = "short"
         batch = collate_prefixes([short, example], "shanghai")
         self.assertEqual(tuple(batch.poi.shape), (2, 2))
-        self.assertTrue(torch.equal(batch.valid[0], torch.tensor([True, False])))
-        self.assertEqual(int(batch.poi[0, 1]), 0)
+        # Right-aligned: short row pads on the left; last POI at the right end.
+        self.assertTrue(torch.equal(batch.valid[0], torch.tensor([False, True])))
+        self.assertEqual(int(batch.poi[0, 0]), 0)
+        self.assertEqual(int(batch.poi[0, 1]), int(short["poi"][0]))
 
     def test_remove_unseen_user_poi_drops_unseen_users(self):
         train_rows = [row("a", 1, 10, "food", 0, source=0), row("a", 1, 11, "food", 1, source=1)]

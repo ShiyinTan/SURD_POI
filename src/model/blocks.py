@@ -308,7 +308,7 @@ class SourceEncoder(nn.Module):
             for name, delta in token_deltas.items():
                 if name in tokens and delta is not None:
                     tokens[name] = tokens[name] + delta
-        # True = ignore. Right-padding. Default readout = last valid step.
+        # True = ignore. Left-padding (right-aligned). Default readout = last valid step.
         padding = ~batch.valid
         last = last_valid_index(batch.valid)
         hidden = {}
