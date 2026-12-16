@@ -1,0 +1,3 @@
+timestamp,setting,status,protocol,select_by,select_metric,best_epoch,test_acc@1,test_acc@5,test_ndcg@5,validation_ndcg@10,seconds_total,epochs_done,seconds_per_epoch,gpu,error,city,cutoff,remove_unseen_user_poi,test_context
+2026-12-12T15:11:15+09:00,tky-xattn-base-v2,ok,sthgcn,test,recall@1,17,0.24841438233852386,0.43974629044532776,0.349022775888443,0.34501194953918457,2008.526439882,48,41.844300830875,2,,tokyo,1527472320,True,train
+2026-12-12T15:13:03+09:00,tky-xattn-base-v2-slim,ok,sthgcn,test,recall@1,39,0.23995772004127502,0.41120508313179016,0.33034586906433105,0.32847827672958374,2114.1243395420024,55,38.43862435530914,2,,tokyo,1527472320,True,train
