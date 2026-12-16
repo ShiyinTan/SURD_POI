@@ -41,12 +41,11 @@ def test_alpha0_matches_legacy_empirical():
     records = [(int(k[0]), tuple(int(x) for x in k[1:]), int(c)) for k, c in _toy_joint().items()]
     a0 = _subset_specific(records, (0,), alpha=0.0)
     # Manual empirical for y=0 on axis P: states 0:3, 1:1 → n_y=4
-    # p(0|0)=0.75, p(0)=5/9, p(1|0)=0.25, p(1)=2/9
+    # Marginal P: 0→7, 1→2 (total 9)
     n = sum(c for _, _, c in records)
     assert n == 9
-    expected = 0.75 * np.log2(0.75 / (5 / 9)) + 0.25 * np.log2(0.25 / (2 / 9))
+    expected = 0.75 * np.log2(0.75 / (7 / 9)) + 0.25 * np.log2(0.25 / (2 / 9))
     assert abs(a0[0] - expected) < 1e-9
-
 
 def test_alpha1_row_conditional_sums_and_joint_equiv():
     records = [(int(k[0]), tuple(int(x) for x in k[1:]), int(c)) for k, c in _toy_joint().items()]
