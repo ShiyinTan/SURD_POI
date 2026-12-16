@@ -417,6 +417,31 @@ def load_config(path):
     for key in ("surd_moe_lb_weight", "surd_moe_zloss_weight"):
         if key in cfg and float(cfg[key]) < 0.0:
             raise ValueError(f"{key} must be >= 0")
+    if "surd_prior_improved" in cfg and not isinstance(cfg["surd_prior_improved"], bool):
+        raise ValueError("surd_prior_improved must be true or false")
+    if "surd_prior_mode" in cfg:
+        spm = str(cfg["surd_prior_mode"]).lower()
+        if spm not in {"legacy", "static", "incremental", "incr", "snapshot", "segments"}:
+            raise ValueError("surd_prior_mode must be legacy|incremental")
+    if "surd_num_segments" in cfg:
+        ns = cfg["surd_num_segments"]
+        if isinstance(ns, bool) or int(ns) < 1:
+            raise ValueError("surd_num_segments must be an integer >= 1")
+    if "surd_loss_mode" in cfg:
+        slm = str(cfg["surd_loss_mode"]).lower()
+        if slm not in {"kl", "legacy", "us_red", "us+red", "usred"}:
+            raise ValueError("surd_loss_mode must be kl|us_red")
+    for key in ("surd_us_weight", "surd_red_weight"):
+        if key in cfg and float(cfg[key]) < 0.0:
+            raise ValueError(f"{key} must be >= 0")
+    if "surd_history_index" in cfg:
+        shi = str(cfg["surd_history_index"]).lower()
+        if shi not in {"output_id", "output", "id_minus_2", "minus2", "input_id", "input", "legacy"}:
+            raise ValueError("surd_history_index must be output_id|input_id")
+    if "surd_eval_mode" in cfg:
+        sem = str(cfg["surd_eval_mode"]).lower()
+        if sem not in {"legacy", "dot", "model_forward", "forward", "model"}:
+            raise ValueError("surd_eval_mode must be legacy|model_forward")
     if "contrastive_weight" in cfg and float(cfg["contrastive_weight"]) < 0.0:
         raise ValueError("contrastive_weight must be >= 0")
     if "contrastive_temp" in cfg and float(cfg["contrastive_temp"]) <= 0.0:

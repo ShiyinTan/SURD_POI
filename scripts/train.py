@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.config import load_config, set_seed
-from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS, iter_batches
+from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS, collate_prefixes, iter_batches
 from src.data.massive_steps import load_examples, load_vocab
 from src.data.signals import (
     SIGNAL_VERSION,
@@ -40,6 +40,68 @@ from src.model.users import dumps_manifest, load_snapshot_dir
 
 def _device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _load_incremental_priors(data_dir, device):
+    """Load prior_01.npz … prior_K.npz (+ meta). Returns (list[TorchPrior|None], meta).
+
+    Index 0 is unused (snapshot_id starts at 1). Entry None means no usable prior.
+    """
+    data_dir = Path(data_dir)
+    meta_path = data_dir / "prior_snapshots.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"missing {meta_path}; re-run prepare with surd_prior_mode=incremental")
+    with open(meta_path, encoding="utf-8") as handle:
+        meta = json.load(handle)
+    n = int(meta["n_snapshots"])
+    priors = [None]  # 1-based
+    for k in range(1, n + 1):
+        path = data_dir / f"prior_{k:02d}.npz"
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        priors.append(torch_prior(load_prior(path)).to(device))
+    return priors, meta
+
+
+def _assign_snapshot_ids(examples, snapshot_meta):
+    """Latest snapshot with max_target_time < as_of; else 0 (no prior)."""
+    cutoffs = [int(s["max_target_time"]) for s in snapshot_meta["snapshots"]]
+    assigned = []
+    for ex in examples:
+        as_of = int(ex["as_of"])
+        sid = 0
+        for k, tmax in enumerate(cutoffs, start=1):
+            if tmax < as_of:
+                sid = k
+            else:
+                break
+        assigned.append(sid)
+    return assigned
+
+
+def iter_snapshot_batches(examples, batch_size, city, snapshot_meta):
+    """Sort by (as_of, target_time, event_key); batch within the same snapshot_id."""
+    sids = _assign_snapshot_ids(examples, snapshot_meta)
+    packed = list(zip(examples, sids))
+    packed.sort(
+        key=lambda item: (
+            int(item[0]["as_of"]),
+            int(item[0]["target_time"]),
+            str(item[0].get("event_key", "")),
+            int(item[1]),
+        )
+    )
+    batch_size = max(1, int(batch_size))
+    i = 0
+    n = len(packed)
+    while i < n:
+        sid = packed[i][1]
+        chunk = [packed[i][0]]
+        i += 1
+        while i < n and packed[i][1] == sid and len(chunk) < batch_size:
+            chunk.append(packed[i][0])
+            i += 1
+        yield collate_prefixes(chunk, city), sid
 
 
 def metric_improved(score, best_score):
@@ -101,7 +163,16 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
     if vocab.city != cfg["city"]:
         raise ValueError(f"vocab city {vocab.city} != config city {cfg['city']}")
     examples = load_examples(data_dir / "examples.pt", vocab.fingerprint())
-    prior = torch_prior(load_prior(data_dir / "prior.npz")).to(device)
+    prior_mode = str(cfg.get("surd_prior_mode", "legacy") or "legacy").lower()
+    incremental = prior_mode in {"incremental", "incr", "snapshot", "segments"}
+    snapshot_priors = None
+    snapshot_meta = None
+    final_prior = torch_prior(load_prior(data_dir / "prior.npz")).to(device)
+    if incremental:
+        snapshot_priors, snapshot_meta = _load_incremental_priors(data_dir, device)
+        prior = final_prior  # val/test + checkpoint metadata
+    else:
+        prior = final_prior
     with open(data_dir / "manifest.json", encoding="utf-8") as handle:
         manifest = json.load(handle)
     store = None
@@ -112,9 +183,14 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         store = load_snapshot_dir(cfg["snapshot_dir"])
         snapshot_text = dumps_manifest(store)
     model = build_recommender(cfg, vocab, store).to(device)
-    if hasattr(model, "attach_surd_prior"):
+    surd_loss_mode = str(cfg.get("surd_loss_mode", "kl") or "kl").lower()
+    us_red = surd_loss_mode in {"us_red", "us+red", "usred"}
+    if hasattr(model, "attach_surd_prior") and not incremental:
         model.attach_surd_prior(prior)
     decoder = PriorDecoder(model.widths[0], len(MULTIS)).to(device)
+    if us_red:
+        for param in decoder.parameters():
+            param.requires_grad_(False)
     if model.candidate_signals is not None and bool(cfg.get("freeze_signal_scales", False)):
         for param in model.candidate_signals.parameters():
             param.requires_grad_(False)
@@ -186,14 +262,41 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
         # Train and validation read the train index. Test may read train+val.
         _attach_signals(model, cfg, get_index, "train")
         model.train()
+        if hasattr(model, "clear_surd_prior"):
+            model.clear_surd_prior()
+        active_sid = None
         # Optional soft-rank τ anneal for logit_fuse_mode=rankfuse (no-op otherwise).
         fuse = getattr(model, "logit_fuse", None)
         if fuse is not None and hasattr(fuse, "set_epoch"):
             fuse.set_epoch(epoch)
         total = 0.0
         seen = 0
-        for batch in iter_batches(examples["train"], int(cfg["batch_size"]), cfg["city"]):
+        if incremental:
+            batch_iter = iter_snapshot_batches(
+                examples["train"], int(cfg["batch_size"]), cfg["city"], snapshot_meta
+            )
+        else:
+            batch_iter = ((b, None) for b in iter_batches(examples["train"], int(cfg["batch_size"]), cfg["city"]))
+        for batch, sid in batch_iter:
             batch.to(device)
+            if incremental:
+                if sid != active_sid:
+                    active_sid = sid
+                    if hasattr(model, "attach_surd_prior"):
+                        if sid and snapshot_priors is not None and sid < len(snapshot_priors):
+                            model.attach_surd_prior(snapshot_priors[sid])
+                            step_prior = snapshot_priors[sid]
+                        else:
+                            model.clear_surd_prior()
+                            step_prior = None
+                else:
+                    step_prior = (
+                        snapshot_priors[sid]
+                        if sid and snapshot_priors is not None and sid < len(snapshot_priors)
+                        else None
+                    )
+            else:
+                step_prior = prior
             train_batch = (
                 augment_trajectory(batch, traj_aug, p=traj_aug_p)
                 if traj_aug not in {"", "none", "off", "false"}
@@ -209,7 +312,7 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
                 model,
                 decoder,
                 train_batch,
-                prior,
+                step_prior,
                 cfg["lambda_surd"],
                 label_smoothing=float(cfg.get("label_smoothing", 0.0) or 0.0),
                 logit_temp=float(cfg.get("logit_temp", 1.0) or 1.0),
@@ -227,6 +330,10 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
                 rec_margin=float(cfg.get("rec_margin", 0.5) or 0.5),
                 rec_mix_alpha=float(cfg.get("rec_mix_alpha", 0.3) or 0.3),
                 rec_focal_gamma=float(cfg.get("rec_focal_gamma", 2.0) or 2.0),
+                surd_loss_mode=surd_loss_mode,
+                surd_us_weight=float(cfg.get("surd_us_weight", 1.0) or 0.0),
+                surd_red_weight=float(cfg.get("surd_red_weight", 1.0) or 0.0),
+                use_cutoff_filter=not incremental,
             )
             if not torch.isfinite(loss):
                 raise RuntimeError(f"non-finite loss at epoch {epoch} step {steps}")
@@ -250,6 +357,8 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             eval_avg = ema
         avg_backup = eval_avg.copy_to(model) if eval_avg is not None else None
         try:
+            if hasattr(model, "attach_surd_prior"):
+                model.attach_surd_prior(final_prior)
             _attach_signals(model, cfg, get_index, "validation")
             validation, grouped, timing, user_coverage = run_ranking(
                 model, examples.get("validation", []), poi_counts, head_min, cfg, device

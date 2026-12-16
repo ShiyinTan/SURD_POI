@@ -169,12 +169,18 @@ class Recommender(nn.Module):
         self.surd_hist_token_targets = str(cfg.get("surd_hist_token_targets", "p") or "p").lower()
         # Dense SURD MoE over 16 blocks (t458u). none|sample|candidate|both.
         self.surd_moe_mode = str(cfg.get("surd_moe_mode", "none") or "none").lower()
+        # ppt: output_id (PAD/UNK drop + ID−2). Legacy climbs may set input_id.
+        # Default input_id keeps old xattn runs unchanged; ppt yamls set output_id (ID−2).
+        self.surd_history_index = str(cfg.get("surd_history_index", "input_id") or "input_id").lower()
+        self.surd_eval_mode = str(cfg.get("surd_eval_mode", "legacy") or "legacy").lower()
+        self.surd_loss_mode = str(cfg.get("surd_loss_mode", "kl") or "kl").lower()
         # Do NOT assign self._surd_teacher = None here: attach_surd_prior registers
         # it as a buffer; a plain attribute of the same name makes register_buffer raise.
         self.surd_cand_bias = None
         self.surd_hist_token = None
         self.surd_moe = None
         self._surd_moe_aux: dict = {}
+        self._surd_prior_cutoff = None
         if self.use_surd_cand_bias:
             from src.model.surd_inject import SurdCandBias
 
@@ -206,12 +212,25 @@ class Recommender(nn.Module):
                 # Candidate routing gets its own gates; sample routing stays shared-init identical.
                 self.surd_moe_cand = SurdMoERouter(**moe_kw)
 
+    def clear_surd_prior(self) -> None:
+        """Detach teacher buffer (epoch start / no-snapshot batches)."""
+        if "_surd_teacher" in self._buffers:
+            self._buffers["_surd_teacher"] = None
+        self.__dict__.pop("_surd_teacher", None)
+        self._surd_moe_aux = {}
+        self._surd_prior_cutoff = None
+
     def attach_surd_prior(self, prior) -> None:
         """Attach per-POI teacher table + fill teacher_global mean when needed."""
+        if prior is None:
+            self.clear_surd_prior()
+            return
         teacher = getattr(prior, "teacher", None)
         valid = getattr(prior, "valid", None)
         if teacher is None:
+            self.clear_surd_prior()
             return
+        self._surd_prior_cutoff = int(getattr(prior, "cutoff", 0) or 0)
         full = torch.as_tensor(teacher, dtype=torch.float32)
         # Keep a device-movable buffer for hist/cand injections.
         # Prefer direct _buffers writes: a stale plain attr named _surd_teacher
@@ -242,27 +261,46 @@ class Recommender(nn.Module):
             return
         self.surd_block_gate.set_teacher_mean(tensor.mean(dim=0))
 
+    def _history_index_mode(self) -> str:
+        return str(getattr(self, "surd_history_index", "output_id") or "output_id").lower()
+
     def _history_teacher_rows(self, batch):
         teacher = getattr(self, "_surd_teacher", None)
         if teacher is None:
             return None
         from src.model.surd_inject import mean_history_teacher
 
-        return mean_history_teacher(teacher, batch.poi, batch.valid)
+        return mean_history_teacher(
+            teacher, batch.poi, batch.valid, index_mode=self._history_index_mode()
+        )
 
     def _surd_moe_omegas(self, batch):
-        """Dense MoE ω for sample and/or candidate. Returns (ω_s[B,16]|None, ω_c[V,16]|None)."""
+        """Dense MoE ω for sample and/or candidate. Returns (ω_s[B,16]|None, ω_c[V,16]|None).
+
+        No teacher (incremental early segment): neutral ω≡1 so bilateral routing stays on.
+        """
         self._surd_moe_aux = {}
         if self.surd_moe is None:
             return None, None
         teacher = getattr(self, "_surd_teacher", None)
-        if teacher is None:
-            return None, None
         mode = self.surd_moe_mode
+        from src.model.surd_inject import N_BLOCKS
+
+        batch_size = int(batch.poi.shape[0])
+        vocab_n = int(self.W.shape[0])
+        ones_s = self.W.new_ones((batch_size, N_BLOCKS))
+        ones_c = self.W.new_ones((vocab_n, N_BLOCKS))
+        if teacher is None:
+            omega_s = ones_s if mode in {"sample", "hist", "both", "sample_cand", "all"} else None
+            omega_c = ones_c if mode in {"candidate", "cand", "both", "sample_cand", "all"} else None
+            return omega_s, omega_c
         omega_s = omega_c = None
         aux_acc: dict = {}
+        hist_mode = self._history_index_mode()
         if mode in {"sample", "hist", "both", "sample_cand", "all"}:
-            s_bar = self.surd_moe.pool_history(teacher, batch.poi, batch.valid)
+            s_bar = self.surd_moe.pool_history(
+                teacher, batch.poi, batch.valid, index_mode=hist_mode
+            )
             omega_s, aux_s = self.surd_moe.route(s_bar)
             aux_acc.update({f"sample_{k}": v for k, v in aux_s.items()})
         if mode in {"candidate", "cand", "both", "sample_cand", "all"}:
@@ -288,11 +326,13 @@ class Recommender(nn.Module):
         teacher = getattr(self, "_surd_teacher", None)
         if teacher is None:
             return full
-        v = int(teacher.shape[0])
-        ids = batch.poi.long().clamp(0, max(v - 1, 0))
-        steps = teacher.index_select(0, ids.reshape(-1)).view(*ids.shape, teacher.shape[-1])
+        from src.model.surd_inject import history_teacher_steps
+
+        steps, step_ok = history_teacher_steps(
+            teacher, batch.poi, batch.valid, index_mode=self._history_index_mode()
+        )
         delta = self.surd_hist_token(steps)
-        mask = batch.valid.unsqueeze(-1).to(dtype=delta.dtype)
+        mask = step_ok.unsqueeze(-1).to(dtype=delta.dtype)
         delta = delta * mask
         targets = self.surd_hist_token_targets
         out = dict(full)

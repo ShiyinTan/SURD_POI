@@ -140,6 +140,14 @@ def metrics_by_mask(ranks, masks, ks):
 
 @torch.no_grad()
 def predict_topk(model, batch, vocab, k, chunk):
+    eval_mode = str(getattr(model, "surd_eval_mode", "") or "").lower()
+    if not eval_mode:
+        # Fall back to cfg-like attribute if set on module; else legacy.
+        eval_mode = "legacy"
+    if eval_mode in {"model_forward", "forward", "model"}:
+        scores = model(batch)
+        top = scores.topk(min(int(k), scores.shape[-1]), dim=-1)
+        return vocab.decode_output(top.indices), top.values
     query = model.encode_query(batch)
     scores, index = exact_blockwise_topk(query, model.W, model.b, k, chunk, extra=model.extra_logits(batch))
     return vocab.decode_output(index), scores
@@ -154,6 +162,8 @@ def output_dim_ok(cfg):
 def run_ranking(model, examples, poi_counts, head_min, cfg, device):
     model.eval()
     ks = tuple(int(k) for k in cfg["topk"])
+    eval_mode = str(cfg.get("surd_eval_mode", getattr(model, "surd_eval_mode", "legacy")) or "legacy").lower()
+    model_forward = eval_mode in {"model_forward", "forward", "model"}
     if not examples:
         empty = ranking_metrics(torch.zeros(0), ks)
         timing = {"samples_per_s": 0.0, "latency_p50": 0.0, "latency_p95": 0.0, "n": 0}
@@ -167,22 +177,35 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device):
     for batch in iter_batches(examples, int(cfg["batch_size"]), cfg["city"]):
         batch.to(device)
         tick = time.perf_counter()
-        query = model.encode_query(batch)
-        if bool(cfg.get("topk_rerank", False)):
-            content = query @ model.W.T + model.b
-            extra = model.extra_logits(batch)
-            scores = content if extra is None else content + extra
-            scores = _topk_rerank(
-                scores,
-                content,
-                int(cfg.get("topk_rerank_k", 20) or 20),
-                float(cfg.get("topk_rerank_mix", 0.35) or 0.0),
-            )
+        if model_forward:
+            scores = model(batch)
+            if bool(cfg.get("topk_rerank", False)):
+                # Optional rerank still uses content-only as the secondary view.
+                content = model.encode_query(batch) @ model.W.T + model.b
+                scores = _topk_rerank(
+                    scores,
+                    content,
+                    int(cfg.get("topk_rerank_k", 20) or 20),
+                    float(cfg.get("topk_rerank_mix", 0.35) or 0.0),
+                )
             rank = _ranks_from_scores(scores, batch.y)
         else:
-            rank = true_ranks(
-                query, model.W, model.b, batch.y, int(cfg["score_chunk"]), extra=model.extra_logits(batch)
-            )
+            query = model.encode_query(batch)
+            if bool(cfg.get("topk_rerank", False)):
+                content = query @ model.W.T + model.b
+                extra = model.extra_logits(batch)
+                scores = content if extra is None else content + extra
+                scores = _topk_rerank(
+                    scores,
+                    content,
+                    int(cfg.get("topk_rerank_k", 20) or 20),
+                    float(cfg.get("topk_rerank_mix", 0.35) or 0.0),
+                )
+                rank = _ranks_from_scores(scores, batch.y)
+            else:
+                rank = true_ranks(
+                    query, model.W, model.b, batch.y, int(cfg["score_chunk"]), extra=model.extra_logits(batch)
+                )
         latencies.append(time.perf_counter() - tick)
         ranks.append(rank.detach().cpu())
         labels = batch.y.detach().cpu().tolist()

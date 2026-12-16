@@ -24,6 +24,7 @@ from src.data.signals import (
     signal_index_path,
 )
 from src.data.massive_steps import load_examples, load_vocab
+from src.data.surd import load_prior, torch_prior
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS, block_signature, resolve_history_widths
 from src.model.objectives import PriorDecoder
@@ -63,6 +64,10 @@ def load_for_eval(data_dir, ckpt_path):
             raise ValueError("checkpoint snapshot manifest does not match snapshot_dir")
     model = build_recommender(cfg, vocab, store)
     model.load_state_dict(ckpt["model"])
+    # Restore final SURD prior so bilateral routing / model_forward eval match train.
+    prior_path = data_dir / "prior.npz"
+    if prior_path.is_file() and hasattr(model, "attach_surd_prior"):
+        model.attach_surd_prior(torch_prior(load_prior(prior_path)))
     # Ranking does not use the redundancy head. Loading it checks the checkpoint is complete.
     decoder = PriorDecoder(model.widths[0], len(MULTIS))
     decoder.load_state_dict(ckpt["decoder"])
