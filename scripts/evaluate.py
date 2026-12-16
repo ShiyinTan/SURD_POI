@@ -25,6 +25,7 @@ from src.data.signals import (
 )
 from src.data.massive_steps import load_examples, load_vocab
 from src.data.surd import load_prior, torch_prior
+from src.data.timed_dest import load_timed_dest, timed_dest_path
 from src.evaluate import run_ranking
 from src.model.blocks import MULTIS, block_signature, resolve_history_widths
 from src.model.objectives import PriorDecoder
@@ -68,6 +69,9 @@ def load_for_eval(data_dir, ckpt_path):
     prior_path = data_dir / "prior.npz"
     if prior_path.is_file() and hasattr(model, "attach_surd_prior"):
         model.attach_surd_prior(torch_prior(load_prior(prior_path)))
+    timed_path = timed_dest_path(data_dir)
+    if bool(cfg.get("use_personal_timed", False)) and timed_path.is_file() and hasattr(model, "attach_timed_dest"):
+        model.attach_timed_dest(load_timed_dest(timed_path))
     # Ranking does not use the redundancy head. Loading it checks the checkpoint is complete.
     decoder = PriorDecoder(model.widths[0], len(MULTIS))
     decoder.load_state_dict(ckpt["decoder"])

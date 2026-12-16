@@ -344,6 +344,7 @@ def training_step(
     surd_us_weight=1.0,
     surd_red_weight=1.0,
     use_cutoff_filter=True,
+    stay_pair_loss_weight=0.0,
 ):
     logits = model(batch)
     recommendation = recommendation_loss(
@@ -424,6 +425,9 @@ def training_step(
     moe_aux = logits.new_zeros(())
     if hasattr(model, "surd_moe_aux_loss"):
         moe_aux = model.surd_moe_aux_loss()
+    from src.model.score_residual import stay_pair_loss
+
+    stay_pair = stay_pair_loss(logits, batch, weight=float(stay_pair_loss_weight))
     total = (
         recommendation
         + float(lambda_surd) * auxiliary
@@ -431,6 +435,7 @@ def training_step(
         + hard
         + multi
         + moe_aux
+        + stay_pair
     )
     # Stash raw US/Red for logging (weighted forms are us_weight*us_raw inside auxiliary).
     model._last_surd_us_raw = us_raw.detach() if torch.is_tensor(us_raw) else us_raw
