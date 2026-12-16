@@ -1,3 +1,0 @@
-# tokyo, setting user-multihop-3. Personal trail walk with 3 hops.
-use_user_multihop: true
-user_multihop_hops: 3

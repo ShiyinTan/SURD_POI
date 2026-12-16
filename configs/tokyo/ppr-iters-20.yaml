@@ -1,4 +1,0 @@
-# tokyo phase-5 setting
-use_ppr: true
-ppr_alpha: 0.5
-ppr_iters: 20
