@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.model.blocks import EPS, MULTIS, l2_normalize
+from src.model.blocks import EPS, MULTIS, PAIRS, QUADS, SOURCES, TRIPLES, l2_normalize
 
 
 class PriorDecoder(nn.Module):
@@ -61,6 +61,100 @@ def prior_loss(output_weight, labels, prior, widths, decoder):
     per_row = kl_rows(prior.teacher.index_select(0, rows).float(), prediction)
     weighted = prior.weight.index_select(0, rows).float() * per_row
     return weighted.sum() / chosen.numel()
+
+
+def _pi_fifteen(weight_rows, widths):
+    """L2-norm shares over 15 non-shared/non-user blocks: 4 singles + 11 multi.
+
+    widths[0] is the shared base block (excluded). User column is outside weight_rows.
+    """
+    parts = torch.split(weight_rows.float(), tuple(int(w) for w in widths), dim=-1)
+    # parts[0]=base, parts[1:5]=PCTL, parts[5:]=MULTIS
+    keep = parts[1:]
+    norms = torch.stack([part.norm(dim=-1) for part in keep], dim=-1) + EPS
+    return norms / norms.sum(dim=-1, keepdim=True)
+
+
+def _us_loss_rows(teacher_rows, pi):
+    """m * KL(t/m ‖ π) with t=[U,S] (15-d). Zero when m≤EPS."""
+    u = teacher_rows[..., :4]
+    s = teacher_rows[..., 4 + len(MULTIS) :]
+    t = torch.cat([u, s], dim=-1)
+    m = t.sum(dim=-1)
+    active = m > EPS
+    if not bool(active.any()):
+        return teacher_rows.new_zeros(teacher_rows.shape[0])
+    t_hat = t / m.clamp_min(EPS).unsqueeze(-1)
+    safe = pi.clamp_min(EPS)
+    log_t = torch.where(t_hat > 0, t_hat.clamp_min(EPS).log(), torch.zeros_like(t_hat))
+    kl = (t_hat * (log_t - safe.log())).sum(dim=-1)
+    out = m * kl
+    return torch.where(active, out, torch.zeros_like(out))
+
+
+def _source_pair_indices():
+    """Map each MULTIS name → unordered pairs of indices into the 15 π slots (0..3 singles)."""
+    source_index = {name: i for i, name in enumerate(SOURCES)}
+    # π layout: 0..3 = P,C,T,L ; 4.. = MULTIS aligned but Red uses only single π_i
+    out = []
+    for name in MULTIS:
+        idxs = [source_index[ch] for ch in name]
+        pairs = []
+        for a in range(len(idxs)):
+            for b in range(a + 1, len(idxs)):
+                pairs.append((idxs[a], idxs[b]))
+        order = 2 if name in PAIRS else 3 if name in TRIPLES else 4
+        denom = {2: 1, 3: 3, 4: 6}[order]
+        out.append((pairs, denom))
+    return out
+
+
+_RED_PAIR_SPEC = None
+
+
+def _red_loss_rows(teacher_rows, pi):
+    """Σ_A R_A * mean_{i<j in A}(π_i π_j) with pair/triple/quad ÷ 1/3/6."""
+    global _RED_PAIR_SPEC
+    if _RED_PAIR_SPEC is None:
+        _RED_PAIR_SPEC = _source_pair_indices()
+    r = teacher_rows[..., 4 : 4 + len(MULTIS)]
+    acc = teacher_rows.new_zeros(teacher_rows.shape[0])
+    for a, (pairs, denom) in enumerate(_RED_PAIR_SPEC):
+        if not pairs:
+            continue
+        pair_vals = []
+        for i, j in pairs:
+            pair_vals.append(pi[:, i] * pi[:, j])
+        mean_pair = torch.stack(pair_vals, dim=-1).mean(dim=-1)
+        # Spec: divide by 1/3/6 — mean already averages; also scale by 1/denom for order.
+        # "二、三、四元组分别除以 1、3、6" after averaging unordered pairs.
+        # If we already take mean over C(order,2) pairs, dividing again by denom would
+        # double-count. Use mean * (C(order,2)/denom) wait — C(2,2)=1/1, C(3,2)=3/3, C(4,2)=6/6 → 1.
+        # So mean alone matches the ÷1/3/6 when denom=C(order,2). Keep mean.
+        acc = acc + r[:, a] * mean_pair
+    return acc
+
+
+def us_red_loss(output_weight, labels, prior, widths, us_weight=1.0, red_weight=1.0):
+    """Reliability-weighted US + Red over distinct eligible labels. Returns (total, us_raw, red_raw)."""
+    zero = output_weight.new_zeros(())
+    if prior is None or labels.numel() == 0:
+        return zero, zero, zero
+    chosen = torch.unique(labels)
+    good = prior.valid[chosen] & (prior.weight[chosen] > 0)
+    rows = chosen[good]
+    if rows.numel() == 0:
+        return zero, zero, zero
+    hist = output_weight.index_select(0, rows)[:, : sum(widths)]
+    pi = _pi_fifteen(hist, widths)
+    teacher = prior.teacher.index_select(0, rows).float()
+    us_raw = _us_loss_rows(teacher, pi)
+    red_raw = _red_loss_rows(teacher, pi)
+    w = prior.weight.index_select(0, rows).float()
+    us_sum = (w * us_raw).sum() / chosen.numel()
+    red_sum = (w * red_raw).sum() / chosen.numel()
+    total = float(us_weight) * us_sum + float(red_weight) * red_sum
+    return total, us_sum, red_sum
 
 
 def _sample_neg_indices(logits: torch.Tensor, labels: torch.Tensor, n_neg: int) -> torch.Tensor:
@@ -246,6 +340,10 @@ def training_step(
     rec_margin=0.5,
     rec_mix_alpha=0.3,
     rec_focal_gamma=2.0,
+    surd_loss_mode="kl",
+    surd_us_weight=1.0,
+    surd_red_weight=1.0,
+    use_cutoff_filter=True,
 ):
     logits = model(batch)
     recommendation = recommendation_loss(
@@ -259,10 +357,39 @@ def training_step(
         mix_alpha=rec_mix_alpha,
         focal_gamma=rec_focal_gamma,
     )
-    eligible = batch.y[batch.as_of >= prior.cutoff]
-    auxiliary = prior_loss(model.W, eligible, prior, model.widths, decoder)
-    # Keep the redundancy head in the graph on steps where no POI has a prior.
-    auxiliary = auxiliary + decoder.linear.weight.sum() * 0.0
+    loss_mode = str(surd_loss_mode or "kl").lower()
+    us_raw = logits.new_zeros(())
+    red_raw = logits.new_zeros(())
+    if prior is None:
+        auxiliary = logits.new_zeros(())
+        # Keep decoder in the graph when present (legacy KL path).
+        if decoder is not None and loss_mode not in {"us_red", "us+red", "usred"}:
+            auxiliary = auxiliary + decoder.linear.weight.sum() * 0.0
+    elif loss_mode in {"us_red", "us+red", "usred"}:
+        if use_cutoff_filter:
+            eligible = batch.y[batch.as_of >= prior.cutoff]
+        else:
+            eligible = batch.y
+        auxiliary, us_raw, red_raw = us_red_loss(
+            model.W,
+            eligible,
+            prior,
+            model.widths,
+            us_weight=float(surd_us_weight),
+            red_weight=float(surd_red_weight),
+        )
+        # Freeze legacy redundancy decoder out of the graph on ppt path.
+        if decoder is not None:
+            for param in decoder.parameters():
+                param.requires_grad_(False)
+    else:
+        if use_cutoff_filter:
+            eligible = batch.y[batch.as_of >= prior.cutoff]
+        else:
+            eligible = batch.y
+        auxiliary = prior_loss(model.W, eligible, prior, model.widths, decoder)
+        # Keep the redundancy head in the graph on steps where no POI has a prior.
+        auxiliary = auxiliary + decoder.linear.weight.sum() * 0.0
     contrast = logits.new_zeros(())
     weight = float(contrastive_weight)
     query = None
@@ -305,4 +432,9 @@ def training_step(
         + multi
         + moe_aux
     )
+    # Stash raw US/Red for logging (weighted forms are us_weight*us_raw inside auxiliary).
+    model._last_surd_us_raw = us_raw.detach() if torch.is_tensor(us_raw) else us_raw
+    model._last_surd_red_raw = red_raw.detach() if torch.is_tensor(red_raw) else red_raw
+    model._last_surd_us_weighted = (float(surd_us_weight) * us_raw).detach() if torch.is_tensor(us_raw) else us_raw
+    model._last_surd_red_weighted = (float(surd_red_weight) * red_raw).detach() if torch.is_tensor(red_raw) else red_raw
     return total, recommendation, auxiliary

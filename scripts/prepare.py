@@ -31,7 +31,15 @@ from src.data.massive_steps import (
     train_poi_counts,
 )
 from src.data.signals import build_signal_index, save_signal_index, signal_index_path
-from src.data.surd import count_joint, fit_four_source_quantizers, make_26d_prior_from_marginals, save_prior, save_quantizer
+from src.data.surd import (
+    build_incremental_priors,
+    count_joint,
+    fit_four_source_quantizers,
+    make_26d_prior_from_marginals,
+    save_prior,
+    save_quantizer,
+    smoothing_alpha_from_cfg,
+)
 from src.data.synthetic import make_synthetic_splits
 from src.data.user_gnn import ensure_user_gnn_snapshots
 from src.evaluate import coverage_counts
@@ -52,15 +60,48 @@ def prepare(cfg, splits, out_dir):
     examples, stats = build_all_examples(splits, vocab, cfg, manifest_index, manifest_venues)
     if not examples["train"]:
         raise ValueError("no closed-set training examples")
-    cutoff = resolve_cutoff(examples["train"], cfg)
-    reference = reference_examples(examples["train"], cutoff)
-    quantizer = fit_four_source_quantizers(reference, cfg)
-    # Rows in the fit satisfy target_time < cutoff. The loss later uses as_of >= cutoff.
-    quantizer["meta"]["reference_cutoff"] = int(cutoff)
-    joint = count_joint(quantizer, reference, cfg)
-    prior = make_26d_prior_from_marginals(
-        joint, vocab.n_poi, float(cfg["kappa_n"]), float(cfg["kappa_I"]), cutoff
-    )
+    prior_mode = str(cfg.get("surd_prior_mode", "legacy") or "legacy").lower()
+    alpha = smoothing_alpha_from_cfg(cfg)
+    incremental_meta = None
+    if prior_mode in {"incremental", "incr", "snapshot", "segments"}:
+        # Incremental: cancel fixed prior_cutoff_quantile; segment full train by time.
+        quantizer, priors, incremental_meta = build_incremental_priors(
+            examples["train"], vocab.n_poi, cfg
+        )
+        prior = priors[-1]
+        cutoff = int(prior["cutoff"])
+        reference = []
+        for k, snap in enumerate(priors):
+            save_prior(out_dir / f"prior_{k + 1:02d}.npz", snap)
+        save_prior(out_dir / "prior.npz", prior)
+        with open(out_dir / "prior_snapshots.json", "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "mode": "incremental",
+                    "n_snapshots": len(priors),
+                    "alpha": alpha,
+                    "snapshots": incremental_meta,
+                },
+                handle,
+                indent=2,
+            )
+            handle.write("\n")
+    else:
+        cutoff = resolve_cutoff(examples["train"], cfg)
+        reference = reference_examples(examples["train"], cutoff)
+        quantizer = fit_four_source_quantizers(reference, cfg)
+        # Rows in the fit satisfy target_time < cutoff. The loss later uses as_of >= cutoff.
+        quantizer["meta"]["reference_cutoff"] = int(cutoff)
+        joint = count_joint(quantizer, reference, cfg)
+        prior = make_26d_prior_from_marginals(
+            joint,
+            vocab.n_poi,
+            float(cfg["kappa_n"]),
+            float(cfg["kappa_I"]),
+            cutoff,
+            alpha=alpha,
+        )
+        save_prior(out_dir / "prior.npz", prior)
     from src.data.signals import SPLIT_TEST, SPLIT_TRAIN, SPLIT_VAL
 
     train_index = build_signal_index(
@@ -121,7 +162,9 @@ def prepare(cfg, splits, out_dir):
         "stats": stats,
         "coverage": coverage,
         "manifest_report": manifest_report,
-        "n_reference": len(reference),
+        "n_reference": len(reference) if prior_mode not in {"incremental", "incr", "snapshot", "segments"} else int(
+            sum(m["n_segment"] for m in (incremental_meta or []))
+        ),
         "prior_max_abs_gap": prior["max_abs_gap"],
         "n_prior_rows": int(prior["valid"].sum()),
         "vocab_fingerprint": vocab.fingerprint(),
@@ -134,6 +177,12 @@ def prepare(cfg, splits, out_dir):
         "remove_unseen_user_poi": bool(cfg.get("remove_unseen_user_poi", True)),
         "select_by": cfg.get("select_by", "test"),
         "select_metric": cfg.get("select_metric", "recall@1"),
+        "surd_prior_mode": prior_mode,
+        "surd_prior_improved": bool(cfg.get("surd_prior_improved", False)),
+        "surd_alpha": alpha,
+        "surd_num_segments": (
+            len(incremental_meta) if incremental_meta is not None else None
+        ),
         "comparability_note": (
             "causal_all is not strictly comparable to train-only protocol; "
             "closer to STHGCN static all-trajectory graph"
@@ -144,7 +193,7 @@ def prepare(cfg, splits, out_dir):
     save_vocab(out_dir / "vocab.json", vocab)
     save_examples(out_dir / "examples.pt", examples, vocab.fingerprint())
     save_quantizer(out_dir / "quantizer.npz", quantizer)
-    save_prior(out_dir / "prior.npz", prior)
+    # prior.npz already written above for both legacy and incremental paths.
     # Train-only user–user graph for user_mode: gnn. Skipped for lookup/none.
     cfg = ensure_user_gnn_snapshots(cfg, out_dir, splits["train"], vocab)
     if cfg.get("user_mode") == "gnn":

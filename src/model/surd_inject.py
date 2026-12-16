@@ -34,16 +34,46 @@ def teacher_row_to_block_gates(row: torch.Tensor) -> torch.Tensor:
     return torch.cat([base, u, multi], dim=-1)
 
 
+def history_output_ids(
+    poi: torch.Tensor,
+    valid: torch.Tensor | None = None,
+    *,
+    index_mode: str = "output_id",
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Map history input POI ids → teacher row ids.
+
+    ``output_id`` (ppt default): drop PAD/UNK/invalid; legal id − 2.
+    ``input_id`` (legacy): clamp poi into [0, V) without −2 (old buggy path kept for old runs).
+    Returns (ids[B,T], step_mask[B,T] bool).
+    """
+    ids = poi.long()
+    mode = str(index_mode or "output_id").lower()
+    if mode in {"output_id", "output", "id_minus_2", "minus2"}:
+        step_ok = ids >= 2
+        if valid is not None:
+            step_ok = step_ok & valid.bool()
+        out = (ids - 2).clamp_min(0)
+        return out, step_ok
+    # legacy input_id
+    step_ok = ids >= 0
+    if valid is not None:
+        step_ok = step_ok & valid.bool()
+    return ids.clamp_min(0), step_ok
+
+
 def mean_history_teacher(
     teacher: torch.Tensor,
     poi: torch.Tensor,
     valid: torch.Tensor,
+    *,
+    index_mode: str = "output_id",
 ) -> torch.Tensor:
     """Mean teacher over valid history steps. poi/valid: [B,T]; teacher: [V,26] → [B,26]."""
     v = int(teacher.shape[0])
-    ids = poi.long().clamp(0, max(v - 1, 0))
+    ids, step_ok = history_output_ids(poi, valid, index_mode=index_mode)
+    ids = ids.clamp(0, max(v - 1, 0))
     rows = teacher.index_select(0, ids.reshape(-1)).view(*ids.shape, teacher.shape[-1])
-    mask = valid.unsqueeze(-1).to(dtype=rows.dtype)
+    mask = step_ok.unsqueeze(-1).to(dtype=rows.dtype)
     denom = mask.sum(dim=1).clamp_min(1.0)
     return (rows * mask).sum(dim=1) / denom
 
@@ -51,11 +81,16 @@ def mean_history_teacher(
 def history_teacher_steps(
     teacher: torch.Tensor,
     poi: torch.Tensor,
-) -> torch.Tensor:
-    """Lookup T[poi_t] for every step. → [B,T,26]."""
+    valid: torch.Tensor | None = None,
+    *,
+    index_mode: str = "output_id",
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Lookup T[poi_t] for every step. → steps[B,T,26], step_mask[B,T]."""
     v = int(teacher.shape[0])
-    ids = poi.long().clamp(0, max(v - 1, 0))
-    return teacher.index_select(0, ids.reshape(-1)).view(*ids.shape, teacher.shape[-1])
+    ids, step_ok = history_output_ids(poi, valid, index_mode=index_mode)
+    ids = ids.clamp(0, max(v - 1, 0))
+    steps = teacher.index_select(0, ids.reshape(-1)).view(*ids.shape, teacher.shape[-1])
+    return steps, step_ok
 
 
 class SurdCandBias(nn.Module):
@@ -132,13 +167,15 @@ class SurdMoERouter(nn.Module):
         teacher: torch.Tensor,
         poi: torch.Tensor,
         valid: torch.Tensor,
+        *,
+        index_mode: str = "output_id",
     ) -> torch.Tensor:
         """s̄ ∈ R^{B×26} from valid history SURD (never uses label)."""
-        steps = history_teacher_steps(teacher, poi)  # B,T,26
+        steps, step_ok = history_teacher_steps(teacher, poi, valid, index_mode=index_mode)
         if self.step_score is None or self.pool in {"mean", "avg", "average"}:
-            return mean_history_teacher(teacher, poi, valid)
+            return mean_history_teacher(teacher, poi, valid, index_mode=index_mode)
         scores = self.step_score(steps.float()).squeeze(-1)  # B,T
-        scores = scores.masked_fill(~valid, float("-inf"))
+        scores = scores.masked_fill(~step_ok, float("-inf"))
         blocked = torch.isinf(scores).all(dim=-1, keepdim=True)
         scores = scores.masked_fill(blocked, 0.0)
         weights = torch.softmax(scores, dim=-1).masked_fill(blocked, 0.0)

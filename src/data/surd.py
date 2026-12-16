@@ -179,7 +179,13 @@ def count_joint(quantizer, examples, cfg):
     return joint
 
 
-def _subset_specific(records, axes):
+def _subset_specific(records, axes, alpha=0.0):
+    """Specific information I_A(y) for subset axes.
+
+    alpha=0: empirical p(s|y)=n_ys/n_y (legacy).
+    alpha>0: joint-smoothed r(y,s)=(n_ys + α p(s))/(n_y + α) with
+    m(s)=Σ_y (n_y/N) r(y,s); I_A(y)=Σ_s r log2(r/m). Shared α across subsets.
+    """
     conditional = {}
     marginal = Counter()
     support = Counter()
@@ -197,14 +203,44 @@ def _subset_specific(records, axes):
     info = {}
     if total == 0:
         return info
+    alpha = float(alpha)
+    if alpha <= 0.0:
+        for y, bucket in conditional.items():
+            n_y = support[y]
+            acc = 0.0
+            for state, count in bucket.items():
+                p_given = count / n_y
+                p_state = marginal[state] / total
+                if p_given > 0.0 and p_state > 0.0:
+                    acc += p_given * np.log2(p_given / p_state)
+            info[y] = float(acc)
+        return info
+
+    # Global state distribution p(s) = Σ_y n_ys / N from raw counts.
+    p_state = {state: marginal[state] / total for state in marginal}
+    # All states that appear globally (needed when n_ys=0 but p(s)>0).
+    all_states = tuple(p_state.keys())
+    # Smoothed conditionals r(y,·) and masses m(s).
+    r_tables = {}
+    m_state = Counter()
     for y, bucket in conditional.items():
-        n_y = support[y]
+        n_y = float(support[y])
+        if n_y <= 0.0:
+            continue
+        denom = n_y + alpha
+        row = {}
+        for state in all_states:
+            n_ys = float(bucket.get(state, 0))
+            r = (n_ys + alpha * p_state[state]) / denom
+            row[state] = r
+            m_state[state] += (n_y / total) * r
+        r_tables[y] = row
+    for y, row in r_tables.items():
         acc = 0.0
-        for state, count in bucket.items():
-            p_given = count / n_y
-            p_state = marginal[state] / total
-            if p_given > 0.0 and p_state > 0.0:
-                acc += p_given * np.log2(p_given / p_state)
+        for state, r in row.items():
+            m = float(m_state[state])
+            if r > 0.0 and m > 0.0:
+                acc += r * np.log2(r / m)
         info[y] = float(acc)
     return info
 
@@ -255,12 +291,15 @@ def _records_of(joint):
     return [(int(key[0]), tuple(int(part) for part in key[1:]), int(count)) for key, count in joint.items()]
 
 
-def make_26d_prior_from_marginals(joint, n_poi, kappa_n, kappa_I, cutoff):
+def make_26d_prior_from_marginals(joint, n_poi, kappa_n, kappa_I, cutoff, alpha=0.0):
     if kappa_n <= 0 or kappa_I <= 0:
         raise ValueError("kappa_n and kappa_I must be positive")
+    alpha = float(alpha)
+    if alpha < 0.0:
+        raise ValueError("alpha must be non-negative")
     records = _records_of(joint)
-    single_info = [_subset_specific(records, axes) for axes in SINGLE_AXES]
-    multi_info = [_subset_specific(records, axes) for axes in MULTI_AXES]
+    single_info = [_subset_specific(records, axes, alpha=alpha) for axes in SINGLE_AXES]
+    multi_info = [_subset_specific(records, axes, alpha=alpha) for axes in MULTI_AXES]
     support = Counter()
     for y, _, count in records:
         support[y] += count
@@ -314,10 +353,146 @@ def make_26d_prior_from_marginals(joint, n_poi, kappa_n, kappa_I, cutoff):
         "cutoff": int(cutoff),
         "kappa_n": float(kappa_n),
         "kappa_I": float(kappa_I),
+        "alpha": float(alpha),
         "columns": list(surd_column_names()),
         "tie_rule": TIE_RULE,
         "max_abs_gap": float(np.max(np.abs(gap[valid]))) if np.any(valid) else 0.0,
     }
+
+
+def smoothing_alpha_from_cfg(cfg) -> float:
+    """Boolean surd_prior_improved → α=1.0; else 0.0 (legacy empirical)."""
+    return 1.0 if bool(cfg.get("surd_prior_improved", False)) else 0.0
+
+
+def split_train_time_segments(examples, n_segments):
+    """Split train examples by ascending target_time into n near-equal segments.
+
+    Same timestamp must not cross a segment boundary. Returns list of lists.
+    """
+    n_segments = int(n_segments)
+    if n_segments < 1:
+        raise ValueError("surd_num_segments must be >= 1")
+    if not examples:
+        raise ValueError("no train examples for incremental SURD")
+    ordered = sorted(
+        examples,
+        key=lambda ex: (int(ex["target_time"]), str(ex.get("event_key", "")), int(ex.get("y", -1))),
+    )
+    if n_segments == 1:
+        return [list(ordered)]
+    # Group by identical target_time so a timestamp never splits.
+    groups = []
+    current_t = None
+    bucket = []
+    for ex in ordered:
+        t = int(ex["target_time"])
+        if current_t is None or t == current_t:
+            bucket.append(ex)
+            current_t = t
+        else:
+            groups.append(bucket)
+            bucket = [ex]
+            current_t = t
+    if bucket:
+        groups.append(bucket)
+    if len(groups) <= n_segments:
+        # Fewer distinct timestamps than segments: one segment per group, pad empty? Spec wants 10;
+        # use as many non-empty as possible and merge leftovers into last.
+        segments = [list(g) for g in groups]
+        while len(segments) < n_segments:
+            segments.append([])
+        # Prefer not to leave trailing empties if we can merge — keep empties only if forced.
+        # Collapse trailing empties into previous by returning only non-empty + pad at end as empty skip.
+        return [seg for seg in segments if seg] if len([s for s in segments if s]) >= 1 else segments
+
+    total = len(ordered)
+    target_sizes = [total // n_segments] * n_segments
+    for i in range(total % n_segments):
+        target_sizes[i] += 1
+    segments = []
+    gi = 0
+    for seg_i, want in enumerate(target_sizes):
+        if seg_i == n_segments - 1:
+            # Remainder of groups.
+            rest = []
+            while gi < len(groups):
+                rest.extend(groups[gi])
+                gi += 1
+            segments.append(rest)
+            break
+        taken = []
+        count = 0
+        while gi < len(groups):
+            g = groups[gi]
+            # Always take at least one group into a non-final segment if empty so far.
+            if taken and count + len(g) > want and count >= want:
+                break
+            if taken and count >= want:
+                break
+            taken.extend(g)
+            count += len(g)
+            gi += 1
+            if count >= want:
+                break
+        segments.append(taken)
+    # Drop accidental empties in the middle by merging forward (should be rare).
+    cleaned = []
+    for seg in segments:
+        if not seg and cleaned:
+            continue
+        if not seg:
+            continue
+        cleaned.append(seg)
+    while len(cleaned) < n_segments and cleaned:
+        # Should not pad empties for prepare loop — caller uses len(cleaned).
+        break
+    return cleaned if cleaned else segments
+
+
+def build_incremental_priors(examples_train, vocab_n_poi, cfg):
+    """Fit quantizer on segment 0; cumulative raw joint → prior_01..prior_K + prior.npz alias.
+
+    Returns (quantizer, priors_list, segment_meta) where priors_list[k-1] is snapshot k.
+    """
+    n_segments = int(cfg.get("surd_num_segments", 10) or 10)
+    segments = split_train_time_segments(examples_train, n_segments)
+    # Drop empty segments (e.g. too few timestamps).
+    segments = [seg for seg in segments if seg]
+    if not segments:
+        raise ValueError("incremental SURD: all segments empty")
+    alpha = smoothing_alpha_from_cfg(cfg)
+    quantizer = fit_four_source_quantizers(segments[0], cfg)
+    joint = Counter()
+    priors = []
+    meta = []
+    for k, segment in enumerate(segments):
+        delta = count_joint(quantizer, segment, cfg)
+        joint.update(delta)
+        cutoff = max(int(ex["target_time"]) for ex in segment) + 1
+        prior = make_26d_prior_from_marginals(
+            joint,
+            vocab_n_poi,
+            float(cfg["kappa_n"]),
+            float(cfg["kappa_I"]),
+            cutoff,
+            alpha=alpha,
+        )
+        priors.append(prior)
+        meta.append(
+            {
+                "snapshot_id": k + 1,
+                "n_segment": len(segment),
+                "n_joint_events": int(sum(joint.values())),
+                "max_target_time": cutoff - 1,
+                "cutoff": cutoff,
+                "alpha": alpha,
+            }
+        )
+    quantizer["meta"]["reference_cutoff"] = int(priors[-1]["cutoff"])
+    quantizer["meta"]["surd_prior_mode"] = "incremental"
+    quantizer["meta"]["surd_num_segments"] = len(segments)
+    return quantizer, priors, meta
 
 
 def save_quantizer(path, quantizer):
@@ -360,6 +535,7 @@ def save_prior(path, prior):
         cutoff=np.int64(prior["cutoff"]),
         kappa_n=np.float64(prior["kappa_n"]),
         kappa_I=np.float64(prior["kappa_I"]),
+        alpha=np.float64(prior.get("alpha", 0.0)),
         columns=np.array(json.dumps(prior["columns"])),
         tie_rule=np.array(prior["tie_rule"]),
         max_abs_gap=np.float64(prior["max_abs_gap"]),
@@ -384,6 +560,7 @@ def load_prior(path):
             "cutoff": int(blob["cutoff"]),
             "kappa_n": float(blob["kappa_n"]),
             "kappa_I": float(blob["kappa_I"]),
+            "alpha": float(blob["alpha"]) if "alpha" in blob.files else 0.0,
             "columns": columns,
             "tie_rule": str(blob["tie_rule"]),
             "max_abs_gap": float(blob["max_abs_gap"]),
