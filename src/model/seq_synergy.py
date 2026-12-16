@@ -27,14 +27,33 @@ from src.model.blocks import (
 
 
 def truncate_last_k(states: dict[str, torch.Tensor], valid: torch.Tensor, max_len: int):
-    """Keep the last `max_len` positions of the right-padded window (shared crop)."""
+    """Keep each row's last `max_len` valid steps (most recent check-ins).
+
+    `collate_prefixes` right-pads histories (valid is left-aligned). A shared
+    `[:, -k:]` crop on that layout drops short rows to all-False when the batch
+    width exceeds `max_len`, which then crashes `last_valid_index`.
+    """
     if max_len is None or int(max_len) <= 0:
         return states, valid
     length = valid.shape[1]
     k = min(int(max_len), length)
     if k >= length:
         return states, valid
-    return {name: tensor[:, -k:] for name, tensor in states.items()}, valid[:, -k:]
+
+    batch = valid.shape[0]
+    device = valid.device
+    lengths = valid.sum(dim=1)
+    take = lengths.clamp(max=k)
+    starts = (lengths - take).clamp_min(0)
+    offsets = torch.arange(k, device=device).unsqueeze(0).expand(batch, -1)
+    new_valid = offsets < take.unsqueeze(1)
+    idx = (starts.unsqueeze(1) + offsets).clamp(0, length - 1)
+
+    out = {}
+    for name, tensor in states.items():
+        gathered = tensor.gather(1, idx.unsqueeze(-1).expand(-1, -1, tensor.size(-1)))
+        out[name] = gathered * new_valid.unsqueeze(-1).to(dtype=tensor.dtype)
+    return out, new_valid
 
 
 class SequenceReadout(nn.Module):

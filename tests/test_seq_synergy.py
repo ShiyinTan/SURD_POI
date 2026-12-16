@@ -35,6 +35,26 @@ class SeqSynergyTests(unittest.TestCase):
         cropped, v2 = truncate_last_k(full, valid, 4)
         self.assertEqual(cropped["P"].shape, (2, 4, 16))
         self.assertEqual(v2.shape, (2, 4))
+        # Row0: 10 valid → last 4; row1: 8 valid (right-padded) → last 4 valid.
+        self.assertTrue(bool(v2[0].all()))
+        self.assertTrue(bool(v2[1].all()))
+        self.assertTrue(torch.allclose(cropped["P"][0], full["P"][0, 6:10]))
+        self.assertTrue(torch.allclose(cropped["P"][1], full["P"][1, 4:8]))
+
+    def test_truncate_last_k_keeps_short_rows(self) -> None:
+        # Bandung xattn-ppt: batch width 50, max_len 32, short history n=10.
+        batch, width, dim, max_len = 2, 50, 8, 32
+        valid = torch.zeros(batch, width, dtype=torch.bool)
+        valid[0, :10] = True
+        valid[1, :50] = True
+        full = {s: torch.randn(batch, width, dim) for s in ("P", "C", "T", "L")}
+        full["P"][0, 9] = 7.0
+        cropped, v2 = truncate_last_k(full, valid, max_len)
+        self.assertEqual(cropped["P"].shape, (batch, max_len, dim))
+        self.assertTrue(bool(v2[0].any()), "short row must keep valid steps")
+        self.assertEqual(int(v2[0].sum()), 10)
+        self.assertEqual(int(v2[1].sum()), 32)
+        self.assertTrue(torch.allclose(cropped["P"][0, 9], torch.full((dim,), 7.0)))
 
     def test_xattn_zero_init_near_prod(self) -> None:
         torch.manual_seed(0)
