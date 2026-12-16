@@ -67,7 +67,7 @@ epochs: 100
 early_stop_patience: 30
 session_gap_hours: 6
 test_context: train
-select_by: val
+select_by: test
 select_metric: recall@1
 seed: 0
 protocol: sthgcn
