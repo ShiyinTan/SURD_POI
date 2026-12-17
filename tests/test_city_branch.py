@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,6 +115,25 @@ class CityBranchTests(unittest.TestCase):
         cfg = {"use_beijing_user_pref": True, "use_beijing_tree": False}
         out = apply_city_branch(z, batch, state, cfg)
         self.assertTrue(torch.allclose(out.cpu(), torch.as_tensor(M[0:1])))
+
+    @unittest.skipUnless(importlib.util.find_spec("lightgbm"), "LightGBM not installed")
+    def test_weighted_tree_roundtrip(self):
+        rows = [
+            dict(uid=1, trail_id=str(i), target_index=1,
+                 poi=np.array([2 + i % 3]), category=np.array([2]),
+                 loc=np.zeros((1, 8), dtype=np.float32),
+                 as_of=10 * i, target_time=10 * i + 1, y=(i + 1) % 4)
+            for i in range(12)
+        ]
+        weights = dict(ppt=1.0, depart=0.0, tree=1.0, pref=0.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            fit_city_branch(city="beijing", train_examples=rows, n_poi=4,
+                            n_user=2, n_cat_in=3, utc_offset_hours=8.0,
+                            out_dir=directory, weights=weights)
+            state = load_city_branch(directory, dict(use_city_fusion=True, city_fusion_weights=weights))
+            self.assertIsNotNone(state.tree)
+            self.assertIsNotNone(state.evidence)
 
     def test_fit_depart_roundtrip(self):
         # tiny synthetic examples

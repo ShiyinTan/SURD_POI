@@ -51,6 +51,7 @@ class Recommender(nn.Module):
             readout_mode=str(cfg.get("encoder_readout_mode", "last") or "last"),
             readout_k=int(cfg.get("encoder_readout_k", 8) or 8),
             time_gap_pos=bool(cfg.get("encoder_time_gap_pos", False)),
+            valid_positions=bool(cfg.get("encoder_valid_positions", False)),
         )
         from src.model.seq_synergy import SurdBlockGate, seq_synergy_enabled
 
