@@ -282,6 +282,21 @@ class CityBranchTests(unittest.TestCase):
         # No other trails visible at as_of=1 → column 29 (global_pop) all zero.
         self.assertEqual(float(feats[:, 29].sum()), 0.0)
 
+    def test_select_last_transfer_sorts_by_as_of_event_key(self):
+        from src.city_branch.bjtree import select_last_transfer_examples
+
+        rows = [
+            dict(uid=1, trail_id="b", target_index=1, as_of=5, event_key="e2", y=1),
+            dict(uid=1, trail_id="a", target_index=2, as_of=5, event_key="e1", y=2),
+            dict(uid=1, trail_id="a", target_index=1, as_of=5, event_key="e0", y=0),
+            dict(uid=2, trail_id="c", target_index=1, as_of=1, event_key="e9", y=3),
+        ]
+        selected = select_last_transfer_examples(rows)
+        self.assertEqual(len(selected), 3)
+        self.assertEqual([r["event_key"] for r in selected], ["e9", "e1", "e2"])
+        capped = select_last_transfer_examples(rows, max_trails=2)
+        self.assertEqual(len(capped), 2)
+
     @unittest.skipUnless(importlib.util.find_spec("lightgbm"), "LightGBM not installed")
     def test_fit_tree_uses_all_trails_by_default(self):
         import inspect
@@ -295,6 +310,7 @@ class CityBranchTests(unittest.TestCase):
                 uid=1,
                 trail_id=f"t{i}",
                 target_index=1,
+                event_key=f"e{i:02d}",
                 poi=np.array([2 + (i % 3)], dtype=np.int64),
                 category=np.array([2], dtype=np.int64),
                 loc=np.zeros((1, 8), dtype=np.float32),

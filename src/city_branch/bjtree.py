@@ -86,6 +86,31 @@ def _softmax_grad(scores: np.ndarray, y_index: int) -> tuple[np.ndarray, np.ndar
     return g.astype(np.float64), h.astype(np.float64)
 
 
+def select_last_transfer_examples(
+    train_examples: list[dict],
+    *,
+    max_trails: int | None = None,
+) -> list[dict]:
+    """One training query per valid trail: last transfer, sorted by (as_of, event_key).
+
+    Default ``max_trails=None`` keeps every trail. Cap only when the caller passes
+    an explicit positive integer.
+    """
+    by_trail: dict[tuple[int, str], dict] = {}
+    for ex in train_examples:
+        key = (int(ex["uid"]), str(ex["trail_id"]))
+        prev = by_trail.get(key)
+        if prev is None or int(ex.get("target_index", 0)) >= int(prev.get("target_index", 0)):
+            by_trail[key] = ex
+    rows = sorted(
+        by_trail.values(),
+        key=lambda e: (int(e.get("as_of", 0)), str(e.get("event_key", e.get("trail_id", "")))),
+    )
+    if max_trails is not None:
+        rows = rows[: max(0, int(max_trails))]
+    return rows
+
+
 def fit_tree(
     evidence: EvidenceIndex,
     train_examples: list[dict],
@@ -100,23 +125,14 @@ def fit_tree(
 ) -> object:
     """Fit LightGBM booster on last transfer per (uid, trail).
 
-    ``max_trails=None`` uses every trail (Tokyo must not silently drop to 400).
-    Hot negatives use per-query visible popularity (feature col 29), not full-train pop.
+    ``max_trails=None`` (default) uses every valid trail after last-transfer
+    selection and ``(as_of, event_key)`` ordering. Do not pass 400 from callers
+    unless the user explicitly requested a cap.
+    Hot negatives use per-query visible popularity (feature col 29).
     """
     lgb = _require_lgb()
     rng = np.random.default_rng(seed)
-    by_trail: dict[tuple[int, str], dict] = {}
-    for ex in train_examples:
-        key = (int(ex["uid"]), str(ex["trail_id"]))
-        prev = by_trail.get(key)
-        if prev is None or int(ex.get("target_index", 0)) >= int(prev.get("target_index", 0)):
-            by_trail[key] = ex
-    rows = sorted(
-        by_trail.values(),
-        key=lambda e: (int(e.get("as_of", 0)), int(e.get("uid", 0)), str(e["trail_id"])),
-    )
-    if max_trails is not None:
-        rows = rows[: max(0, int(max_trails))]
+    rows = select_last_transfer_examples(train_examples, max_trails=max_trails)
 
     X_parts: list[np.ndarray] = []
     init_parts: list[np.ndarray] = []

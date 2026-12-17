@@ -229,6 +229,7 @@ def fit_city_branch(
     ppt_scale: float = 0.5,
     seed: int = 0,
     weights: dict[str, float] | None = None,
+    max_trails: int | None = None,
 ) -> CityBranchState:
     out_dir = Path(out_dir)
     if weights is not None:
@@ -257,9 +258,19 @@ def fit_city_branch(
         )
         state.evidence = evidence
     if fit_tree:
-        booster = train_tree(state.evidence, train_examples, seed=seed)
+        from src.city_branch.bjtree import select_last_transfer_examples
+
+        selected = select_last_transfer_examples(train_examples, max_trails=max_trails)
+        booster = train_tree(
+            state.evidence, train_examples, seed=seed, max_trails=max_trails
+        )
         state.tree = booster
-        state.meta["tree_fit"] = {"num_trees": 100}
+        state.meta["tree_fit"] = {
+            "num_trees": 100,
+            "n_trails": len(selected),
+            "max_trails": max_trails,
+            "sort": ["as_of", "event_key"],
+        }
     if fit_pref:
         pref = UserPreference(n_user, n_poi)
         info = pref.fit(build_pref_events(train_examples))

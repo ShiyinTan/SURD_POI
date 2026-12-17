@@ -35,6 +35,12 @@ def main() -> int:
     ap.add_argument("--weights", default=None, help="fusion YAML; fit branches with weight>0")
     ap.add_argument("--ppt-scale", type=float, default=0.5)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--max-trails",
+        type=int,
+        default=None,
+        help="optional tree trail cap; omit to use all last-transfer trails",
+    )
     ap.add_argument("--config", default=None, help="optional city/setting yaml for utc offset")
     args = ap.parse_args()
 
@@ -79,6 +85,7 @@ def main() -> int:
         ppt_scale=float(args.ppt_scale),
         seed=int(args.seed),
         weights=weights,
+        max_trails=args.max_trails,
     )
     report = {
         "out": str(out),
