@@ -7,7 +7,8 @@ Naive datetimes are civil time. Hour is continuous (hour + minute/60 + second/36
 datetime.weekday(), so Monday is 0. Unix seconds use utc_offset_hours so snapshot cutoffs and as_of
 share one timeline. The first step of a window has gap_valid = 0 and step_valid = 0, including when
 max_history dropped earlier check-ins. Latitude outside [-90, 90] or longitude outside [-180, 180]
-is missing. Right-padding lives in collate_prefixes, not in the example.
+is missing. Left-padding (right-aligned histories; last POI at the right end) lives
+in collate_prefixes, not in the example.
 """
 
 import math
@@ -239,18 +240,19 @@ def collate_prefixes(examples, city):
         n = len(ex["poi"])
         if n < 1:
             raise ValueError("example has no check-ins")
-        poi[i, :n] = torch.from_numpy(np.asarray(ex["poi"], dtype=np.int64))
-        category[i, :n] = torch.from_numpy(np.asarray(ex["category"], dtype=np.int64))
-        time[i, :n] = torch.from_numpy(np.asarray(ex["time"], dtype=np.float32))
-        loc[i, :n] = torch.from_numpy(np.asarray(ex["loc"], dtype=np.float32))
-        valid[i, :n] = True
+        # Right-align: pad on the left so the last history POI sits at index -1.
+        poi[i, -n:] = torch.from_numpy(np.asarray(ex["poi"], dtype=np.int64))
+        category[i, -n:] = torch.from_numpy(np.asarray(ex["category"], dtype=np.int64))
+        time[i, -n:] = torch.from_numpy(np.asarray(ex["time"], dtype=np.float32))
+        loc[i, -n:] = torch.from_numpy(np.asarray(ex["loc"], dtype=np.float32))
+        valid[i, -n:] = True
         if "hist_origin" in ex:
             src = np.asarray(ex["hist_origin"], dtype=np.int64).reshape(-1)
             if src.shape[0] != n:
                 raise ValueError("hist_origin length must match the history")
-            origin[i, :n] = torch.from_numpy(src)
+            origin[i, -n:] = torch.from_numpy(src)
         else:
-            origin[i, :n] = ORIGIN_FOR_SPLIT.get(ex.get("split", "train"), ORIGIN_CURRENT)
+            origin[i, -n:] = ORIGIN_FOR_SPLIT.get(ex.get("split", "train"), ORIGIN_CURRENT)
         uid[i] = int(ex["uid"])
         as_of[i] = int(ex["as_of"])
         y[i] = int(ex["y"])

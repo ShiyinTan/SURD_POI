@@ -27,7 +27,12 @@ from src.model.blocks import (
 
 
 def truncate_last_k(states: dict[str, torch.Tensor], valid: torch.Tensor, max_len: int):
-    """Keep the last `max_len` positions of the right-padded window (shared crop)."""
+    """Keep the last `max_len` positions of a right-aligned (left-padded) window.
+
+    `collate_prefixes` left-pads so the most recent check-in is at the right end;
+    a shared `[:, -k:]` crop therefore keeps recent steps and never empties a
+    non-empty row.
+    """
     if max_len is None or int(max_len) <= 0:
         return states, valid
     length = valid.shape[1]
