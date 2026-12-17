@@ -71,12 +71,13 @@ epochs: 100
 early_stop_patience: 30
 session_gap_hours: 6
 test_context: train
-select_by: test
+encoder_valid_positions: true
+select_by: val
 select_metric: recall@1
 seed: 0
 protocol: sthgcn
 remove_unseen_user_poi: true
-eval_test_every_epoch: true
+eval_test_every_epoch: false
 synergy_seq_mode: xattn
 synergy_seq_pure: true
 synergy_seq_mix_prod: false
@@ -130,4 +131,6 @@ logit_fuse_balanced: 'off'
 use_tokyo_depart: false
 use_beijing_tree: true
 use_beijing_user_pref: true
+use_city_fusion: true
+city_fusion_weights: configs/fusion/shared.yaml
 city_branch_dir: city_branch

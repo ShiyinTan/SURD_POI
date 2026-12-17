@@ -70,6 +70,11 @@ def main() -> int:
         cfg = load_config(args.config)
         utc = float(cfg.get("utc_offset_hours", utc))
 
+    signals = data_dir / "signals_train.npz"
+    signals_path = signals if signals.is_file() else None
+    if signals_path is None:
+        print(f"warning: missing {signals}; tree place table will be empty", flush=True)
+
     out = Path(args.out) if args.out else data_dir / "city_branch"
     state = fit_city_branch(
         city=args.city,
@@ -86,6 +91,8 @@ def main() -> int:
         seed=int(args.seed),
         weights=weights,
         max_trails=args.max_trails,
+        signals_path=signals_path,
+        vocab_fingerprint=vocab.fingerprint(),
     )
     report = {
         "out": str(out),

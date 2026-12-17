@@ -39,7 +39,12 @@ def select_train_candidates(
     n_hot: int = 25,
     n_rand: int = 96,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return (candidate ids, offset o_j)."""
+    """Return (candidate ids, offset o_j).
+
+    Keeps target, origin, prefix POIs, personal visits, forward/back transfers;
+    then nearest 35 (NaN distances last), hottest 25 from visible pop, then up to
+    96 uniform samples from the remainder with sampling-offset correction.
+    """
     keep: set[int] = set()
     keep.add(int(y))
     if last_poi >= 0:
@@ -56,9 +61,12 @@ def select_train_candidates(
     for j in hist_poi.tolist():
         if int(j) >= 0:
             keep.add(int(j))
-    for j in np.argsort(dist)[:n_near]:
+    # Missing distances sort last for NN filter; tree input keeps NaN.
+    dist_key = np.asarray(dist, dtype=np.float64).copy()
+    dist_key[~np.isfinite(dist_key)] = np.inf
+    for j in np.argsort(dist_key)[:n_near]:
         keep.add(int(j))
-    for j in np.argsort(-global_pop)[:n_hot]:
+    for j in np.argsort(-np.asarray(global_pop, dtype=np.float64))[:n_hot]:
         keep.add(int(j))
     keep = {j for j in keep if 0 <= j < n_poi}
     rest = [j for j in range(n_poi) if j not in keep]
@@ -94,7 +102,7 @@ def select_last_transfer_examples(
     """One training query per valid trail: last transfer, sorted by (as_of, event_key).
 
     Default ``max_trails=None`` keeps every trail. Cap only when the caller passes
-    an explicit positive integer.
+    an explicit positive integer (e.g. 400 for ablations).
     """
     by_trail: dict[tuple[int, str], dict] = {}
     for ex in train_examples:
@@ -126,9 +134,8 @@ def fit_tree(
     """Fit LightGBM booster on last transfer per (uid, trail).
 
     ``max_trails=None`` (default) uses every valid trail after last-transfer
-    selection and ``(as_of, event_key)`` ordering. Do not pass 400 from callers
-    unless the user explicitly requested a cap.
-    Hot negatives use per-query visible popularity (feature col 29).
+    selection and ``(as_of, event_key)`` ordering. Hot negatives use per-query
+    visible popularity (feature col 29).
     """
     lgb = _require_lgb()
     rng = np.random.default_rng(seed)
@@ -213,6 +220,13 @@ def fit_tree(
         "lambda_l2": lambda_l2,
         "verbosity": -1,
         "seed": seed,
+        "max_delta_step": 4,
+        "min_sum_hessian_in_leaf": 1.5,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 0.88,
+        "deterministic": True,
+        "force_col_wise": True,
+        "num_threads": 2,
     }
     return lgb.train(params, train, num_boost_round=int(num_trees))
 
