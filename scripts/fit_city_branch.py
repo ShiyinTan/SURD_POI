@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Fit Tokyo Depart and/or Beijing tree+preference on prepared data.
+
+Backbone PPT weights are not updated. Artifacts write to <data>/city_branch/ by default.
+
+  python3 scripts/fit_city_branch.py --data results/tokyo/.../prepared --city tokyo --depart
+  python3 scripts/fit_city_branch.py --data results/beijing/.../prepared --city beijing --tree --pref
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.city_branch.fusion import fit_city_branch
+from src.config import load_config
+from src.data.massive_steps import load_examples, load_vocab
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Fit city post-PPT branches")
+    ap.add_argument("--data", required=True, help="prepared data dir with examples.pt + vocab.json")
+    ap.add_argument("--city", required=True, choices=["tokyo", "beijing"])
+    ap.add_argument("--out", default=None, help="output dir (default: <data>/city_branch)")
+    ap.add_argument("--depart", action="store_true", help="fit Tokyo Depart")
+    ap.add_argument("--tree", action="store_true", help="fit Beijing LightGBM tree")
+    ap.add_argument("--pref", action="store_true", help="fit Beijing user preference M")
+    ap.add_argument("--ppt-scale", type=float, default=0.5)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--config", default=None, help="optional city/setting yaml for utc offset")
+    args = ap.parse_args()
+
+    if args.city == "tokyo" and not args.depart:
+        args.depart = True
+    if args.city == "beijing" and not (args.tree or args.pref):
+        args.tree = True
+        args.pref = True
+    if args.city == "tokyo" and (args.tree or args.pref):
+        raise SystemExit("Tokyo fit only supports --depart")
+    if args.city == "beijing" and args.depart:
+        raise SystemExit("Beijing fit does not use --depart")
+
+    data_dir = Path(args.data)
+    vocab = load_vocab(data_dir / "vocab.json")
+    examples = load_examples(data_dir / "examples.pt", vocab.fingerprint())
+    train = examples.get("train", [])
+    if not train:
+        raise SystemExit("no train examples")
+
+    utc = 9.0 if args.city == "tokyo" else 8.0
+    if args.config:
+        cfg = load_config(args.config)
+        utc = float(cfg.get("utc_offset_hours", utc))
+
+    out = Path(args.out) if args.out else data_dir / "city_branch"
+    state = fit_city_branch(
+        city=args.city,
+        train_examples=train,
+        n_poi=vocab.n_poi,
+        n_user=vocab.n_users,
+        n_cat_in=vocab.n_category_in,
+        utc_offset_hours=utc,
+        out_dir=out,
+        fit_depart=bool(args.depart),
+        fit_tree=bool(args.tree),
+        fit_pref=bool(args.pref),
+        ppt_scale=float(args.ppt_scale),
+        seed=int(args.seed),
+    )
+    report = {
+        "out": str(out),
+        "city": state.city,
+        "use_depart": state.use_depart,
+        "use_tree": state.use_tree,
+        "use_pref": state.use_pref,
+        "meta": state.meta,
+        "n_train": len(train),
+        "n_poi": vocab.n_poi,
+    }
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -43,6 +43,18 @@ def _device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+def _maybe_city_branch(data_dir, cfg):
+    """Load city branch when enabled; skip quietly if artifacts are not fitted yet."""
+    from src.city_branch.fusion import branch_dir_from_cfg, city_branch_enabled, load_city_branch
+
+    if not city_branch_enabled(cfg):
+        return None
+    directory = branch_dir_from_cfg(cfg, Path(data_dir))
+    if not (directory / "meta.json").is_file():
+        return None
+    return load_city_branch(directory, cfg)
+
+
 def _load_incremental_priors(data_dir, device):
     """Load prior_01.npz … prior_K.npz (+ meta). Returns (list[TorchPrior|None], meta).
 
@@ -367,14 +379,15 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             if hasattr(model, "attach_surd_prior"):
                 model.attach_surd_prior(final_prior)
             _attach_signals(model, cfg, get_index, "validation")
+            city_branch = _maybe_city_branch(data_dir, cfg)
             validation, grouped, timing, user_coverage = run_ranking(
-                model, examples.get("validation", []), poi_counts, head_min, cfg, device
+                model, examples.get("validation", []), poi_counts, head_min, cfg, device, city_branch=city_branch
             )
             test_metrics = None
             if score_test:
                 _attach_signals(model, cfg, get_index, "test")
                 test_metrics, _test_grouped, _test_timing, _test_users = run_ranking(
-                    model, examples.get("test", []), poi_counts, head_min, cfg, device
+                    model, examples.get("test", []), poi_counts, head_min, cfg, device, city_branch=city_branch
                 )
         finally:
             if eval_avg is not None and avg_backup is not None:
