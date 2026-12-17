@@ -7,6 +7,7 @@ Stop: touch results/scheduler/t625/SUMMARY_STOP
 from __future__ import annotations
 
 import json
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -154,6 +155,16 @@ def main() -> int:
         if pending == 0 and done > 0:
             path = write_summary()
             log(f"wrote {path}")
+            try:
+                import subprocess
+
+                subprocess.run(
+                    [sys.executable, str(ROOT / "scripts" / "t625_write_wave_summary.py")],
+                    cwd=str(ROOT),
+                    check=False,
+                )
+            except Exception as e:
+                log(f"wave summary helper failed: {e}")
             return 0
         time.sleep(120)
 

@@ -18,8 +18,9 @@ disown || true
 sleep 12
 
 echo "===SEATS==="
-echo -n "gpu0="; ls /tmp/surd_poi_gpu_slots/gpu0 2>/dev/null | wc -l
-echo -n "gpu3="; ls /tmp/surd_poi_gpu_slots/gpu3 2>/dev/null | wc -l
+for g in 0 1 2 3; do
+  echo -n "gpu${g}="; ls /tmp/surd_poi_gpu_slots/gpu${g} 2>/dev/null | wc -l
+done
 echo "===WATCHER==="
 pgrep -af t625_queue_watch || echo none
 echo "===RUNNING==="
