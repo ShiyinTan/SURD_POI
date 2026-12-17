@@ -1,0 +1,2 @@
+# Unified shared weights (SURD_POI_Unified.md §1). Same structure for Tokyo & Beijing.
+weights: {ppt: 1.0, depart: 2.0, tree: 1.0, pref: 1.0}

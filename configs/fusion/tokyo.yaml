@@ -1,0 +1,2 @@
+# Reproduce original Tokyo formula: s = D + 0.5 z
+weights: {ppt: 0.5, depart: 1.0, tree: 0.0, pref: 0.0}

@@ -1,0 +1,92 @@
+"""Unified fusion_weights: validate / interpolate / combine / presets."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from src.city_branch.fusion_weights import (
+    PRESET_BEIJING,
+    PRESET_SHARED,
+    PRESET_TOKYO,
+    combine,
+    interpolate,
+    read_weights,
+    validate,
+)
+from src.city_branch.fusion import resolve_fusion_weights
+from src.config import load_config
+
+
+class FusionWeightsTests(unittest.TestCase):
+    def test_defaults_off(self):
+        cfg = load_config("configs/city.yaml")
+        self.assertFalse(bool(cfg.get("use_city_fusion", False)))
+        self.assertIsNone(resolve_fusion_weights(cfg))
+
+    def test_shared_yaml(self):
+        w = read_weights("configs/fusion/shared.yaml")
+        self.assertEqual(w, PRESET_SHARED)
+
+    def test_tokyo_beijing_presets(self):
+        self.assertEqual(read_weights("configs/fusion/tokyo.yaml"), PRESET_TOKYO)
+        self.assertEqual(read_weights("configs/fusion/beijing.yaml"), PRESET_BEIJING)
+
+    def test_interpolate_endpoints(self):
+        self.assertEqual(interpolate(1.0), PRESET_TOKYO)
+        self.assertEqual(interpolate(0.0), PRESET_BEIJING)
+        mid = interpolate(0.5)
+        self.assertAlmostEqual(mid["ppt"], 0.75)
+        self.assertAlmostEqual(mid["depart"], 0.5)
+        self.assertAlmostEqual(mid["tree"], 0.5)
+
+    def test_combine_tokyo_formula(self):
+        z = np.array([[2.0, 4.0]], dtype=np.float32)
+        d = np.array([[1.0, 3.0]], dtype=np.float32)
+        parts = {"ppt": z, "depart": d}
+        # Tokyo legacy: 0.5 z + 1 D
+        out = combine(parts, PRESET_TOKYO)
+        expect = 0.5 * z + d
+        self.assertTrue(np.allclose(out, expect))
+
+    def test_combine_beijing_formula(self):
+        z = np.array([[1.0, 2.0]], dtype=np.float32)
+        f = np.array([[3.0, 0.0]], dtype=np.float32)
+        m = np.array([[0.5, 1.5]], dtype=np.float32)
+        out = combine({"ppt": z, "tree": f, "pref": m}, PRESET_BEIJING)
+        self.assertTrue(np.allclose(out, z + f + m))
+
+    def test_combine_shared(self):
+        z = np.ones((1, 2), dtype=np.float32)
+        d = np.full((1, 2), 2.0, dtype=np.float32)
+        f = np.full((1, 2), 3.0, dtype=np.float32)
+        m = np.full((1, 2), 4.0, dtype=np.float32)
+        out = combine({"ppt": z, "depart": d, "tree": f, "pref": m}, PRESET_SHARED)
+        # 1*1 + 2*2 + 1*3 + 1*4 = 12
+        self.assertTrue(np.allclose(out, np.full((1, 2), 12.0)))
+
+    def test_reject_negative(self):
+        with self.assertRaises(ValueError):
+            validate({"ppt": 1, "depart": -1, "tree": 0, "pref": 0})
+
+    def test_legacy_flags_map(self):
+        w = resolve_fusion_weights({"use_tokyo_depart": True, "tokyo_depart_ppt_scale": 0.5})
+        self.assertEqual(w, PRESET_TOKYO)
+        w2 = resolve_fusion_weights({"use_beijing_tree": True, "use_beijing_user_pref": True})
+        self.assertEqual(w2, PRESET_BEIJING)
+
+    def test_unified_setting_resolves_shared(self):
+        cfg = load_config("configs/tokyo/tokyo-unified-shared.yaml")
+        self.assertTrue(cfg["use_city_fusion"])
+        w = resolve_fusion_weights(cfg)
+        self.assertEqual(w, PRESET_SHARED)
+
+    def test_mix_yaml(self):
+        w = read_weights("configs/fusion/interpolate.yaml")
+        self.assertEqual(w, interpolate(0.5))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,2 @@
+# Four-way, Beijing-tuned (Unified §1)
+weights: {ppt: 1.0, depart: 1.0, tree: 1.0, pref: 0.25}

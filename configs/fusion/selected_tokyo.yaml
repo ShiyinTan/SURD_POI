@@ -1,0 +1,2 @@
+# Four-way, Tokyo-tuned (Unified §1)
+weights: {ppt: 1.0, depart: 2.0, tree: 0.25, pref: 0.25}

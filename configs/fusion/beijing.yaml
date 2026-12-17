@@ -1,0 +1,2 @@
+# Reproduce original Beijing formula: s = z + F + M
+weights: {ppt: 1.0, depart: 0.0, tree: 1.0, pref: 1.0}
