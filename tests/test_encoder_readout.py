@@ -37,6 +37,15 @@ class EncoderReadoutTests(unittest.TestCase):
             **kwargs,
         )
 
+    @torch.no_grad()
+    def test_valid_positions_ignore_left_padding(self):
+        enc = self._enc(readout_mode="mean", valid_positions=True).eval()
+        batch = _batch()
+        short = SimpleNamespace(**{k: v[1:, 2:] for k, v in vars(batch).items()})
+        alone, together = enc(short), enc(batch)
+        for key in ("P", "C", "T", "L"):
+            torch.testing.assert_close(alone[key][0], together[key][1], atol=1e-5, rtol=1e-5)
+
     def test_default_last_matches_index(self) -> None:
         enc = self._enc(readout_mode="last")
         batch = _batch()

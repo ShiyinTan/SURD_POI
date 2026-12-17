@@ -109,8 +109,22 @@ def _load_city_branch(data_dir, cfg):
     return load_city_branch(directory, cfg)
 
 
-def evaluate(data_dir, ckpt_path, split):
+def evaluate(data_dir, ckpt_path, split, *, fusion_weights=None, valid_positions=False):
     cfg, _vocab, examples, manifest, model, graph_seconds = load_for_eval(data_dir, ckpt_path)
+    from src.city_branch.fusion import resolve_fusion_weights
+    from src.city_branch.fusion_weights import read_weights
+
+    # Override only the post-hoc scorer. Do not replace the checkpoint config.
+    if fusion_weights is not None:
+        weights = read_weights(fusion_weights)
+        cfg = dict(cfg, use_city_fusion=True, city_fusion_weights=weights, city_fusion_mix=None)
+    active_weights = resolve_fusion_weights(cfg)
+    if active_weights is not None and str(cfg.get("surd_eval_mode", "")).lower() not in {
+        "model_forward", "forward", "model"
+    }:
+        raise ValueError("City fusion requires a model_forward checkpoint")
+    if valid_positions:
+        model.encoder.valid_positions = True
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
     signal_index = _attach_for_split(model, data_dir, cfg, split)
@@ -133,6 +147,8 @@ def evaluate(data_dir, ckpt_path, split):
     timing["graph_prep_seconds"] = graph_seconds
     report = {
         "split": split,
+        "fusion_weights": active_weights,
+        "encoder_valid_positions": model.encoder.valid_positions,
         "metrics": metrics,
         "grouped": grouped,
         "user_vector_coverage": user_coverage,
@@ -160,8 +176,13 @@ def main():
     parser.add_argument("--data", required=True)
     parser.add_argument("--ckpt", required=True)
     parser.add_argument("--split", default="test")
+    parser.add_argument("--fusion-weights", help="Post-training fusion YAML, e.g. configs/fusion/shared.yaml")
+    parser.add_argument("--valid-positions", action="store_true",
+                        help="Number real steps from zero for old right-padded PPT checkpoints")
     args = parser.parse_args()
-    print(json.dumps(evaluate(args.data, args.ckpt, args.split), indent=2))
+    report = evaluate(args.data, args.ckpt, args.split,
+                      fusion_weights=args.fusion_weights, valid_positions=args.valid_positions)
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

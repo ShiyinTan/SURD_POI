@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from src.city_branch.bjtree import fit_tree, load_tree, predict_tree, save_tree
+from src.city_branch.bjtree import fit_tree as train_tree, load_tree, predict_tree, save_tree
 from src.city_branch.departure import DepartModel
 from src.city_branch.events import build_depart_events, build_pref_events, estimate_poi_coords
 from src.city_branch.fusion_weights import active_branches, read_weights, validate
@@ -257,7 +257,7 @@ def fit_city_branch(
         )
         state.evidence = evidence
     if fit_tree:
-        booster = fit_tree(state.evidence, train_examples, seed=seed)
+        booster = train_tree(state.evidence, train_examples, seed=seed)
         state.tree = booster
         state.meta["tree_fit"] = {"num_trees": 100}
     if fit_pref:

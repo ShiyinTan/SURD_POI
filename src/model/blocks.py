@@ -196,12 +196,14 @@ class SourceEncoder(nn.Module):
         readout_mode="last",
         readout_k=8,
         time_gap_pos=False,
+        valid_positions=False,
     ):
         super().__init__()
         self.max_history = max_history
         self.readout_mode = str(readout_mode or "last").lower()
         self.readout_k = max(1, int(readout_k))
         self.time_gap_pos = bool(time_gap_pos)
+        self.valid_positions = bool(valid_positions)
         self.poi = nn.Embedding(n_poi, d_model, padding_idx=0)
         self.category = nn.Embedding(n_category, d_model, padding_idx=0)
         self.time_proj = nn.Linear(TIME_DIM, d_model)
@@ -294,7 +296,12 @@ class SourceEncoder(nn.Module):
         length = batch.poi.shape[1]
         if length > self.max_history:
             raise ValueError(f"prefix length {length} exceeds max_history {self.max_history}")
-        pos = self.position(torch.arange(length, device=batch.poi.device)).unsqueeze(0)
+        if self.valid_positions:
+            # Left padding must not shift the position of a real check-in.
+            position_ids = (batch.valid.long().cumsum(dim=1) - 1).clamp_min(0)
+            pos = self.position(position_ids)
+        else:
+            pos = self.position(torch.arange(length, device=batch.poi.device)).unsqueeze(0)
         if self.gap_pos is not None:
             # TIME_FIELDS[4:6] = log_gap_hours, gap_valid — interval-aware additive PE.
             pos = pos + self.gap_pos(batch.time[..., 4:6])

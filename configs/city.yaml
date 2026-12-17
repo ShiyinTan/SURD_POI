@@ -29,6 +29,8 @@ encoder_readout_mode: last
 encoder_readout_k: 8
 # Additive interval-aware position bias from (log_gap_hours, gap_valid); default off.
 encoder_time_gap_pos: false
+# Number real steps from 0 after left-pad (compat with right-padded PPT ckpts). Default OFF.
+encoder_valid_positions: false
 # t434u: keep P/C/T/L sequences through multi-source cross-attn, then readout.
 # off = legacy vector InteractionBlocks. xattn/cross = SeqSynergyCrossAttn path.
 synergy_seq_mode: off
