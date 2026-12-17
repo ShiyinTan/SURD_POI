@@ -1,0 +1,190 @@
+"""City branch: Tokyo D+0.5z and Beijing z+F+M (default OFF)."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from src.city_branch.departure import DepartEvent, DepartModel, tokyo_hour_bin
+from src.city_branch.events import build_depart_events, build_pref_events
+from src.city_branch.fusion import CityBranchState, city_branch_enabled, fit_city_branch, load_city_branch
+from src.city_branch.runtime import apply_city_branch
+from src.city_branch.user_preference import PrefEvent, UserPreference
+from src.config import load_config
+
+
+class _Batch:
+    def __init__(self, poi, category, loc, valid, uid, as_of, y, trail_id=None):
+        self.poi = poi
+        self.category = category
+        self.loc = loc
+        self.valid = valid
+        self.uid = uid
+        self.as_of = as_of
+        self.y = y
+        self.trail_id = trail_id or [""] * int(poi.shape[0])
+
+
+class CityBranchTests(unittest.TestCase):
+    def test_flags_default_off(self):
+        cfg = load_config("configs/city.yaml")
+        self.assertFalse(bool(cfg.get("use_tokyo_depart", False)))
+        self.assertFalse(bool(cfg.get("use_beijing_tree", False)))
+        self.assertFalse(bool(cfg.get("use_beijing_user_pref", False)))
+        self.assertFalse(city_branch_enabled(cfg))
+
+    def test_tokyo_setting_enables_depart_only(self):
+        cfg = load_config("configs/tokyo/tokyo-xattn-ppt-depart.yaml")
+        self.assertTrue(cfg["use_tokyo_depart"])
+        self.assertEqual(float(cfg["tokyo_depart_ppt_scale"]), 0.5)
+        self.assertFalse(cfg.get("use_beijing_tree", False))
+
+    def test_beijing_setting_enables_tree_pref(self):
+        cfg = load_config("configs/beijing/beijing-xattn-ppt-tree-pref.yaml")
+        self.assertTrue(cfg["use_beijing_tree"])
+        self.assertTrue(cfg["use_beijing_user_pref"])
+        self.assertFalse(cfg.get("use_tokyo_depart", False))
+
+    def test_hour_bin(self):
+        # as_of such that local hour with +9 is in bin 0..7
+        self.assertEqual(tokyo_hour_bin(0, 9.0), (9 // 3))
+
+    def test_depart_fit_predict_and_tokyo_formula(self):
+        n_poi, n_user, n_cat = 5, 3, 4
+        model = DepartModel(n_poi, n_user, n_cat, epochs=3, utc_offset_hours=9.0)
+        xyz = np.zeros((n_poi, 3), dtype=np.float32)
+        xyz[:, 0] = 1.0
+        model.set_poi_coords(xyz, np.ones(n_poi, dtype=np.bool_))
+        events = [
+            DepartEvent(uid=1, y=2, weight=1.0, last_poi=0, last_cat=2, hour_bin=3, last_xyz=xyz[0], has_prev=True),
+            DepartEvent(uid=1, y=2, weight=1.0, last_poi=0, last_cat=2, hour_bin=3, last_xyz=xyz[0], has_prev=True),
+            DepartEvent(uid=2, y=1, weight=0.35, last_poi=-1, last_cat=0, hour_bin=1, last_xyz=None, has_prev=False),
+        ]
+        info = model.fit(events)
+        self.assertGreater(info["events"], 0)
+        D = model.predict_queries(
+            uids=np.array([1]),
+            last_poi=np.array([0]),
+            last_cat=np.array([2]),
+            as_of=np.array([0]),
+            last_xyz=xyz[0:1],
+            last_xyz_valid=np.array([True]),
+        )
+        self.assertEqual(D.shape, (1, n_poi))
+
+        z = torch.tensor([[1.0, 2.0, 3.0, 4.0, 5.0]])
+        state = CityBranchState(city="tokyo", depart=model, use_depart=True, ppt_scale=0.5)
+        batch = _Batch(
+            poi=torch.tensor([[2, 2]]),  # last out id 0
+            category=torch.tensor([[2, 2]]),
+            loc=torch.tensor([[[1, 0, 0, 0, 0, 0, 1, 1], [1, 0, 0, 0, 0, 0, 1, 1]]], dtype=torch.float32),
+            valid=torch.ones(1, 2, dtype=torch.bool),
+            uid=torch.tensor([1]),
+            as_of=torch.tensor([0]),
+            y=torch.tensor([2]),
+        )
+        cfg = {"use_tokyo_depart": True, "tokyo_depart_ppt_scale": 0.5}
+        out = apply_city_branch(z, batch, state, cfg)
+        # s = D + 0.5 z
+        expect = torch.as_tensor(D) + 0.5 * z
+        self.assertTrue(torch.allclose(out, expect, atol=1e-5))
+
+    def test_pref_and_beijing_add(self):
+        pref = UserPreference(n_user=3, n_poi=4, epochs=5)
+        pref.fit([PrefEvent(1, 2), PrefEvent(1, 2), PrefEvent(2, 0)])
+        M = pref.scores(np.array([1, 0]))
+        self.assertEqual(M.shape, (2, 4))
+        self.assertTrue(np.allclose(M[1], 0.0))  # unknown user
+
+        z = torch.zeros(1, 4)
+        state = CityBranchState(city="beijing", pref=pref, use_pref=True)
+        batch = _Batch(
+            poi=torch.tensor([[2]]),
+            category=torch.tensor([[1]]),
+            loc=torch.zeros(1, 1, 8),
+            valid=torch.ones(1, 1, dtype=torch.bool),
+            uid=torch.tensor([1]),
+            as_of=torch.tensor([10]),
+            y=torch.tensor([2]),
+        )
+        cfg = {"use_beijing_user_pref": True, "use_beijing_tree": False}
+        out = apply_city_branch(z, batch, state, cfg)
+        self.assertTrue(torch.allclose(out.cpu(), torch.as_tensor(M[0:1])))
+
+    def test_fit_depart_roundtrip(self):
+        # tiny synthetic examples
+        examples = []
+        for tid in range(3):
+            for step in range(2):
+                examples.append(
+                    {
+                        "uid": 1,
+                        "trail_id": f"t{tid}",
+                        "poi": np.array([2, 3][: step + 1], dtype=np.int64),
+                        "category": np.array([2, 2][: step + 1], dtype=np.int64),
+                        "loc": np.zeros((step + 1, 8), dtype=np.float32),
+                        "as_of": 100 + step,
+                        "target_time": 101 + step,
+                        "y": 1,
+                        "target_index": step,
+                        "event_key": f"e{tid}-{step}",
+                    }
+                )
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "city_branch"
+            state = fit_city_branch(
+                city="tokyo",
+                train_examples=examples,
+                n_poi=4,
+                n_user=3,
+                n_cat_in=4,
+                utc_offset_hours=9.0,
+                out_dir=out,
+                fit_depart=True,
+            )
+            self.assertTrue((out / "depart.npz").is_file())
+            loaded = load_city_branch(out, {"use_tokyo_depart": True})
+            self.assertIsNotNone(loaded.depart)
+            self.assertEqual(loaded.depart.n_poi, 4)
+            del state
+
+    def test_off_is_identity(self):
+        z = torch.randn(2, 5)
+        state = CityBranchState(city="tokyo", use_depart=True)
+        batch = _Batch(
+            poi=torch.tensor([[2, 3], [2, 4]]),
+            category=torch.tensor([[1, 1], [1, 1]]),
+            loc=torch.zeros(2, 2, 8),
+            valid=torch.ones(2, 2, dtype=torch.bool),
+            uid=torch.tensor([1, 1]),
+            as_of=torch.tensor([0, 0]),
+            y=torch.tensor([0, 1]),
+        )
+        out = apply_city_branch(z, batch, state, {"use_tokyo_depart": False})
+        self.assertTrue(torch.allclose(out, z))
+
+    def test_build_events_nonempty(self):
+        examples = [
+            {
+                "uid": 1,
+                "trail_id": "t0",
+                "poi": np.array([2, 3], dtype=np.int64),
+                "category": np.array([2, 2], dtype=np.int64),
+                "loc": np.zeros((2, 8), dtype=np.float32),
+                "as_of": 50,
+                "target_time": 60,
+                "y": 1,
+                "target_index": 1,
+                "event_key": "e",
+            }
+        ]
+        self.assertGreater(len(build_depart_events(examples)), 0)
+        self.assertGreater(len(build_pref_events(examples)), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

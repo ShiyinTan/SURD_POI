@@ -159,7 +159,7 @@ def output_dim_ok(cfg):
 
 
 @torch.no_grad()
-def run_ranking(model, examples, poi_counts, head_min, cfg, device):
+def run_ranking(model, examples, poi_counts, head_min, cfg, device, city_branch=None):
     model.eval()
     ks = tuple(int(k) for k in cfg["topk"])
     eval_mode = str(cfg.get("surd_eval_mode", getattr(model, "surd_eval_mode", "legacy")) or "legacy").lower()
@@ -168,6 +168,10 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device):
         empty = ranking_metrics(torch.zeros(0), ks)
         timing = {"samples_per_s": 0.0, "latency_p50": 0.0, "latency_p95": 0.0, "n": 0}
         return empty, {}, timing, 0.0
+    from src.city_branch.fusion import city_branch_enabled
+    from src.city_branch.runtime import apply_city_branch
+
+    use_branch = city_branch is not None and city_branch_enabled(cfg)
     ranks = []
     head = []
     covered = []
@@ -179,6 +183,8 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device):
         tick = time.perf_counter()
         if model_forward:
             scores = model(batch)
+            if use_branch:
+                scores = apply_city_branch(scores, batch, city_branch, cfg)
             if bool(cfg.get("topk_rerank", False)):
                 # Optional rerank still uses content-only as the secondary view.
                 content = model.encode_query(batch) @ model.W.T + model.b

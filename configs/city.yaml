@@ -65,6 +65,13 @@ use_personal_timed: false
 use_nbhd_transition: false
 personal_timed_hour_window: 2
 stay_pair_loss_weight: 0.0
+# City post-PPT branches (default OFF). Fit via scripts/fit_city_branch.py; open only in Tokyo/Beijing settings.
+# Tokyo: s = D + tokyo_depart_ppt_scale * z. Beijing: s = z + F + M. No per-branch softmax.
+use_tokyo_depart: false
+tokyo_depart_ppt_scale: 0.5
+use_beijing_tree: false
+use_beijing_user_pref: false
+city_branch_dir: null
 # Dense SURD MoE over 16 blocks (default off). none|sample|candidate|both.
 # ω=16·softmax(g(s)/τ); no top-k. LB/z-loss optional and off.
 surd_moe_mode: none

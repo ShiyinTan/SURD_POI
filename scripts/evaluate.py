@@ -96,11 +96,25 @@ def _attach_for_split(model, data_dir, cfg, split):
     return path.name
 
 
+def _load_city_branch(data_dir, cfg):
+    from src.city_branch.fusion import branch_dir_from_cfg, city_branch_enabled, load_city_branch
+
+    if not city_branch_enabled(cfg):
+        return None
+    directory = branch_dir_from_cfg(cfg, Path(data_dir))
+    if not (directory / "meta.json").is_file():
+        raise FileNotFoundError(
+            f"city branch enabled but missing {directory}/meta.json; run scripts/fit_city_branch.py first"
+        )
+    return load_city_branch(directory, cfg)
+
+
 def evaluate(data_dir, ckpt_path, split):
     cfg, _vocab, examples, manifest, model, graph_seconds = load_for_eval(data_dir, ckpt_path)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
     signal_index = _attach_for_split(model, data_dir, cfg, split)
+    city_branch = _load_city_branch(data_dir, cfg)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     metrics, grouped, timing, user_coverage = run_ranking(
@@ -110,6 +124,7 @@ def evaluate(data_dir, ckpt_path, split):
         manifest["head_min_count"],
         cfg,
         device,
+        city_branch=city_branch,
     )
     if device.type == "cuda":
         timing["peak_memory_bytes"] = int(torch.cuda.max_memory_allocated())
