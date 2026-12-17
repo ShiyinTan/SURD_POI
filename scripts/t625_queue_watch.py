@@ -270,10 +270,17 @@ def fill_once() -> int:
                 running.add((city, setting))
                 continue
             materialize(entry)
+            before = seat_count(gpu)
             launch(city, setting, gpu)
             running.add((city, setting))
             launched += 1
-            time.sleep(2)
+            # Wait until seat file appears (or timeout) so we do not double-fill.
+            for _ in range(30):
+                time.sleep(1)
+                if seat_count(gpu) > before:
+                    break
+            else:
+                log(f"warn seat not claimed yet gpu={gpu} setting={setting} before={before} now={seat_count(gpu)}")
     return launched
 
 
