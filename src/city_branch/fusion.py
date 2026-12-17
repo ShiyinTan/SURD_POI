@@ -1,4 +1,4 @@
-"""City branch artifacts + fit/load helpers."""
+"""City branch artifacts + fit/load helpers (Unified weighted fusion)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import numpy as np
 from src.city_branch.bjtree import fit_tree, load_tree, predict_tree, save_tree
 from src.city_branch.departure import DepartModel
 from src.city_branch.events import build_depart_events, build_pref_events, estimate_poi_coords
+from src.city_branch.fusion_weights import active_branches, read_weights, validate
 from src.city_branch.place_evidence import (
     build_evidence_from_examples,
     load_evidence_meta,
@@ -19,11 +20,49 @@ from src.city_branch.place_evidence import (
 )
 from src.city_branch.user_preference import UserPreference
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_fusion_weights(cfg: dict) -> dict[str, float] | None:
+    """Return validated weights when city fusion is active; else None.
+
+    Priority:
+      1. use_city_fusion + city_fusion_mix / city_fusion_weights
+      2. legacy use_tokyo_depart → tokyo preset
+      3. legacy use_beijing_tree / use_beijing_user_pref → beijing preset
+    """
+    if bool(cfg.get("use_city_fusion", False)):
+        if cfg.get("city_fusion_mix") is not None:
+            return read_weights({"mix": cfg["city_fusion_mix"]})
+        raw = cfg.get("city_fusion_weights")
+        if raw is None:
+            # default shared when master switch on
+            return read_weights(ROOT / "configs" / "fusion" / "shared.yaml")
+        if isinstance(raw, dict):
+            return read_weights(raw if "weights" in raw or "mix" in raw else {"weights": raw})
+        path = Path(str(raw))
+        if not path.is_absolute():
+            cand = ROOT / path
+            path = cand if cand.is_file() else path
+        return read_weights(path)
+    # Legacy Architecture-style flags → Unified presets
+    if bool(cfg.get("use_tokyo_depart", False)):
+        scale = float(cfg.get("tokyo_depart_ppt_scale", 0.5))
+        return validate({"ppt": scale, "depart": 1.0, "tree": 0.0, "pref": 0.0})
+    if bool(cfg.get("use_beijing_tree", False)) or bool(cfg.get("use_beijing_user_pref", False)):
+        return validate(
+            {
+                "ppt": 1.0,
+                "depart": 0.0,
+                "tree": 1.0 if bool(cfg.get("use_beijing_tree", False)) else 0.0,
+                "pref": 1.0 if bool(cfg.get("use_beijing_user_pref", False)) else 0.0,
+            }
+        )
+    return None
+
 
 def city_branch_enabled(cfg: dict) -> bool:
-    return bool(cfg.get("use_tokyo_depart", False)) or bool(cfg.get("use_beijing_tree", False)) or bool(
-        cfg.get("use_beijing_user_pref", False)
-    )
+    return resolve_fusion_weights(cfg) is not None
 
 
 def branch_dir_from_cfg(cfg: dict, data_dir: Path) -> Path:
@@ -47,8 +86,18 @@ class CityBranchState:
     use_pref: bool = False
     meta: dict = field(default_factory=dict)
 
-    def predict_additions(
+    def n_poi(self) -> int:
+        if self.depart is not None:
+            return int(self.depart.n_poi)
+        if self.pref is not None:
+            return int(self.pref.n_poi)
+        if self.evidence is not None:
+            return int(self.evidence.n_poi)
+        raise RuntimeError("city branch state is empty")
+
+    def components(
         self,
+        ppt: np.ndarray,
         *,
         uids: np.ndarray,
         last_poi: np.ndarray,
@@ -56,33 +105,28 @@ class CityBranchState:
         as_of: np.ndarray,
         last_xyz: np.ndarray,
         last_xyz_valid: np.ndarray,
+        want: dict[str, bool],
         prefix_poi: list[np.ndarray] | None = None,
         prefix_cat: list[np.ndarray] | None = None,
         prefix_loc: list[np.ndarray] | None = None,
         prefix_valid: list[np.ndarray] | None = None,
         trail_ids: list[str] | None = None,
-    ) -> np.ndarray:
-        """Return additive scores [B,V] (not including backbone z)."""
+    ) -> dict[str, np.ndarray]:
+        """Return aligned score matrices for active branches (ppt always provided)."""
+        parts: dict[str, np.ndarray] = {"ppt": np.asarray(ppt, dtype=np.float32)}
         bsz = int(uids.shape[0])
-        n_poi = None
-        if self.depart is not None:
-            n_poi = self.depart.n_poi
-        elif self.pref is not None:
-            n_poi = self.pref.n_poi
-        elif self.evidence is not None:
-            n_poi = self.evidence.n_poi
-        else:
-            raise RuntimeError("city branch state is empty")
-        add = np.zeros((bsz, int(n_poi)), dtype=np.float32)
+        n_poi = self.n_poi()
+        if parts["ppt"].shape != (bsz, n_poi):
+            raise ValueError(f"ppt shape {parts['ppt'].shape} != {(bsz, n_poi)}")
 
-        if self.use_depart and self.depart is not None:
-            add = add + self.depart.predict_queries(
+        if want.get("depart") and self.depart is not None:
+            parts["depart"] = self.depart.predict_queries(
                 uids, last_poi, last_cat, as_of, last_xyz, last_xyz_valid
             )
-
-        if (self.use_tree or self.use_pref) and self.use_tree and self.tree is not None and self.evidence is not None:
+        if want.get("tree") and self.tree is not None and self.evidence is not None:
             if prefix_poi is None or trail_ids is None:
-                raise ValueError("Beijing tree needs prefix tensors and trail_ids")
+                raise ValueError("tree branch needs prefix tensors and trail_ids")
+            tree_scores = np.zeros((bsz, n_poi), dtype=np.float32)
             for i in range(bsz):
                 feats = self.evidence.feature_matrix(
                     uid=int(uids[i]),
@@ -93,10 +137,22 @@ class CityBranchState:
                     prefix_loc=prefix_loc[i],
                     prefix_valid=prefix_valid[i],
                 )
-                add[i] = add[i] + predict_tree(self.tree, feats)
+                tree_scores[i] = predict_tree(self.tree, feats)
+            parts["tree"] = tree_scores
+        if want.get("pref") and self.pref is not None:
+            parts["pref"] = self.pref.scores(uids)
+        return parts
 
-        if self.use_pref and self.pref is not None:
-            add = add + self.pref.scores(uids)
+    def predict_additions(self, **kwargs) -> np.ndarray:
+        """Backward-compatible sum of enabled auxiliaries (no ppt). Prefer components+combine. """
+        bsz = int(kwargs["uids"].shape[0])
+        add = np.zeros((bsz, self.n_poi()), dtype=np.float32)
+        want = {"depart": self.use_depart, "tree": self.use_tree, "pref": self.use_pref, "ppt": False}
+        dummy = np.zeros((bsz, self.n_poi()), dtype=np.float32)
+        parts = self.components(dummy, want=want, **kwargs)
+        for key in ("depart", "tree", "pref"):
+            if key in parts:
+                add = add + parts[key]
         return add
 
 
@@ -126,9 +182,14 @@ def load_city_branch(directory: Path, cfg: dict | None = None) -> CityBranchStat
     directory = Path(directory)
     meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
     cfg = cfg or {}
-    use_depart = bool(cfg.get("use_tokyo_depart", meta.get("use_depart", False)))
-    use_tree = bool(cfg.get("use_beijing_tree", meta.get("use_tree", False)))
-    use_pref = bool(cfg.get("use_beijing_user_pref", meta.get("use_pref", False)))
+    weights = resolve_fusion_weights(cfg)
+    if weights is not None:
+        want = active_branches(weights)
+        use_depart, use_tree, use_pref = want["depart"], want["tree"], want["pref"]
+    else:
+        use_depart = bool(cfg.get("use_tokyo_depart", meta.get("use_depart", False)))
+        use_tree = bool(cfg.get("use_beijing_tree", meta.get("use_tree", False)))
+        use_pref = bool(cfg.get("use_beijing_user_pref", meta.get("use_pref", False)))
     state = CityBranchState(
         city=str(meta.get("city", "")),
         ppt_scale=float(cfg.get("tokyo_depart_ppt_scale", meta.get("ppt_scale", 0.5))),
@@ -137,14 +198,19 @@ def load_city_branch(directory: Path, cfg: dict | None = None) -> CityBranchStat
         use_pref=use_pref,
         meta=meta,
     )
-    if use_depart and (directory / "depart.npz").is_file():
+    # Load any artifact that might be needed (zero weights skip at score time).
+    if (directory / "depart.npz").is_file():
         state.depart = DepartModel.load(directory / "depart.npz")
-    if use_pref and (directory / "preference.npy").is_file():
+    if (directory / "preference.npy").is_file():
         state.pref = UserPreference.load(directory / "preference.npy")
-    if (use_tree or use_pref) and (directory / "evidence.npz").is_file():
+    if (directory / "evidence.npz").is_file():
         state.evidence = load_evidence_meta(directory / "evidence.npz")
-    if use_tree and (directory / "tree.txt").is_file():
-        state.tree = load_tree(directory / "tree.txt")
+    if (directory / "tree.txt").is_file():
+        try:
+            state.tree = load_tree(directory / "tree.txt")
+        except ImportError:
+            if use_tree:
+                raise
     return state
 
 
@@ -162,8 +228,14 @@ def fit_city_branch(
     fit_pref: bool = False,
     ppt_scale: float = 0.5,
     seed: int = 0,
+    weights: dict[str, float] | None = None,
 ) -> CityBranchState:
     out_dir = Path(out_dir)
+    if weights is not None:
+        want = active_branches(weights)
+        fit_depart = fit_depart or want["depart"]
+        fit_tree = fit_tree or want["tree"]
+        fit_pref = fit_pref or want["pref"]
     state = CityBranchState(
         city=city,
         ppt_scale=ppt_scale,
@@ -193,5 +265,7 @@ def fit_city_branch(
         info = pref.fit(build_pref_events(train_examples))
         state.pref = pref
         state.meta["pref_fit"] = info
+    if weights is not None:
+        state.meta["fusion_weights"] = dict(weights)
     save_city_branch(state, out_dir)
     return state

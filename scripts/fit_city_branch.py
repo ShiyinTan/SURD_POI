@@ -28,23 +28,29 @@ def main() -> int:
     ap.add_argument("--data", required=True, help="prepared data dir with examples.pt + vocab.json")
     ap.add_argument("--city", required=True, choices=["tokyo", "beijing"])
     ap.add_argument("--out", default=None, help="output dir (default: <data>/city_branch)")
-    ap.add_argument("--depart", action="store_true", help="fit Tokyo Depart")
-    ap.add_argument("--tree", action="store_true", help="fit Beijing LightGBM tree")
-    ap.add_argument("--pref", action="store_true", help="fit Beijing user preference M")
+    ap.add_argument("--depart", action="store_true", help="fit Depart classifier")
+    ap.add_argument("--tree", action="store_true", help="fit LightGBM tree")
+    ap.add_argument("--pref", action="store_true", help="fit user preference M")
+    ap.add_argument("--all", action="store_true", help="fit depart+tree+pref (Unified four-way)")
+    ap.add_argument("--weights", default=None, help="fusion YAML; fit branches with weight>0")
     ap.add_argument("--ppt-scale", type=float, default=0.5)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--config", default=None, help="optional city/setting yaml for utc offset")
     args = ap.parse_args()
 
-    if args.city == "tokyo" and not args.depart:
-        args.depart = True
-    if args.city == "beijing" and not (args.tree or args.pref):
-        args.tree = True
-        args.pref = True
-    if args.city == "tokyo" and (args.tree or args.pref):
-        raise SystemExit("Tokyo fit only supports --depart")
-    if args.city == "beijing" and args.depart:
-        raise SystemExit("Beijing fit does not use --depart")
+    weights = None
+    if args.weights:
+        from src.city_branch.fusion_weights import read_weights
+
+        weights = read_weights(args.weights)
+    if args.all:
+        args.depart = args.tree = args.pref = True
+    if weights is None and not (args.depart or args.tree or args.pref):
+        # city defaults for convenience
+        if args.city == "tokyo":
+            args.depart = True
+        else:
+            args.tree = args.pref = True
 
     data_dir = Path(args.data)
     vocab = load_vocab(data_dir / "vocab.json")
@@ -72,6 +78,7 @@ def main() -> int:
         fit_pref=bool(args.pref),
         ppt_scale=float(args.ppt_scale),
         seed=int(args.seed),
+        weights=weights,
     )
     report = {
         "out": str(out),
