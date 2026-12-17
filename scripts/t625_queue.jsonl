@@ -1,0 +1,50 @@
+{"city": "tokyo", "setting": "tokyo-t625-timed", "base": "tokyo-t625-timed", "overlay": {}, "note": "seed Z timed (may already ok)"}
+{"city": "tokyo", "setting": "tokyo-t625-sota-uffn", "base": "tokyo-t625-sota-uffn", "overlay": {}, "note": "seed Z sota-uffn (may already ok)"}
+{"city": "tokyo", "setting": "tokyo-t625-t554knob", "base": "tokyo-t625-t554knob", "overlay": {}, "note": "seed Z t554 (may already ok)"}
+{"city": "tokyo", "setting": "tokyo-t625-joint-postffn", "base": "tokyo-t625-joint-postffn", "overlay": {}, "note": "seed Z stay+timed+post_ffn"}
+{"city": "beijing", "setting": "beijing-t625-k40-uffn-rf", "base": "beijing-t625-k40-uffn-rf", "overlay": {}, "note": "seed RF best Acc@1 family"}
+{"city": "beijing", "setting": "beijing-t625-timed-rf", "base": "beijing-t625-timed-rf", "overlay": {}, "note": "seed RF timed"}
+{"city": "beijing", "setting": "beijing-t625-k40knob-rf", "base": "beijing-t625-k40knob-rf", "overlay": {}, "note": "seed RF k40"}
+{"city": "beijing", "setting": "beijing-t625-timed", "base": "beijing-t625-timed", "overlay": {}, "note": "seed Z timed Acc@5"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-h4-lr", "base": "tokyo-t625-sota-uffn", "overlay": {"synergy_seq_heads": 4, "attention_heads": 4, "lr": 0.0025}, "note": "sota-uffn + t554 heads/lr"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-lrwd", "base": "beijing-t625-k40-uffn-rf", "overlay": {"lr": 0.0028, "weight_decay": 1e-05}, "note": "RF k40-uffn + historical SOTA lr/wd"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-listhard", "base": "tokyo-t625-sota-uffn", "overlay": {"rec_loss_mode": "listnet_hard"}, "note": "sota-uffn + listnet_hard"}
+{"city": "beijing", "setting": "beijing-t625q-timed-rf-lrwd", "base": "beijing-t625-timed-rf", "overlay": {"lr": 0.0028, "weight_decay": 1e-05}, "note": "RF timed + lr/wd"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-k40temp", "base": "tokyo-t625-sota-uffn", "overlay": {"logit_fuse_rrf_k": 40, "logit_temp": 0.5}, "note": "sota-uffn + k40 + logit_temp0.5"}
+{"city": "beijing", "setting": "beijing-t625q-k40knob-rf-lrwd", "base": "beijing-t625-k40knob-rf", "overlay": {"lr": 0.0028, "weight_decay": 1e-05}, "note": "RF k40knob + lr/wd"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-wd", "base": "tokyo-t625-sota-uffn", "overlay": {"weight_decay": 1e-05}, "note": "sota-uffn + wd1e-5"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-stay", "base": "beijing-t625-k40-uffn-rf", "overlay": {"use_stay_residual": true, "stay_pair_loss_weight": 0.05}, "note": "RF k40-uffn + stay"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-stay", "base": "tokyo-t625-sota-uffn", "overlay": {"use_stay_residual": true, "stay_pair_loss_weight": 0.05}, "note": "sota-uffn + stay residual"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-lam135", "base": "beijing-t625-k40-uffn-rf", "overlay": {"lambda_surd": 0.135}, "note": "RF k40-uffn lambda0.135"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-lr25", "base": "tokyo-t625-sota-uffn", "overlay": {"lr": 0.0025}, "note": "sota-uffn lr0.0025"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-bs128", "base": "beijing-t625-k40-uffn-rf", "overlay": {"batch_size": 128}, "note": "RF k40-uffn batch128"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-lam10", "base": "tokyo-t625-sota-uffn", "overlay": {"lambda_surd": 0.1}, "note": "sota-uffn lambda0.1"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-lr25", "base": "beijing-t625-k40-uffn-rf", "overlay": {"lr": 0.0025}, "note": "RF k40-uffn lr0.0025"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-lam20", "base": "tokyo-t625-sota-uffn", "overlay": {"lambda_surd": 0.2}, "note": "sota-uffn lambda0.2"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-z", "base": "beijing-t625-k40-uffn-rf", "overlay": {"logit_fuse_mode": "norm_sum", "logit_fuse_norm": "zscore"}, "note": "k40-uffn Z twin Acc@5"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-bs128", "base": "tokyo-t625-sota-uffn", "overlay": {"batch_size": 128}, "note": "sota-uffn batch128"}
+{"city": "beijing", "setting": "beijing-t625q-k40knob-z", "base": "beijing-t625-k40knob-rf", "overlay": {"logit_fuse_mode": "norm_sum", "logit_fuse_norm": "zscore"}, "note": "k40knob Z twin"}
+{"city": "tokyo", "setting": "tokyo-t625q-timed-stay", "base": "tokyo-t625-timed", "overlay": {"use_stay_residual": true, "stay_pair_loss_weight": 0.05}, "note": "timed Z + stay"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-soft", "base": "beijing-t625-k40-uffn-rf", "overlay": {"rec_loss_mode": "listnet"}, "note": "RF listnet soft"}
+{"city": "tokyo", "setting": "tokyo-t625q-timed-uffn", "base": "tokyo-t625-timed", "overlay": {"use_transition": true, "use_user_transition": true, "synergy_seq_post_ffn": true}, "note": "timed + TRANS_UFFN keep Z"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-k60", "base": "beijing-t625-k40-uffn-rf", "overlay": {"logit_fuse_rrf_k": 60}, "note": "RF rrf_k60"}
+{"city": "tokyo", "setting": "tokyo-t625q-timed-h4", "base": "tokyo-t625-timed", "overlay": {"synergy_seq_heads": 4, "attention_heads": 4, "lr": 0.0025}, "note": "timed + t554 knobs"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-k20", "base": "beijing-t625-k40-uffn-rf", "overlay": {"logit_fuse_rrf_k": 20}, "note": "RF rrf_k20"}
+{"city": "tokyo", "setting": "tokyo-t625q-joint-uffn", "base": "tokyo-t625-joint-postffn", "overlay": {"use_transition": true, "use_user_transition": true, "lambda_surd": 0.135, "distance_km": 10.0, "batch_size": 160}, "note": "joint-postffn + sota scale"}
+{"city": "beijing", "setting": "beijing-t625q-timed-rf-uffn", "base": "beijing-t625-timed-rf", "overlay": {"use_transition": true, "use_user_transition": true, "synergy_seq_post_ffn": true}, "note": "timed RF + TRANS_UFFN"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-hw0", "base": "tokyo-t625-sota-uffn", "overlay": {"personal_timed_hour_window": 0}, "note": "sota hour_window0"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-hw0", "base": "beijing-t625-k40-uffn-rf", "overlay": {"personal_timed_hour_window": 0}, "note": "RF hour_window0"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-hw1", "base": "tokyo-t625-sota-uffn", "overlay": {"personal_timed_hour_window": 1}, "note": "sota hour_window1"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-neg256", "base": "beijing-t625-k40-uffn-rf", "overlay": {"rec_n_neg": 256}, "note": "RF more negatives"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-neg256", "base": "tokyo-t625-sota-uffn", "overlay": {"rec_n_neg": 256}, "note": "sota more negatives"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-h2", "base": "beijing-t625-k40-uffn-rf", "overlay": {"synergy_seq_heads": 2}, "note": "RF heads2 ablation"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-drop05", "base": "tokyo-t625-sota-uffn", "overlay": {"dropout": 0.05}, "note": "sota dropout0.05"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-dist10", "base": "beijing-t625-k40-uffn-rf", "overlay": {"distance_km": 10.0}, "note": "RF dist10"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-h4-k40-lh", "base": "tokyo-t625-sota-uffn", "overlay": {"synergy_seq_heads": 4, "attention_heads": 4, "lr": 0.0025, "logit_fuse_rrf_k": 40, "logit_temp": 0.5, "rec_loss_mode": "listnet_hard"}, "note": "sota + t554 + k40 + listnet_hard stack"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-lam02", "base": "beijing-t625-k40-uffn-rf", "overlay": {"lambda_surd": 0.02}, "note": "RF tiny lambda (hist inert?)"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-dist7", "base": "tokyo-t625-sota-uffn", "overlay": {"distance_km": 7.0}, "note": "sota dist7"}
+{"city": "beijing", "setting": "beijing-t625q-timed-stay-z", "base": "beijing-t625-timed", "overlay": {"use_stay_residual": true, "stay_pair_loss_weight": 0.05}, "note": "timed Z + stay"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-attn8", "base": "tokyo-t625-sota-uffn", "overlay": {"attention_heads": 8, "synergy_seq_heads": 4}, "note": "sota attn8"}
+{"city": "beijing", "setting": "beijing-t625q-k40uffn-rf-stay-lrwd", "base": "beijing-t625-k40-uffn-rf", "overlay": {"use_stay_residual": true, "stay_pair_loss_weight": 0.05, "lr": 0.0028, "weight_decay": 1e-05}, "note": "RF best stack stay+lrwd"}
+{"city": "tokyo", "setting": "tokyo-t625q-timed-listhard-k40", "base": "tokyo-t625-timed", "overlay": {"rec_loss_mode": "listnet_hard", "logit_fuse_rrf_k": 40, "logit_temp": 0.5, "synergy_seq_heads": 4, "attention_heads": 4}, "note": "timed + BJ-style knobs keep Z"}
+{"city": "tokyo", "setting": "tokyo-t625q-sota-stay-h4", "base": "tokyo-t625-sota-uffn", "overlay": {"use_stay_residual": true, "stay_pair_loss_weight": 0.05, "synergy_seq_heads": 4, "attention_heads": 4, "lr": 0.0025}, "note": "sota + stay + t554"}
