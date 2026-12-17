@@ -189,7 +189,22 @@ def make_example(
 
 
 class Batch:
-    def __init__(self, poi, category, time, loc, valid, uid, raw_user_key, as_of, y, city, split=None, origin=None):
+    def __init__(
+        self,
+        poi,
+        category,
+        time,
+        loc,
+        valid,
+        uid,
+        raw_user_key,
+        as_of,
+        y,
+        city,
+        split=None,
+        origin=None,
+        trail_id=None,
+    ):
         self.poi = poi
         self.category = category
         self.time = time
@@ -205,6 +220,7 @@ class Batch:
         if origin is None:
             origin = torch.zeros(poi.shape[0], poi.shape[1], dtype=torch.long)
         self.origin = origin
+        self.trail_id = [""] * rows if trail_id is None else [str(t) for t in trail_id]
 
     def to(self, device):
         self.poi = self.poi.to(device)
@@ -236,6 +252,7 @@ def collate_prefixes(examples, city):
     y = torch.zeros(batch_size, dtype=torch.long)
     keys = []
     splits = []
+    trail_ids = []
     for i, ex in enumerate(examples):
         n = len(ex["poi"])
         if n < 1:
@@ -258,7 +275,8 @@ def collate_prefixes(examples, city):
         y[i] = int(ex["y"])
         keys.append(ex["raw_user_key"])
         splits.append(str(ex.get("split", "train")))
-    return Batch(poi, category, time, loc, valid, uid, keys, as_of, y, city, splits, origin)
+        trail_ids.append(str(ex.get("trail_id", "")))
+    return Batch(poi, category, time, loc, valid, uid, keys, as_of, y, city, splits, origin, trail_ids)
 
 
 def iter_batches(examples, batch_size, city):
