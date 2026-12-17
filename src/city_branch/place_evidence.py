@@ -297,10 +297,23 @@ class EvidenceIndex:
         user_visit_sum = float(user_visit.sum()) + 1e-6
         user_cat_sum = float(user_cat.sum()) + 1e-6
         last_sum = float(last_count.sum()) + 1e-6
-        gpop = self.global_pop if self.global_pop is not None else np.zeros(V, dtype=np.float32)
-        indeg = self.indeg if self.indeg is not None else np.zeros(V, dtype=np.float32)
-        outdeg = self.outdeg if self.outdeg is not None else np.zeros(V, dtype=np.float32)
-        cat_freq = self.cat_freq if self.cat_freq is not None else np.zeros(self.n_cat_in, dtype=np.float32)
+        # Dynamic counts use the same visible set as other features (no full-train leak).
+        gpop = np.zeros(V, dtype=np.float32)
+        indeg = np.zeros(V, dtype=np.float32)
+        outdeg = np.zeros(V, dtype=np.float32)
+        cat_freq = np.zeros(self.n_cat_in, dtype=np.float32)
+        for c in vis:
+            if 0 <= c.poi < V:
+                gpop[c.poi] += 1.0
+            if 0 <= c.cat < self.n_cat_in:
+                cat_freq[c.cat] += 1.0
+        for rows in by_trail.values():
+            ordered = sorted(rows, key=lambda x: x.t)
+            for a, b in zip(ordered, ordered[1:]):
+                if 0 <= a.poi < V and 0 <= b.poi < V:
+                    outdeg[a.poi] += 1.0
+                    indeg[b.poi] += 1.0
+        # Static vocab size per category (not time-varying).
         cat_n_poi = self.cat_n_poi if self.cat_n_poi is not None else np.ones(self.n_cat_in, dtype=np.float32)
 
         for j in range(V):
@@ -392,12 +405,31 @@ def build_evidence_from_examples(
     n_cat_in: int,
     utc_offset_hours: float,
 ) -> EvidenceIndex:
-    """Flatten train prefixes + targets into check-in list (incl. trail first)."""
+    """Build check-ins once per trail: start + each target arrival (no prefix rewrite).
+
+    Group by (uid, trail_id). Emit the first history POI at ``as_of`` of the first
+    prefix, then each destination at ``target_time``. Do not copy full history for
+    every prefix (that previously duplicated Tokyo/Beijing check-ins ~1.6×).
+    Target category stays unknown (0) — do not fill with the departure category.
+    """
     idx = EvidenceIndex(n_poi=n_poi, n_cat_in=n_cat_in, utc_offset_hours=utc_offset_hours)
     poi_xyz = np.zeros((n_poi, 3), dtype=np.float32)
     poi_xyz_valid = np.zeros((n_poi,), dtype=np.bool_)
     poi_cat = np.zeros((n_poi,), dtype=np.int64)
-    seen_first: set[tuple[str, int]] = set()
+
+    def _maybe_xyz(loc, t_i):
+        if loc.ndim != 2 or loc.shape[0] <= t_i or loc.shape[1] < 7:
+            return None, False
+        valid = bool(float(loc[t_i, 6]) > 0.5)
+        xyz = loc[t_i, :3].astype(np.float32) if valid else None
+        return xyz, valid
+
+    def _note_poi(poi_out, cat_in, xyz, valid_xyz):
+        if 0 <= poi_out < n_poi and valid_xyz and xyz is not None:
+            poi_xyz[poi_out] = np.asarray(xyz, dtype=np.float32)
+            poi_xyz_valid[poi_out] = True
+        if 0 <= poi_out < n_poi and int(cat_in) > 0:
+            poi_cat[poi_out] = int(cat_in)
 
     def _add_checkin(uid, poi_out, cat_in, t, trail_id, xyz, valid_xyz):
         hour = _civil_hour(t, utc_offset_hours)
@@ -414,40 +446,41 @@ def build_evidence_from_examples(
                 dow=dow,
             )
         )
-        if 0 <= poi_out < n_poi and valid_xyz:
-            poi_xyz[poi_out] = np.asarray(xyz, dtype=np.float32)
-            poi_xyz_valid[poi_out] = True
-        if 0 <= poi_out < n_poi and cat_in >= 0:
-            poi_cat[poi_out] = int(cat_in)
+        _note_poi(poi_out, cat_in, xyz, valid_xyz)
 
+    grouped: dict[tuple[int, str], list[dict]] = defaultdict(list)
     for ex in train_examples:
-        uid = int(ex["uid"])
-        trail = str(ex["trail_id"])
-        poi = np.asarray(ex["poi"])
-        cat = np.asarray(ex["category"])
-        loc = np.asarray(ex["loc"])
-        # history steps as check-ins (times approximated via as_of for last only —
-        # use target_time spacing: assign increasing times ending at as_of)
-        n = len(poi)
-        as_of = int(ex["as_of"])
-        for t_i in range(n):
+        grouped[(int(ex["uid"]), str(ex["trail_id"]))].append(ex)
+
+    for (uid, trail), rows in grouped.items():
+        rows = sorted(rows, key=lambda e: int(e.get("target_index", 0)))
+        first = rows[0]
+        poi = np.asarray(first["poi"])
+        cat = np.asarray(first["category"])
+        loc = np.asarray(first["loc"])
+        # Harvest static coords/cats from history without re-emitting every step.
+        for t_i in range(len(poi)):
             raw = int(poi[t_i])
             if raw < 2:
                 continue
-            # synthetic time: as_of - (n-1-t_i) seconds (order-preserving)
-            t = as_of - (n - 1 - t_i)
-            xyz = loc[t_i, :3] if loc.shape[1] >= 3 else None
-            valid = bool(loc[t_i, 6] > 0.5) if loc.shape[1] >= 7 else False
-            _add_checkin(uid, raw - 2, int(cat[t_i]), t, trail, xyz, valid)
-            key = (trail, t_i)
-            if t_i == 0 and key not in seen_first:
-                seen_first.add(key)
-        # target arrival
-        y = int(ex["y"])
-        tt = int(ex.get("target_time", as_of + 1))
-        # category of target unknown here → keep previous last cat if any
-        last_cat = int(cat[-1]) if n else 0
-        _add_checkin(uid, y, last_cat, tt, trail, None, False)
+            xyz, valid = _maybe_xyz(loc, t_i)
+            _note_poi(raw - 2, int(cat[t_i]) if t_i < len(cat) else 0, xyz, valid)
+        # One trail-start check-in (first history POI).
+        if len(poi) and int(poi[0]) >= 2:
+            xyz, valid = _maybe_xyz(loc, 0)
+            _add_checkin(
+                uid,
+                int(poi[0]) - 2,
+                int(cat[0]) if len(cat) else 0,
+                int(first["as_of"]),
+                trail,
+                xyz,
+                valid,
+            )
+        for e in rows:
+            y = int(e["y"])
+            tt = int(e.get("target_time", int(e["as_of"]) + 1))
+            _add_checkin(uid, y, 0, tt, trail, None, False)
 
     idx.poi_xyz = poi_xyz
     idx.poi_xyz_valid = poi_xyz_valid

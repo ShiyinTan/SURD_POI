@@ -196,7 +196,7 @@ class SourceEncoder(nn.Module):
         readout_mode="last",
         readout_k=8,
         time_gap_pos=False,
-        valid_positions=False,
+        valid_positions=True,
     ):
         super().__init__()
         self.max_history = max_history

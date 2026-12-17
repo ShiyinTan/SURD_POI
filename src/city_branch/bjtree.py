@@ -96,24 +96,32 @@ def fit_tree(
     num_leaves: int = 7,
     max_depth: int = 5,
     lambda_l2: float = 2.0,
-    max_trails: int = 400,
+    max_trails: int | None = None,
 ) -> object:
-    """Fit LightGBM booster on last-only trails (≤ max_trails)."""
+    """Fit LightGBM booster on last transfer per (uid, trail).
+
+    ``max_trails=None`` uses every trail (Tokyo must not silently drop to 400).
+    Hot negatives use per-query visible popularity (feature col 29), not full-train pop.
+    """
     lgb = _require_lgb()
     rng = np.random.default_rng(seed)
-    by_trail: dict[str, dict] = {}
+    by_trail: dict[tuple[int, str], dict] = {}
     for ex in train_examples:
-        tid = str(ex["trail_id"])
-        prev = by_trail.get(tid)
+        key = (int(ex["uid"]), str(ex["trail_id"]))
+        prev = by_trail.get(key)
         if prev is None or int(ex.get("target_index", 0)) >= int(prev.get("target_index", 0)):
-            by_trail[tid] = ex
-    rows = list(by_trail.values())[: int(max_trails)]
+            by_trail[key] = ex
+    rows = sorted(
+        by_trail.values(),
+        key=lambda e: (int(e.get("as_of", 0)), int(e.get("uid", 0)), str(e["trail_id"])),
+    )
+    if max_trails is not None:
+        rows = rows[: max(0, int(max_trails))]
 
     X_parts: list[np.ndarray] = []
     init_parts: list[np.ndarray] = []
     labels_parts: list[np.ndarray] = []
     group: list[int] = []
-    gpop = evidence.global_pop if evidence.global_pop is not None else np.zeros(evidence.n_poi)
 
     for ex in rows:
         uid = int(ex["uid"])
@@ -143,7 +151,7 @@ def fit_tree(
             back_row=feats[:, 38],
             hist_poi=hist,
             dist=feats[:, 24],
-            global_pop=gpop,
+            global_pop=feats[:, 29],
             rng=rng,
         )
         y = int(ex["y"])

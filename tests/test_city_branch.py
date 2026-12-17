@@ -37,6 +37,8 @@ class CityBranchTests(unittest.TestCase):
         self.assertFalse(bool(cfg.get("use_beijing_tree", False)))
         self.assertFalse(bool(cfg.get("use_beijing_user_pref", False)))
         self.assertFalse(city_branch_enabled(cfg))
+        # Position encoding from real steps is ON by default (Revision_Check).
+        self.assertTrue(bool(cfg.get("encoder_valid_positions", False)))
 
     def test_tokyo_setting_enables_depart_only(self):
         cfg = load_config("configs/tokyo/tokyo-xattn-ppt-depart.yaml")
@@ -204,6 +206,109 @@ class CityBranchTests(unittest.TestCase):
         ]
         self.assertGreater(len(build_depart_events(examples)), 0)
         self.assertGreater(len(build_pref_events(examples)), 0)
+
+    def test_evidence_dedupes_prefix_rewrites(self):
+        from src.city_branch.place_evidence import build_evidence_from_examples
+
+        # A→B then A→B→C as two prefixes of one trail → start + 2 arrivals = 3.
+        examples = [
+            {
+                "uid": 1,
+                "trail_id": "t0",
+                "poi": np.array([2], dtype=np.int64),
+                "category": np.array([2], dtype=np.int64),
+                "loc": np.zeros((1, 8), dtype=np.float32),
+                "as_of": 10,
+                "target_time": 11,
+                "y": 1,
+                "target_index": 1,
+            },
+            {
+                "uid": 1,
+                "trail_id": "t0",
+                "poi": np.array([2, 3], dtype=np.int64),
+                "category": np.array([2, 2], dtype=np.int64),
+                "loc": np.zeros((2, 8), dtype=np.float32),
+                "as_of": 11,
+                "target_time": 12,
+                "y": 2,
+                "target_index": 2,
+            },
+        ]
+        idx = build_evidence_from_examples(
+            examples, n_poi=4, n_cat_in=4, utc_offset_hours=9.0
+        )
+        self.assertEqual(len(idx.checkins), 3)
+
+    def test_feature_pop_respects_visible_time(self):
+        from src.city_branch.place_evidence import build_evidence_from_examples
+
+        examples = [
+            {
+                "uid": 1,
+                "trail_id": "early",
+                "poi": np.array([2], dtype=np.int64),
+                "category": np.array([2], dtype=np.int64),
+                "loc": np.zeros((1, 8), dtype=np.float32),
+                "as_of": 1,
+                "target_time": 2,
+                "y": 1,
+                "target_index": 1,
+            },
+            {
+                "uid": 2,
+                "trail_id": "late",
+                "poi": np.array([2], dtype=np.int64),
+                "category": np.array([2], dtype=np.int64),
+                "loc": np.zeros((1, 8), dtype=np.float32),
+                "as_of": 100,
+                "target_time": 101,
+                "y": 2,
+                "target_index": 1,
+            },
+        ]
+        idx = build_evidence_from_examples(
+            examples, n_poi=4, n_cat_in=4, utc_offset_hours=8.0
+        )
+        feats = idx.feature_matrix(
+            uid=1,
+            as_of=1,
+            trail_id="early",
+            prefix_poi=np.array([2], dtype=np.int64),
+            prefix_cat=np.array([2], dtype=np.int64),
+            prefix_loc=np.zeros((1, 8), dtype=np.float32),
+            prefix_valid=np.ones(1, dtype=np.bool_),
+        )
+        # No other trails visible at as_of=1 → column 29 (global_pop) all zero.
+        self.assertEqual(float(feats[:, 29].sum()), 0.0)
+
+    @unittest.skipUnless(importlib.util.find_spec("lightgbm"), "LightGBM not installed")
+    def test_fit_tree_uses_all_trails_by_default(self):
+        import inspect
+
+        from src.city_branch.bjtree import fit_tree
+        from src.city_branch.place_evidence import build_evidence_from_examples
+
+        self.assertIsNone(inspect.signature(fit_tree).parameters["max_trails"].default)
+        rows = [
+            dict(
+                uid=1,
+                trail_id=f"t{i}",
+                target_index=1,
+                poi=np.array([2 + (i % 3)], dtype=np.int64),
+                category=np.array([2], dtype=np.int64),
+                loc=np.zeros((1, 8), dtype=np.float32),
+                as_of=10 * i + 1,
+                target_time=10 * i + 2,
+                y=(i + 1) % 4,
+            )
+            for i in range(12)
+        ]
+        evidence = build_evidence_from_examples(
+            rows, n_poi=4, n_cat_in=3, utc_offset_hours=8.0
+        )
+        booster = fit_tree(evidence, rows, seed=0, num_trees=5)
+        self.assertIsNotNone(booster)
 
 
 if __name__ == "__main__":
