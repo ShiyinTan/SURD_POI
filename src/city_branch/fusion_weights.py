@@ -94,16 +94,72 @@ def read_weights(path_or_mapping: str | Path | Mapping[str, Any]) -> dict[str, f
     raise ValueError("fusion YAML needs weights: {...} or mix: t")
 
 
+def _axes_product(axes: Mapping[str, Any]) -> list[dict[str, float]]:
+    """Cartesian product over ppt/depart/tree/pref axis lists."""
+    from itertools import product
+
+    missing = [key for key in WEIGHT_KEYS if key not in axes]
+    if missing:
+        raise ValueError(f"fusion axes missing keys {missing}")
+    values = []
+    for key in WEIGHT_KEYS:
+        raw = axes[key]
+        if not isinstance(raw, (list, tuple)) or not raw:
+            raise ValueError(f"fusion axes[{key!r}] must be a non-empty list")
+        values.append([float(v) for v in raw])
+    return [validate(dict(zip(WEIGHT_KEYS, combo))) for combo in product(*values)]
+
+
 def read_grid(path: str | Path) -> list[dict[str, float]]:
-    """Load a list of weight configs (for tune grids)."""
+    """Load a list of weight configs (for tune grids).
+
+    Supported YAML shapes:
+      - bare list of weight mappings / mix entries
+      - ``grid: [...]`` explicit list
+      - ``mix_values: [...]`` → interpolate each t
+      - ``axes: {ppt:[...], depart:[...], tree:[...], pref:[...]}`` cartesian product
+      - optional ``presets: [{name, weights|mix}, ...]`` prepended before axes/grid
+    """
     path = Path(path)
     payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if isinstance(payload, list):
         return [read_weights(item) for item in payload]
-    if isinstance(payload, dict) and "grid" in payload:
-        return [read_weights(item) for item in payload["grid"]]
-    if isinstance(payload, dict) and "mix_values" in payload:
-        return [interpolate(float(t)) for t in payload["mix_values"]]
+    if not isinstance(payload, dict):
+        raise ValueError(f"unsupported grid format in {path}")
+
+    out: list[dict[str, float]] = []
+    seen: set[tuple[float, float, float, float]] = set()
+
+    def _add(weights: Mapping[str, float]) -> None:
+        w = validate(weights)
+        key = tuple(w[k] for k in WEIGHT_KEYS)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(w)
+
+    for item in payload.get("presets") or []:
+        if not isinstance(item, Mapping):
+            raise ValueError("presets entries must be mappings")
+        if "weights" in item or "mix" in item:
+            _add(read_weights(item))
+        elif any(k in item for k in WEIGHT_KEYS):
+            _add(read_weights({k: item[k] for k in WEIGHT_KEYS}))
+        else:
+            raise ValueError("preset needs weights or mix")
+
+    if "grid" in payload:
+        for item in payload["grid"]:
+            _add(read_weights(item))
+    if "mix_values" in payload:
+        for t in payload["mix_values"]:
+            _add(interpolate(float(t)))
+    if "axes" in payload:
+        for item in _axes_product(payload["axes"]):
+            _add(item)
+
+    if out:
+        return out
     raise ValueError(f"unsupported grid format in {path}")
 
 

@@ -1,0 +1,18 @@
+# Named presets plus the compact 27-point axes grid.
+# Used as the default tune_fusion search when comparing against Unified baselines.
+presets:
+  - name: shared
+    weights: {ppt: 1.0, depart: 2.0, tree: 1.0, pref: 1.0}
+  - name: selected_tokyo
+    weights: {ppt: 1.0, depart: 2.0, tree: 0.25, pref: 0.25}
+  - name: selected_beijing
+    weights: {ppt: 1.0, depart: 1.0, tree: 1.0, pref: 0.25}
+  - name: tokyo_legacy
+    weights: {ppt: 0.5, depart: 1.0, tree: 0.0, pref: 0.0}
+  - name: beijing_legacy
+    weights: {ppt: 1.0, depart: 0.0, tree: 1.0, pref: 1.0}
+axes:
+  ppt: [1.0]
+  depart: [0.5, 1.0, 2.0]
+  tree: [0.25, 0.5, 1.0]
+  pref: [0.25, 0.5, 1.0]

@@ -1,0 +1,3 @@
+# Single-parameter Tokyo↔Beijing mix sweep (Unified §1.1).
+# t=1 → tokyo.yaml (D+0.5z); t=0 → beijing.yaml (z+F+M).
+mix_values: [0.0, 0.25, 0.5, 0.75, 1.0]

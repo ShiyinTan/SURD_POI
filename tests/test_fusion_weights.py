@@ -13,6 +13,7 @@ from src.city_branch.fusion_weights import (
     PRESET_TOKYO,
     combine,
     interpolate,
+    read_grid,
     read_weights,
     validate,
 )
@@ -86,6 +87,42 @@ class FusionWeightsTests(unittest.TestCase):
     def test_mix_yaml(self):
         w = read_weights("configs/fusion/interpolate.yaml")
         self.assertEqual(w, interpolate(0.5))
+
+    def test_weight_grid_axes(self):
+        grid = read_grid("configs/fusion/weight_grid.yaml")
+        self.assertEqual(len(grid), 27)
+        self.assertTrue(all(w["ppt"] == 1.0 for w in grid))
+
+    def test_mix_grid(self):
+        grid = read_grid("configs/fusion/mix_grid.yaml")
+        self.assertEqual(len(grid), 5)
+        self.assertEqual(grid[0], PRESET_BEIJING)
+        self.assertEqual(grid[-1], PRESET_TOKYO)
+
+    def test_preset_grid_dedupes_shared(self):
+        grid = read_grid("configs/fusion/preset_grid.yaml")
+        # 5 presets + 27 axes; shared / selected_tokyo / selected_beijing overlap → 29
+        self.assertEqual(len(grid), 29)
+        self.assertEqual(grid[0], PRESET_SHARED)
+
+    def test_beijing_sota_weights(self):
+        sota = read_weights("configs/fusion/sota_beijing.yaml")
+        self.assertEqual(sota, {"ppt": 1.0, "depart": 2.0, "tree": 1.0, "pref": 1.0})
+        k12051 = read_weights("configs/fusion/sota_beijing_12051.yaml")
+        self.assertEqual(k12051, {"ppt": 1.0, "depart": 2.0, "tree": 0.5, "pref": 1.0})
+        k11051 = read_weights("configs/fusion/sota_beijing_11051.yaml")
+        self.assertEqual(k11051, {"ppt": 1.0, "depart": 1.0, "tree": 0.5, "pref": 1.0})
+        cfg = load_config("configs/beijing/beijing-sota.yaml")
+        self.assertTrue(cfg["use_city_fusion"])
+        self.assertEqual(resolve_fusion_weights(cfg), sota)
+        self.assertFalse(bool(load_config("configs/city.yaml").get("use_city_fusion", False)))
+
+    def test_beijing_a1_grid(self):
+        grid = read_grid("configs/fusion/beijing_a1_grid.yaml")
+        # 3 presets + 5×4×3 axes; overlapping presets dedupe → 60
+        self.assertEqual(len(grid), 60)
+        a1 = {"ppt": 1.0, "depart": 1.0, "tree": 0.5, "pref": 1.0}
+        self.assertEqual(grid[0], a1)
 
 
 if __name__ == "__main__":
