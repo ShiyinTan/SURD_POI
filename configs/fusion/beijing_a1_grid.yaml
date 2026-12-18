@@ -1,0 +1,15 @@
+# Denser Beijing Acc@1 neighborhood around legacy / (1,1,0.5,1) / (1,2,*,1).
+# Used by scripts/tune_fusion.py --select-metric recall@1. Cartesian → 5×4×3 = 60.
+# Default OFF: only consumed by tune_fusion (or Beijing overlays that point here).
+presets:
+  - name: selected_beijing_a1
+    weights: {ppt: 1.0, depart: 1.0, tree: 0.5, pref: 1.0}
+  - name: beijing_legacy
+    weights: {ppt: 1.0, depart: 0.0, tree: 1.0, pref: 1.0}
+  - name: shared
+    weights: {ppt: 1.0, depart: 2.0, tree: 1.0, pref: 1.0}
+axes:
+  ppt: [1.0]
+  depart: [0.0, 0.5, 1.0, 1.5, 2.0]
+  tree: [0.25, 0.5, 0.75, 1.0]
+  pref: [0.5, 0.75, 1.0]

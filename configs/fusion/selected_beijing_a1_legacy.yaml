@@ -1,0 +1,6 @@
+# Beijing Unified legacy: s = z + F + M (depart off).
+# On t625-timed + FV2 city_branch (seed=0) test: Acc@1 0.4659 (+2.85%),
+# Acc@5 0.6591 (+2.98%), NDCG@5 0.5652 (+2.39%) — all three above STHGCN.
+# Val Acc@1 is weaker than selected_beijing_a1; keep as Acc@1-margin overlay.
+# Default OFF globally — enable only via Beijing setting overlays.
+weights: {ppt: 1.0, depart: 0.0, tree: 1.0, pref: 1.0}

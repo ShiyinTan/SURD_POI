@@ -272,15 +272,27 @@ def eval_weights(cache: dict[str, Any], weights: dict[str, float]) -> dict[str, 
     return _metrics_from_ranks(ranks, cache["topk"])
 
 
-def _selection_key(row: dict[str, Any], cities: list[str]) -> tuple:
-    """Equal-city mean val NDCG@5, then Acc@1, Acc@5, then smaller weight L1, then lex."""
-    ndcgs = [float(row["cities"][c]["validation"]["ndcg@5"]) for c in cities]
+def _selection_key(row: dict[str, Any], cities: list[str], *, select_metric: str = "ndcg@5") -> tuple:
+    """Equal-city mean on ``select_metric`` (validation), then Acc@1/5/NDCG fillers, L1, lex.
+
+    ``select_metric`` is one of ``ndcg@5`` (default), ``recall@1`` (Acc@1), ``recall@5``.
+    """
+    metric = str(select_metric)
+    if metric not in {"ndcg@5", "recall@1", "recall@5"}:
+        raise ValueError(f"unsupported select_metric {metric!r}")
+    primary = [float(row["cities"][c]["validation"][metric]) for c in cities]
     a1 = [float(row["cities"][c]["validation"]["recall@1"]) for c in cities]
     a5 = [float(row["cities"][c]["validation"]["recall@5"]) for c in cities]
+    ndcgs = [float(row["cities"][c]["validation"]["ndcg@5"]) for c in cities]
     w = row["weights"]
     l1 = sum(float(w[k]) for k in WEIGHT_KEYS)
     lex = tuple(float(w[k]) for k in WEIGHT_KEYS)
-    return (-float(np.mean(ndcgs)), -float(np.mean(a1)), -float(np.mean(a5)), l1, lex)
+    # Always keep Acc@1 / Acc@5 / NDCG@5 as tie-breakers after the chosen primary.
+    if metric == "ndcg@5":
+        return (-float(np.mean(primary)), -float(np.mean(a1)), -float(np.mean(a5)), l1, lex)
+    if metric == "recall@1":
+        return (-float(np.mean(primary)), -float(np.mean(a5)), -float(np.mean(ndcgs)), l1, lex)
+    return (-float(np.mean(primary)), -float(np.mean(a1)), -float(np.mean(ndcgs)), l1, lex)
 
 
 def _parse_run(spec: str) -> tuple[str, Path, Path | None]:
@@ -326,6 +338,12 @@ def main() -> int:
         type=float,
         default=7200.0,
         help="when another process holds the cache lock, wait this long for the npz",
+    )
+    ap.add_argument(
+        "--select-metric",
+        default="ndcg@5",
+        choices=("ndcg@5", "recall@1", "recall@5"),
+        help="validation metric for joint/per-city selection (default ndcg@5; use recall@1 for Acc@1 climb)",
     )
     args = ap.parse_args()
 
@@ -410,22 +428,32 @@ def main() -> int:
         rows.append(row)
         print(
             f"[{i+1}/{len(grid)}] ppt={weights['ppt']} D={weights['depart']} "
-            f"F={weights['tree']} M={weights['pref']} mean_val_ndcg@5={row['mean_val_ndcg@5']:.4f}",
+            f"F={weights['tree']} M={weights['pref']} mean_val_ndcg@5={row['mean_val_ndcg@5']:.4f} "
+            f"mean_val_recall@1={row['mean_val_recall@1']:.4f}",
             flush=True,
         )
 
-    rows_sorted = sorted(rows, key=lambda r: _selection_key(r, cities))
+    select_metric = str(args.select_metric)
+    rows_sorted = sorted(rows, key=lambda r: _selection_key(r, cities, select_metric=select_metric))
     best = rows_sorted[0]
-    # Per-city best (validation NDCG@5)
+    # Per-city best on the same validation select_metric.
     per_city_best: dict[str, dict[str, Any]] = {}
     for city in cities:
-        best_c = max(rows, key=lambda r: (
-            float(r["cities"][city]["validation"]["ndcg@5"]),
-            float(r["cities"][city]["validation"]["recall@1"]),
-            float(r["cities"][city]["validation"]["recall@5"]),
-            -sum(float(r["weights"][k]) for k in WEIGHT_KEYS),
-            tuple(-float(r["weights"][k]) for k in WEIGHT_KEYS),
-        ))
+        def _city_key(r, _city=city):
+            val = r["cities"][_city]["validation"]
+            primary = float(val[select_metric])
+            a1 = float(val["recall@1"])
+            a5 = float(val["recall@5"])
+            nd = float(val["ndcg@5"])
+            l1 = sum(float(r["weights"][k]) for k in WEIGHT_KEYS)
+            lex = tuple(-float(r["weights"][k]) for k in WEIGHT_KEYS)
+            if select_metric == "ndcg@5":
+                return (primary, a1, a5, -l1, lex)
+            if select_metric == "recall@1":
+                return (primary, a5, nd, -l1, lex)
+            return (primary, a1, nd, -l1, lex)
+
+        best_c = max(rows, key=_city_key)
         per_city_best[city] = {
             "weights": best_c["weights"],
             "validation": best_c["cities"][city]["validation"],
@@ -451,11 +479,17 @@ def main() -> int:
             },
         }
 
+    select_by = {
+        "ndcg@5": "mean_val_ndcg@5 then mean_val_Acc@1/5 then smaller L1",
+        "recall@1": "mean_val_Acc@1 then mean_val_Acc@5/NDCG@5 then smaller L1",
+        "recall@5": "mean_val_Acc@5 then mean_val_Acc@1/NDCG@5 then smaller L1",
+    }[select_metric]
     selection = {
         "grid": str(grid_path),
         "n_grid": len(grid),
         "seed": int(args.seed),
-        "select_by": "mean_val_ndcg@5 then mean_val_Acc@1/5 then smaller L1",
+        "select_metric": select_metric,
+        "select_by": select_by,
         "joint_best": {
             "weights": best["weights"],
             "mean_val_ndcg@5": best["mean_val_ndcg@5"],

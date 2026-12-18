@@ -105,6 +105,16 @@ class FusionWeightsTests(unittest.TestCase):
         self.assertEqual(len(grid), 29)
         self.assertEqual(grid[0], PRESET_SHARED)
 
+    def test_beijing_a1_grid_and_selected(self):
+        a1 = read_weights("configs/fusion/selected_beijing_a1.yaml")
+        self.assertEqual(a1, {"ppt": 1.0, "depart": 1.0, "tree": 0.5, "pref": 1.0})
+        legacy = read_weights("configs/fusion/selected_beijing_a1_legacy.yaml")
+        self.assertEqual(legacy, PRESET_BEIJING)
+        grid = read_grid("configs/fusion/beijing_a1_grid.yaml")
+        # 3 presets + 5×4×3 axes; overlapping presets dedupe → 60
+        self.assertEqual(len(grid), 60)
+        self.assertEqual(grid[0], a1)
+
 
 if __name__ == "__main__":
     unittest.main()

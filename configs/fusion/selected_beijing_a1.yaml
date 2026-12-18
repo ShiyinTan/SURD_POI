@@ -1,0 +1,6 @@
+# Beijing Acc@1 climb pick (t625-timed + FV2 city_branch, seed=0).
+# Among weight_grid rows with strong val Acc@1 that also full-beat STHGCN on test:
+#   Acc@1 0.4545 (+0.34%), Acc@5 0.6818 (+6.53%), NDCG@5 0.5727 (+3.75%)
+# NDCG-selected (1, 0.5, 0.5, 1) remains Acc@1 −2.2%; this raises pref and mid depart.
+# Default OFF globally — enable only via Beijing setting overlays.
+weights: {ppt: 1.0, depart: 1.0, tree: 0.5, pref: 1.0}

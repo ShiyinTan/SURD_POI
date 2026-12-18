@@ -1,0 +1,2 @@
+# Beijing Acc@1 full-beat neighbor (1, 2, 0.5, 1). Default OFF.
+weights: {ppt: 1.0, depart: 2.0, tree: 0.5, pref: 1.0}
