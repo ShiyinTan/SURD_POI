@@ -14,8 +14,11 @@ from src.city_branch.departure import DepartModel
 from src.city_branch.events import build_depart_events, build_pref_events, estimate_poi_coords
 from src.city_branch.fusion_weights import active_branches, read_weights, validate
 from src.city_branch.place_evidence import (
+    FEATURE_NAMES,
+    FEATURE_VERSION,
     build_evidence_from_examples,
     load_evidence_meta,
+    load_place_table,
     save_evidence_meta,
 )
 from src.city_branch.user_preference import UserPreference
@@ -206,6 +209,17 @@ def load_city_branch(directory: Path, cfg: dict | None = None) -> CityBranchStat
     if (directory / "evidence.npz").is_file():
         state.evidence = load_evidence_meta(directory / "evidence.npz")
     if (directory / "tree.txt").is_file():
+        meta_ver = meta.get("feature_version")
+        ev_ver = getattr(state.evidence, "feature_version", None) if state.evidence else None
+        if meta_ver is not None and ev_ver is not None and int(meta_ver) != int(ev_ver):
+            raise ValueError(
+                f"refuse mixed artifacts: meta feature_version={meta_ver} "
+                f"vs evidence feature_version={ev_ver}; wipe city_branch and refit"
+            )
+        if use_tree and ev_ver is not None and int(ev_ver) != int(FEATURE_VERSION):
+            raise ValueError(
+                f"evidence feature_version={ev_ver} != {FEATURE_VERSION}; refit tree+evidence"
+            )
         try:
             state.tree = load_tree(directory / "tree.txt")
         except ImportError:
@@ -229,6 +243,12 @@ def fit_city_branch(
     ppt_scale: float = 0.5,
     seed: int = 0,
     weights: dict[str, float] | None = None,
+    max_trails: int | None = None,
+    place_xyz: np.ndarray | None = None,
+    place_xyz_valid: np.ndarray | None = None,
+    place_cat: np.ndarray | None = None,
+    vocab_fingerprint: str | None = None,
+    signals_path: Path | str | None = None,
 ) -> CityBranchState:
     out_dir = Path(out_dir)
     if weights is not None:
@@ -243,6 +263,10 @@ def fit_city_branch(
         use_tree=fit_tree,
         use_pref=fit_pref,
     )
+    if signals_path is not None and place_xyz is None:
+        place_xyz, place_xyz_valid, place_cat = load_place_table(
+            Path(signals_path), n_poi=n_poi, n_cat_in=n_cat_in
+        )
     if fit_depart:
         events = build_depart_events(train_examples, utc_offset_hours=utc_offset_hours)
         depart = DepartModel(n_poi, n_user, n_cat_in, utc_offset_hours=utc_offset_hours)
@@ -253,13 +277,38 @@ def fit_city_branch(
         state.meta["depart_fit"] = info
     if fit_tree or fit_pref:
         evidence = build_evidence_from_examples(
-            train_examples, n_poi=n_poi, n_cat_in=n_cat_in, utc_offset_hours=utc_offset_hours
+            train_examples,
+            n_poi=n_poi,
+            n_cat_in=n_cat_in,
+            utc_offset_hours=utc_offset_hours,
+            place_xyz=place_xyz,
+            place_xyz_valid=place_xyz_valid,
+            place_cat=place_cat,
         )
         state.evidence = evidence
+        state.meta["feature_version"] = int(FEATURE_VERSION)
+        state.meta["feature_names"] = list(FEATURE_NAMES)
+        state.meta["n_checkins"] = len(evidence.checkins)
+        state.meta["n_transfers"] = len(evidence.transfers)
+        state.meta["n_starts"] = sum(1 for c in evidence.checkins if c.is_start)
+        state.meta["n_ends"] = sum(1 for c in evidence.checkins if c.is_end)
+        if vocab_fingerprint is not None:
+            state.meta["vocab_fingerprint"] = str(vocab_fingerprint)
     if fit_tree:
-        booster = train_tree(state.evidence, train_examples, seed=seed)
+        from src.city_branch.bjtree import select_last_transfer_examples
+
+        selected = select_last_transfer_examples(train_examples, max_trails=max_trails)
+        booster = train_tree(
+            state.evidence, train_examples, seed=seed, max_trails=max_trails
+        )
         state.tree = booster
-        state.meta["tree_fit"] = {"num_trees": 100}
+        state.meta["tree_fit"] = {
+            "num_trees": 100,
+            "n_trails": len(selected),
+            "max_trails": max_trails,
+            "sort": ["as_of", "event_key"],
+            "feature_version": int(FEATURE_VERSION),
+        }
     if fit_pref:
         pref = UserPreference(n_user, n_poi)
         info = pref.fit(build_pref_events(train_examples))

@@ -39,7 +39,12 @@ def select_train_candidates(
     n_hot: int = 25,
     n_rand: int = 96,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return (candidate ids, offset o_j)."""
+    """Return (candidate ids, offset o_j).
+
+    Keeps target, origin, prefix POIs, personal visits, forward/back transfers;
+    then nearest 35 (NaN distances last), hottest 25 from visible pop, then up to
+    96 uniform samples from the remainder with sampling-offset correction.
+    """
     keep: set[int] = set()
     keep.add(int(y))
     if last_poi >= 0:
@@ -56,9 +61,12 @@ def select_train_candidates(
     for j in hist_poi.tolist():
         if int(j) >= 0:
             keep.add(int(j))
-    for j in np.argsort(dist)[:n_near]:
+    # Missing distances sort last for NN filter; tree input keeps NaN.
+    dist_key = np.asarray(dist, dtype=np.float64).copy()
+    dist_key[~np.isfinite(dist_key)] = np.inf
+    for j in np.argsort(dist_key)[:n_near]:
         keep.add(int(j))
-    for j in np.argsort(-global_pop)[:n_hot]:
+    for j in np.argsort(-np.asarray(global_pop, dtype=np.float64))[:n_hot]:
         keep.add(int(j))
     keep = {j for j in keep if 0 <= j < n_poi}
     rest = [j for j in range(n_poi) if j not in keep]
@@ -86,6 +94,31 @@ def _softmax_grad(scores: np.ndarray, y_index: int) -> tuple[np.ndarray, np.ndar
     return g.astype(np.float64), h.astype(np.float64)
 
 
+def select_last_transfer_examples(
+    train_examples: list[dict],
+    *,
+    max_trails: int | None = None,
+) -> list[dict]:
+    """One training query per valid trail: last transfer, sorted by (as_of, event_key).
+
+    Default ``max_trails=None`` keeps every trail. Cap only when the caller passes
+    an explicit positive integer (e.g. 400 for ablations).
+    """
+    by_trail: dict[tuple[int, str], dict] = {}
+    for ex in train_examples:
+        key = (int(ex["uid"]), str(ex["trail_id"]))
+        prev = by_trail.get(key)
+        if prev is None or int(ex.get("target_index", 0)) >= int(prev.get("target_index", 0)):
+            by_trail[key] = ex
+    rows = sorted(
+        by_trail.values(),
+        key=lambda e: (int(e.get("as_of", 0)), str(e.get("event_key", e.get("trail_id", "")))),
+    )
+    if max_trails is not None:
+        rows = rows[: max(0, int(max_trails))]
+    return rows
+
+
 def fit_tree(
     evidence: EvidenceIndex,
     train_examples: list[dict],
@@ -96,24 +129,22 @@ def fit_tree(
     num_leaves: int = 7,
     max_depth: int = 5,
     lambda_l2: float = 2.0,
-    max_trails: int = 400,
+    max_trails: int | None = None,
 ) -> object:
-    """Fit LightGBM booster on last-only trails (≤ max_trails)."""
+    """Fit LightGBM booster on last transfer per (uid, trail).
+
+    ``max_trails=None`` (default) uses every valid trail after last-transfer
+    selection and ``(as_of, event_key)`` ordering. Hot negatives use per-query
+    visible popularity (feature col 29).
+    """
     lgb = _require_lgb()
     rng = np.random.default_rng(seed)
-    by_trail: dict[str, dict] = {}
-    for ex in train_examples:
-        tid = str(ex["trail_id"])
-        prev = by_trail.get(tid)
-        if prev is None or int(ex.get("target_index", 0)) >= int(prev.get("target_index", 0)):
-            by_trail[tid] = ex
-    rows = list(by_trail.values())[: int(max_trails)]
+    rows = select_last_transfer_examples(train_examples, max_trails=max_trails)
 
     X_parts: list[np.ndarray] = []
     init_parts: list[np.ndarray] = []
     labels_parts: list[np.ndarray] = []
     group: list[int] = []
-    gpop = evidence.global_pop if evidence.global_pop is not None else np.zeros(evidence.n_poi)
 
     for ex in rows:
         uid = int(ex["uid"])
@@ -143,7 +174,7 @@ def fit_tree(
             back_row=feats[:, 38],
             hist_poi=hist,
             dist=feats[:, 24],
-            global_pop=gpop,
+            global_pop=feats[:, 29],
             rng=rng,
         )
         y = int(ex["y"])
@@ -189,6 +220,13 @@ def fit_tree(
         "lambda_l2": lambda_l2,
         "verbosity": -1,
         "seed": seed,
+        "max_delta_step": 4,
+        "min_sum_hessian_in_leaf": 1.5,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 0.88,
+        "deterministic": True,
+        "force_col_wise": True,
+        "num_threads": 2,
     }
     return lgb.train(params, train, num_boost_round=int(num_trees))
 

@@ -35,6 +35,12 @@ def main() -> int:
     ap.add_argument("--weights", default=None, help="fusion YAML; fit branches with weight>0")
     ap.add_argument("--ppt-scale", type=float, default=0.5)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--max-trails",
+        type=int,
+        default=None,
+        help="optional tree trail cap; omit to use all last-transfer trails",
+    )
     ap.add_argument("--config", default=None, help="optional city/setting yaml for utc offset")
     args = ap.parse_args()
 
@@ -64,6 +70,11 @@ def main() -> int:
         cfg = load_config(args.config)
         utc = float(cfg.get("utc_offset_hours", utc))
 
+    signals = data_dir / "signals_train.npz"
+    signals_path = signals if signals.is_file() else None
+    if signals_path is None:
+        print(f"warning: missing {signals}; tree place table will be empty", flush=True)
+
     out = Path(args.out) if args.out else data_dir / "city_branch"
     state = fit_city_branch(
         city=args.city,
@@ -79,6 +90,9 @@ def main() -> int:
         ppt_scale=float(args.ppt_scale),
         seed=int(args.seed),
         weights=weights,
+        max_trails=args.max_trails,
+        signals_path=signals_path,
+        vocab_fingerprint=vocab.fingerprint(),
     )
     report = {
         "out": str(out),
