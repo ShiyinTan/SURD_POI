@@ -72,28 +72,30 @@ def _cache_path(cache_dir: Path, city: str, split: str) -> Path:
 def save_score_cache(cache: dict[str, Any], path: Path) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    np.savez_compressed(
-        tmp,
-        labels=cache["labels"],
-        ppt=cache["parts"]["ppt"],
-        depart=cache["parts"]["depart"],
-        tree=cache["parts"]["tree"],
-        pref=cache["parts"]["pref"],
-        topk=np.asarray(cache["topk"], dtype=np.int64),
-        meta=np.asarray(
-            json.dumps(
-                {
-                    "city": cache["city"],
-                    "split": cache["split"],
-                    "n": cache["n"],
-                    "encoder_valid_positions": cache["encoder_valid_positions"],
-                    "data_dir": cache["data_dir"],
-                    "ckpt": cache["ckpt"],
-                }
-            )
-        ),
-    )
+    # Pass an open handle so NumPy does not append another ".npz" to a *.tmp path.
+    tmp = path.parent / f".{path.name}.partial"
+    with tmp.open("wb") as handle:
+        np.savez_compressed(
+            handle,
+            labels=cache["labels"],
+            ppt=cache["parts"]["ppt"],
+            depart=cache["parts"]["depart"],
+            tree=cache["parts"]["tree"],
+            pref=cache["parts"]["pref"],
+            topk=np.asarray(cache["topk"], dtype=np.int64),
+            meta=np.asarray(
+                json.dumps(
+                    {
+                        "city": cache["city"],
+                        "split": cache["split"],
+                        "n": cache["n"],
+                        "encoder_valid_positions": cache["encoder_valid_positions"],
+                        "data_dir": cache["data_dir"],
+                        "ckpt": cache["ckpt"],
+                    }
+                )
+            ),
+        )
     tmp.replace(path)
 
 
