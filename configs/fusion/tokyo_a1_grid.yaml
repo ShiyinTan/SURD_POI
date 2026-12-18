@@ -1,0 +1,15 @@
+# Denser Tokyo Acc@1 neighborhood around depart=2 four-way / legacy D+0.5z.
+# Used by scripts/tune_fusion.py --select-metric recall@1.
+# Default OFF: only consumed by tune_fusion (or Tokyo overlays that point here).
+presets:
+  - name: tokyo_a1_202501
+    weights: {ppt: 1.0, depart: 2.0, tree: 0.25, pref: 1.0}
+  - name: selected_tokyo
+    weights: {ppt: 1.0, depart: 2.0, tree: 1.0, pref: 0.25}
+  - name: tokyo_legacy
+    weights: {ppt: 0.5, depart: 1.0, tree: 0.0, pref: 0.0}
+axes:
+  ppt: [1.0]
+  depart: [1.0, 1.5, 2.0, 2.5]
+  tree: [0.0, 0.25, 0.5, 1.0]
+  pref: [0.0, 0.25, 0.5, 1.0]
