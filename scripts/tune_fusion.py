@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Post-hoc city-fusion weight sweep (Unified §8).
+
+Caches ppt / depart / tree / pref score matrices once per city+split, then
+recombines with each weight row. Does not retrain the PPT backbone.
+
+  python3 scripts/tune_fusion.py \\
+    --city tokyo --data results/tokyo/tokyo-t625-timed/prepared \\
+    --ckpt results/tokyo/tokyo-t625-timed/prepared/checkpoints/best.pt \\
+    --grid configs/fusion/preset_grid.yaml \\
+    --out results/fusion_tune/tokyo --include-test
+
+  # Joint Tokyo+Beijing selection (equal-city mean val NDCG@5):
+  python3 scripts/tune_fusion.py \\
+    --run tokyo=results/tokyo/.../prepared \\
+    --run beijing=results/beijing/.../prepared \\
+    --grid configs/fusion/preset_grid.yaml \\
+    --out results/fusion_tune/joint --include-test
+
+Defaults: seed=0 selection order; city fusion remains OFF in configs/city.yaml.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.evaluate import _attach_for_split, _load_city_branch, load_for_eval
+from src.city_branch.fusion_weights import WEIGHT_KEYS, combine, read_grid, validate
+from src.city_branch.runtime import _batch_last_fields, _prefix_lists
+from src.data.features import iter_batches
+from src.evaluate import _ranks_from_scores, ranking_metrics
+
+STHGCN = {
+    "tokyo": {"recall@1": 0.250, "recall@5": 0.432, "ndcg@5": 0.350},
+    "beijing": {"recall@1": 0.453, "recall@5": 0.640, "ndcg@5": 0.552},
+}
+
+
+def pct_above(value: float, baseline: float) -> float:
+    return (float(value) - float(baseline)) / float(baseline) * 100.0
+
+
+def _ranks_numpy(scores: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    scores_t = torch.as_tensor(scores, dtype=torch.float32)
+    labels_t = torch.as_tensor(labels, dtype=torch.long)
+    return _ranks_from_scores(scores_t, labels_t).detach().cpu().numpy()
+
+
+def _metrics_from_ranks(ranks: np.ndarray, ks=(1, 5, 10)) -> dict[str, float]:
+    return ranking_metrics(torch.as_tensor(ranks, dtype=torch.float32), ks)
+
+
+@torch.no_grad()
+def cache_parts(
+    data_dir: Path,
+    ckpt_path: Path,
+    split: str,
+    *,
+    device: torch.device,
+    valid_positions: bool | None = None,
+) -> dict[str, Any]:
+    """Score ppt once and materialize all city-branch components for `split`."""
+    cfg, _vocab, examples, manifest, model, _graph = load_for_eval(data_dir, ckpt_path)
+    if str(cfg.get("surd_eval_mode", "")).lower() not in {"model_forward", "forward", "model"}:
+        raise ValueError("City fusion tuning requires a model_forward checkpoint")
+    # Force four-way components so zero-weight rows still recombine from cache.
+    cfg = dict(
+        cfg,
+        use_city_fusion=True,
+        city_fusion_weights={"ppt": 1.0, "depart": 1.0, "tree": 1.0, "pref": 1.0},
+        city_fusion_mix=None,
+    )
+    if valid_positions is not None:
+        model.encoder.valid_positions = bool(valid_positions)
+    model.to(device)
+    model.eval()
+    _attach_for_split(model, data_dir, cfg, split)
+    city_branch = _load_city_branch(data_dir, cfg)
+    if city_branch is None:
+        raise FileNotFoundError(f"city_branch missing under {data_dir}; fit branches first")
+
+    ppt_rows: list[np.ndarray] = []
+    depart_rows: list[np.ndarray] = []
+    tree_rows: list[np.ndarray] = []
+    pref_rows: list[np.ndarray] = []
+    labels: list[int] = []
+    split_examples = examples.get(split, [])
+    if not split_examples:
+        raise ValueError(f"no examples for split={split}")
+
+    for batch in iter_batches(split_examples, int(cfg["batch_size"]), cfg["city"]):
+        batch.to(device)
+        scores = model(batch)
+        uids = batch.uid.detach().cpu().numpy().astype(np.int64)
+        as_of = batch.as_of.detach().cpu().numpy().astype(np.int64)
+        last_poi, last_cat, last_xyz, last_xyz_valid = _batch_last_fields(batch)
+        prefix_poi, prefix_cat, prefix_loc, prefix_valid = _prefix_lists(batch)
+        trail_ids = list(batch.trail_id)
+        ppt = scores.detach().cpu().numpy().astype(np.float32)
+        parts = city_branch.components(
+            ppt,
+            uids=uids,
+            last_poi=last_poi,
+            last_cat=last_cat,
+            as_of=as_of,
+            last_xyz=last_xyz,
+            last_xyz_valid=last_xyz_valid,
+            want={"ppt": True, "depart": True, "tree": True, "pref": True},
+            prefix_poi=prefix_poi,
+            prefix_cat=prefix_cat,
+            prefix_loc=prefix_loc,
+            prefix_valid=prefix_valid,
+            trail_ids=trail_ids,
+        )
+        ppt_rows.append(parts["ppt"])
+        depart_rows.append(parts["depart"])
+        tree_rows.append(parts["tree"])
+        pref_rows.append(parts["pref"])
+        labels.extend(int(y) for y in batch.y.detach().cpu().tolist())
+
+    return {
+        "city": str(cfg.get("city") or data_dir.parent.name),
+        "split": split,
+        "n": len(labels),
+        "labels": np.asarray(labels, dtype=np.int64),
+        "parts": {
+            "ppt": np.concatenate(ppt_rows, axis=0),
+            "depart": np.concatenate(depart_rows, axis=0),
+            "tree": np.concatenate(tree_rows, axis=0),
+            "pref": np.concatenate(pref_rows, axis=0),
+        },
+        "topk": tuple(int(k) for k in cfg.get("topk", [1, 5, 10])),
+        "encoder_valid_positions": bool(model.encoder.valid_positions),
+        "data_dir": str(data_dir),
+        "ckpt": str(ckpt_path),
+    }
+
+
+def eval_weights(cache: dict[str, Any], weights: dict[str, float]) -> dict[str, float]:
+    w = validate(weights)
+    active = {k: cache["parts"][k] for k in WEIGHT_KEYS if w[k] > 0.0}
+    if not active:
+        raise ValueError("all fusion weights are zero")
+    # ppt-only: combine still works; identity scale handled by combine.
+    scores = combine(active, w)
+    ranks = _ranks_numpy(scores, cache["labels"])
+    return _metrics_from_ranks(ranks, cache["topk"])
+
+
+def _selection_key(row: dict[str, Any], cities: list[str]) -> tuple:
+    """Equal-city mean val NDCG@5, then Acc@1, Acc@5, then smaller weight L1, then lex."""
+    ndcgs = [float(row["cities"][c]["validation"]["ndcg@5"]) for c in cities]
+    a1 = [float(row["cities"][c]["validation"]["recall@1"]) for c in cities]
+    a5 = [float(row["cities"][c]["validation"]["recall@5"]) for c in cities]
+    w = row["weights"]
+    l1 = sum(float(w[k]) for k in WEIGHT_KEYS)
+    lex = tuple(float(w[k]) for k in WEIGHT_KEYS)
+    return (-float(np.mean(ndcgs)), -float(np.mean(a1)), -float(np.mean(a5)), l1, lex)
+
+
+def _parse_run(spec: str) -> tuple[str, Path, Path | None]:
+    """city=data_dir or city=data_dir:ckpt_path."""
+    if "=" not in spec:
+        raise ValueError(f"--run expects city=path, got {spec!r}")
+    city, rest = spec.split("=", 1)
+    city = city.strip().lower()
+    if ":" in rest and not rest.startswith("/"):
+        # rare; prefer explicit --ckpt via trailing :absolute
+        pass
+    parts = rest.split(":", 1)
+    data = Path(parts[0]).expanduser().resolve()
+    ckpt = Path(parts[1]).expanduser().resolve() if len(parts) == 2 else None
+    return city, data, ckpt
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Sweep city-fusion weights on cached branch scores")
+    ap.add_argument("--grid", default="configs/fusion/preset_grid.yaml")
+    ap.add_argument("--out", required=True, help="output directory under results/")
+    ap.add_argument("--split", default="validation", help="selection split (default validation)")
+    ap.add_argument("--include-test", action="store_true", help="also score selected + full grid on test")
+    ap.add_argument("--device", default=None, help="cuda:0 / cpu (default: cuda if available)")
+    ap.add_argument("--valid-positions", action="store_true", help="force encoder_valid_positions")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--run",
+        action="append",
+        default=[],
+        help="city=prepared_dir[:ckpt]; repeat for joint tune. ckpt defaults to <data>/checkpoints/best.pt",
+    )
+    ap.add_argument("--city", default=None, help="single-city mode (with --data/--ckpt)")
+    ap.add_argument("--data", default=None)
+    ap.add_argument("--ckpt", default=None)
+    args = ap.parse_args()
+
+    rng = np.random.default_rng(int(args.seed))  # reserved; selection is deterministic
+    del rng
+
+    runs: list[tuple[str, Path, Path]] = []
+    if args.run:
+        for spec in args.run:
+            city, data, ckpt = _parse_run(spec)
+            ckpt = ckpt or (data / "checkpoints" / "best.pt")
+            runs.append((city, data, ckpt))
+    elif args.city and args.data:
+        data = Path(args.data).expanduser().resolve()
+        ckpt = Path(args.ckpt).expanduser().resolve() if args.ckpt else data / "checkpoints" / "best.pt"
+        runs.append((args.city.strip().lower(), data, ckpt))
+    else:
+        ap.error("provide --run city=data ... or --city/--data")
+
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    grid_path = Path(args.grid)
+    if not grid_path.is_absolute():
+        grid_path = ROOT / grid_path
+    grid = read_grid(grid_path)
+    out_dir = Path(args.out)
+    if not out_dir.is_absolute():
+        out_dir = ROOT / out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    valid_pos = True if args.valid_positions else None
+    caches_val: dict[str, dict[str, Any]] = {}
+    caches_test: dict[str, dict[str, Any]] = {}
+
+    started = time.perf_counter()
+    for city, data, ckpt in runs:
+        print(f"[cache] {city} {args.split} data={data} ckpt={ckpt} device={device}", flush=True)
+        caches_val[city] = cache_parts(data, ckpt, args.split, device=device, valid_positions=valid_pos)
+        if args.include_test:
+            print(f"[cache] {city} test", flush=True)
+            caches_test[city] = cache_parts(data, ckpt, "test", device=device, valid_positions=valid_pos)
+
+    cities = [c for c, _, _ in runs]
+    rows: list[dict[str, Any]] = []
+    for i, weights in enumerate(grid):
+        row: dict[str, Any] = {
+            "index": i,
+            "weights": dict(weights),
+            "cities": {},
+        }
+        for city in cities:
+            metrics_val = eval_weights(caches_val[city], weights)
+            entry: dict[str, Any] = {"validation": metrics_val}
+            if city in caches_test:
+                entry["test"] = eval_weights(caches_test[city], weights)
+            row["cities"][city] = entry
+        # Joint scalars
+        row["mean_val_ndcg@5"] = float(
+            np.mean([row["cities"][c]["validation"]["ndcg@5"] for c in cities])
+        )
+        row["mean_val_recall@1"] = float(
+            np.mean([row["cities"][c]["validation"]["recall@1"] for c in cities])
+        )
+        rows.append(row)
+        print(
+            f"[{i+1}/{len(grid)}] ppt={weights['ppt']} D={weights['depart']} "
+            f"F={weights['tree']} M={weights['pref']} mean_val_ndcg@5={row['mean_val_ndcg@5']:.4f}",
+            flush=True,
+        )
+
+    rows_sorted = sorted(rows, key=lambda r: _selection_key(r, cities))
+    best = rows_sorted[0]
+    # Per-city best (validation NDCG@5)
+    per_city_best: dict[str, dict[str, Any]] = {}
+    for city in cities:
+        best_c = max(rows, key=lambda r: (
+            float(r["cities"][city]["validation"]["ndcg@5"]),
+            float(r["cities"][city]["validation"]["recall@1"]),
+            float(r["cities"][city]["validation"]["recall@5"]),
+            -sum(float(r["weights"][k]) for k in WEIGHT_KEYS),
+            tuple(-float(r["weights"][k]) for k in WEIGHT_KEYS),
+        ))
+        per_city_best[city] = {
+            "weights": best_c["weights"],
+            "validation": best_c["cities"][city]["validation"],
+            "test": best_c["cities"][city].get("test"),
+        }
+
+    # % above STHGCN for joint-selected weights on test when available
+    vs_sthgn: dict[str, Any] = {}
+    for city in cities:
+        ref = STHGCN.get(city)
+        if not ref:
+            continue
+        split_key = "test" if city in caches_test else "validation"
+        metrics = best["cities"][city][split_key]
+        vs_sthgn[city] = {
+            "split": split_key,
+            "metrics": metrics,
+            "sthgn": ref,
+            "pct_above": {
+                "Acc@1": pct_above(metrics["recall@1"], ref["recall@1"]),
+                "Acc@5": pct_above(metrics["recall@5"], ref["recall@5"]),
+                "NDCG@5": pct_above(metrics["ndcg@5"], ref["ndcg@5"]),
+            },
+        }
+
+    selection = {
+        "grid": str(grid_path),
+        "n_grid": len(grid),
+        "seed": int(args.seed),
+        "select_by": "mean_val_ndcg@5 then mean_val_Acc@1/5 then smaller L1",
+        "joint_best": {
+            "weights": best["weights"],
+            "mean_val_ndcg@5": best["mean_val_ndcg@5"],
+            "mean_val_recall@1": best["mean_val_recall@1"],
+            "cities": best["cities"],
+        },
+        "per_city_best": per_city_best,
+        "vs_sthgn": vs_sthgn,
+        "elapsed_seconds": time.perf_counter() - started,
+        "device": str(device),
+        "runs": [{"city": c, "data": str(d), "ckpt": str(k)} for c, d, k in runs],
+    }
+
+    (out_dir / "selection.json").write_text(json.dumps(selection, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "weights.yaml").write_text(
+        yaml.safe_dump({"weights": best["weights"]}, sort_keys=False), encoding="utf-8"
+    )
+    (out_dir / "grid_results.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+
+    # Flat CSV for the selection split
+    fieldnames = ["index", "ppt", "depart", "tree", "pref", "mean_val_ndcg@5", "mean_val_recall@1"]
+    for city in cities:
+        for metric in ("recall@1", "recall@5", "ndcg@5"):
+            fieldnames.append(f"{city}_val_{metric}")
+        if args.include_test:
+            for metric in ("recall@1", "recall@5", "ndcg@5"):
+                fieldnames.append(f"{city}_test_{metric}")
+    with (out_dir / "validation.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            flat = {
+                "index": row["index"],
+                "ppt": row["weights"]["ppt"],
+                "depart": row["weights"]["depart"],
+                "tree": row["weights"]["tree"],
+                "pref": row["weights"]["pref"],
+                "mean_val_ndcg@5": row["mean_val_ndcg@5"],
+                "mean_val_recall@1": row["mean_val_recall@1"],
+            }
+            for city in cities:
+                for metric in ("recall@1", "recall@5", "ndcg@5"):
+                    flat[f"{city}_val_{metric}"] = row["cities"][city]["validation"][metric]
+                if args.include_test and "test" in row["cities"][city]:
+                    for metric in ("recall@1", "recall@5", "ndcg@5"):
+                        flat[f"{city}_test_{metric}"] = row["cities"][city]["test"][metric]
+            writer.writerow(flat)
+
+    print(json.dumps({"out": str(out_dir), "joint_best": selection["joint_best"]["weights"], "vs_sthgn": vs_sthgn}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

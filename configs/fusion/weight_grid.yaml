@@ -1,0 +1,10 @@
+# Compact four-way fusion weight grid (Unified §8).
+# Fix w_z (ppt)=1; search relative scales for Depart / Tree / Pref.
+# Cartesian product → 3×3×3 = 27 configs. All branches stay on (weights > 0).
+#
+# Default OFF: only used by scripts/tune_fusion.py (or city overlays that point here).
+axes:
+  ppt: [1.0]
+  depart: [0.5, 1.0, 2.0]
+  tree: [0.25, 0.5, 1.0]
+  pref: [0.25, 0.5, 1.0]

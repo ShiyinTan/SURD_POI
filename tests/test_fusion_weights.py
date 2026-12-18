@@ -13,6 +13,7 @@ from src.city_branch.fusion_weights import (
     PRESET_TOKYO,
     combine,
     interpolate,
+    read_grid,
     read_weights,
     validate,
 )
@@ -86,6 +87,23 @@ class FusionWeightsTests(unittest.TestCase):
     def test_mix_yaml(self):
         w = read_weights("configs/fusion/interpolate.yaml")
         self.assertEqual(w, interpolate(0.5))
+
+    def test_weight_grid_axes(self):
+        grid = read_grid("configs/fusion/weight_grid.yaml")
+        self.assertEqual(len(grid), 27)
+        self.assertTrue(all(w["ppt"] == 1.0 for w in grid))
+
+    def test_mix_grid(self):
+        grid = read_grid("configs/fusion/mix_grid.yaml")
+        self.assertEqual(len(grid), 5)
+        self.assertEqual(grid[0], PRESET_BEIJING)
+        self.assertEqual(grid[-1], PRESET_TOKYO)
+
+    def test_preset_grid_dedupes_shared(self):
+        grid = read_grid("configs/fusion/preset_grid.yaml")
+        # 5 presets + 27 axes; shared / selected_tokyo / selected_beijing overlap → 29
+        self.assertEqual(len(grid), 29)
+        self.assertEqual(grid[0], PRESET_SHARED)
 
 
 if __name__ == "__main__":
