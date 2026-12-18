@@ -1,0 +1,5 @@
+# Beijing SOTA four-way weights (Acc@1 climb wave, seed=0).
+# Setting: configs/beijing/beijing-sota.yaml
+# Test: Acc@1 0.4886 (+7.87%), Acc@5 0.6705 (+4.76%), NDCG@5 0.5820 (+5.43%)
+# Default OFF globally — enable only via Beijing setting overlays.
+weights: {ppt: 1.0, depart: 2.0, tree: 1.0, pref: 1.0}

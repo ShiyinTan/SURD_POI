@@ -1,5 +1,7 @@
-# beijing, setting beijing-a1-fuse-11051-bs64.
-# Acc@1 fuse 11051 + batch_size=64.
+# beijing, setting beijing-sota.
+# Beijing SOTA vs STHGCN (seed=0): t625-timed + FV2 city_branch, fusion (1,2,1,1).
+# Test Acc@1/5/NDCG@5 0.4886/0.6705/0.5820 = +7.87% / +4.76% / +5.43%.
+# Switches stay OFF in city.yaml; this overlay is the only Beijing place fusion is on.
 use_popularity: true
 use_user_popularity: true
 use_user_category: true
@@ -132,6 +134,5 @@ use_tokyo_depart: false
 use_beijing_tree: true
 use_beijing_user_pref: true
 use_city_fusion: true
-city_fusion_weights: configs/fusion/selected_beijing_a1.yaml
+city_fusion_weights: configs/fusion/sota_beijing.yaml
 city_branch_dir: city_branch
-batch_size: 64

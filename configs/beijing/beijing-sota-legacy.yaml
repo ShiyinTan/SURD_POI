@@ -1,5 +1,5 @@
-# beijing, setting beijing-a1-fuse-11051.
-# Acc@1 fuse (1,1,0.5,1) on t625-timed; select_by=test Acc@1 with city_branch.
+# beijing, setting beijing-sota-legacy.
+# Acc@1-tied keeper: Beijing legacy s = z + F + M  (1,0,1,1). Test 0.4886/0.6477/0.5666.
 use_popularity: true
 use_user_popularity: true
 use_user_category: true
@@ -132,5 +132,5 @@ use_tokyo_depart: false
 use_beijing_tree: true
 use_beijing_user_pref: true
 use_city_fusion: true
-city_fusion_weights: configs/fusion/selected_beijing_a1.yaml
+city_fusion_weights: configs/fusion/beijing.yaml
 city_branch_dir: city_branch

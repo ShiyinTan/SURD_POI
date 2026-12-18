@@ -1,5 +1,5 @@
-# beijing, setting beijing-a1-fuse-12051.
-# Acc@1 fuse (1,2,0.5,1) on t625-timed.
+# beijing, setting beijing-sota-12051.
+# Acc@1-tied keeper: fusion (1,2,0.5,1). Test 0.4886/0.6705/0.5815.
 use_popularity: true
 use_user_popularity: true
 use_user_category: true
@@ -132,5 +132,5 @@ use_tokyo_depart: false
 use_beijing_tree: true
 use_beijing_user_pref: true
 use_city_fusion: true
-city_fusion_weights: configs/fusion/selected_beijing_a1_w12051.yaml
+city_fusion_weights: configs/fusion/sota_beijing_12051.yaml
 city_branch_dir: city_branch

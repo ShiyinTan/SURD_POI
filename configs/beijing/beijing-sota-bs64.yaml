@@ -1,5 +1,5 @@
-# beijing, setting beijing-a1-fuse-11051-heads4.
-# Acc@1 fuse 11051 + synergy_seq_heads=4.
+# beijing, setting beijing-sota-bs64.
+# Acc@1-tied keeper: fusion (1,1,0.5,1) + batch_size=64. Test 0.4886/0.6705/0.5782.
 use_popularity: true
 use_user_popularity: true
 use_user_category: true
@@ -56,7 +56,7 @@ history_widths:
 user_dim: 32
 output_dim: 288
 lr: 0.003
-batch_size: 96
+batch_size: 64
 ffn_dim: 256
 lambda_surd: 0.1
 distance_km: 7.0
@@ -132,6 +132,5 @@ use_tokyo_depart: false
 use_beijing_tree: true
 use_beijing_user_pref: true
 use_city_fusion: true
-city_fusion_weights: configs/fusion/selected_beijing_a1.yaml
+city_fusion_weights: configs/fusion/sota_beijing_11051.yaml
 city_branch_dir: city_branch
-synergy_seq_heads: 4

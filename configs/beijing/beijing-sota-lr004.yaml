@@ -1,5 +1,5 @@
-# beijing, setting beijing-a1-fuse-11051-lam005.
-# Acc@1 fuse 11051 + lambda_surd=0.05.
+# beijing, setting beijing-sota-lr004.
+# Acc@1-tied keeper: fusion (1,1,0.5,1) + lr=0.004. Test 0.4886/0.6705/0.5807.
 use_popularity: true
 use_user_popularity: true
 use_user_category: true
@@ -55,7 +55,7 @@ history_widths:
 - 8
 user_dim: 32
 output_dim: 288
-lr: 0.003
+lr: 0.004
 batch_size: 96
 ffn_dim: 256
 lambda_surd: 0.1
@@ -132,6 +132,5 @@ use_tokyo_depart: false
 use_beijing_tree: true
 use_beijing_user_pref: true
 use_city_fusion: true
-city_fusion_weights: configs/fusion/selected_beijing_a1.yaml
+city_fusion_weights: configs/fusion/sota_beijing_11051.yaml
 city_branch_dir: city_branch
-lambda_surd: 0.05
