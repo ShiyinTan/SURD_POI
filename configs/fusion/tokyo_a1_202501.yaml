@@ -1,0 +1,2 @@
+# Tokyo post-hoc Acc@1 best on t625-timed (1, 2, 0.25, 1). Default OFF.
+weights: {ppt: 1.0, depart: 2.0, tree: 0.25, pref: 1.0}

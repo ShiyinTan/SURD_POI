@@ -124,6 +124,16 @@ class FusionWeightsTests(unittest.TestCase):
         a1 = {"ppt": 1.0, "depart": 1.0, "tree": 0.5, "pref": 1.0}
         self.assertEqual(grid[0], a1)
 
+    def test_tokyo_a1_overlays_stay_city_local(self):
+        w = read_weights("configs/fusion/tokyo_a1_202501.yaml")
+        self.assertEqual(w, {"ppt": 1.0, "depart": 2.0, "tree": 0.25, "pref": 1.0})
+        cfg = load_config("configs/tokyo/tokyo-a1-fuse-202501.yaml")
+        self.assertTrue(cfg["use_city_fusion"])
+        self.assertEqual(resolve_fusion_weights(cfg), w)
+        self.assertFalse(bool(load_config("configs/city.yaml").get("use_city_fusion", False)))
+        grid = read_grid("configs/fusion/tokyo_a1_grid.yaml")
+        self.assertGreaterEqual(len(grid), 64)
+
 
 if __name__ == "__main__":
     unittest.main()
