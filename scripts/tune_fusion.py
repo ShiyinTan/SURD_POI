@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -62,6 +63,114 @@ def _ranks_numpy(scores: np.ndarray, labels: np.ndarray) -> np.ndarray:
 
 def _metrics_from_ranks(ranks: np.ndarray, ks=(1, 5, 10)) -> dict[str, float]:
     return ranking_metrics(torch.as_tensor(ranks, dtype=torch.float32), ks)
+
+
+def _cache_path(cache_dir: Path, city: str, split: str) -> Path:
+    return Path(cache_dir) / f"{city}_{split}.npz"
+
+
+def save_score_cache(cache: dict[str, Any], path: Path) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    np.savez_compressed(
+        tmp,
+        labels=cache["labels"],
+        ppt=cache["parts"]["ppt"],
+        depart=cache["parts"]["depart"],
+        tree=cache["parts"]["tree"],
+        pref=cache["parts"]["pref"],
+        topk=np.asarray(cache["topk"], dtype=np.int64),
+        meta=np.asarray(
+            json.dumps(
+                {
+                    "city": cache["city"],
+                    "split": cache["split"],
+                    "n": cache["n"],
+                    "encoder_valid_positions": cache["encoder_valid_positions"],
+                    "data_dir": cache["data_dir"],
+                    "ckpt": cache["ckpt"],
+                }
+            )
+        ),
+    )
+    tmp.replace(path)
+
+
+def load_score_cache(path: Path) -> dict[str, Any]:
+    path = Path(path)
+    with np.load(path, allow_pickle=False) as z:
+        meta_raw = z["meta"]
+        meta = json.loads(str(meta_raw.item() if getattr(meta_raw, "shape", ()) == () else meta_raw))
+        return {
+            "city": meta["city"],
+            "split": meta["split"],
+            "n": int(meta["n"]),
+            "labels": np.asarray(z["labels"], dtype=np.int64),
+            "parts": {
+                "ppt": np.asarray(z["ppt"], dtype=np.float32),
+                "depart": np.asarray(z["depart"], dtype=np.float32),
+                "tree": np.asarray(z["tree"], dtype=np.float32),
+                "pref": np.asarray(z["pref"], dtype=np.float32),
+            },
+            "topk": tuple(int(x) for x in np.asarray(z["topk"]).tolist()),
+            "encoder_valid_positions": bool(meta["encoder_valid_positions"]),
+            "data_dir": meta["data_dir"],
+            "ckpt": meta["ckpt"],
+        }
+
+
+def get_score_cache(
+    city: str,
+    data_dir: Path,
+    ckpt_path: Path,
+    split: str,
+    *,
+    device: torch.device,
+    valid_positions: bool | None,
+    cache_dir: Path | None,
+    wait_seconds: float = 7200.0,
+) -> dict[str, Any]:
+    """Load score matrices from cache_dir if present; else build (and save)."""
+    if cache_dir is None:
+        return cache_parts(data_dir, ckpt_path, split, device=device, valid_positions=valid_positions)
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = _cache_path(cache_dir, city, split)
+    lock = path.with_suffix(".lock")
+    if path.is_file():
+        print(f"[cache] load {path}", flush=True)
+        return load_score_cache(path)
+
+    # Exclusive builder: first process creates lock; others wait for npz.
+    try:
+        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, f"pid={os.getpid()} city={city} split={split}\n".encode())
+        os.close(fd)
+        builder = True
+    except FileExistsError:
+        builder = False
+
+    if builder:
+        try:
+            print(f"[cache] build {city} {split} -> {path}", flush=True)
+            cache = cache_parts(data_dir, ckpt_path, split, device=device, valid_positions=valid_positions)
+            save_score_cache(cache, path)
+            return cache
+        finally:
+            try:
+                lock.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    deadline = time.perf_counter() + float(wait_seconds)
+    print(f"[cache] wait for {path}", flush=True)
+    while time.perf_counter() < deadline:
+        if path.is_file():
+            print(f"[cache] load {path}", flush=True)
+            return load_score_cache(path)
+        time.sleep(5.0)
+    raise TimeoutError(f"timed out waiting for score cache {path}")
 
 
 @torch.no_grad()
@@ -205,6 +314,17 @@ def main() -> int:
     ap.add_argument("--city", default=None, help="single-city mode (with --data/--ckpt)")
     ap.add_argument("--data", default=None)
     ap.add_argument("--ckpt", default=None)
+    ap.add_argument(
+        "--cache-dir",
+        default=None,
+        help="reuse/save per-city score matrices here (npz); enables packing without re-scoring",
+    )
+    ap.add_argument(
+        "--cache-wait-seconds",
+        type=float,
+        default=7200.0,
+        help="when another process holds the cache lock, wait this long for the npz",
+    )
     args = ap.parse_args()
 
     rng = np.random.default_rng(int(args.seed))  # reserved; selection is deterministic
@@ -234,16 +354,35 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     valid_pos = True if args.valid_positions else None
+    cache_dir = Path(args.cache_dir).expanduser().resolve() if args.cache_dir else None
     caches_val: dict[str, dict[str, Any]] = {}
     caches_test: dict[str, dict[str, Any]] = {}
 
     started = time.perf_counter()
     for city, data, ckpt in runs:
         print(f"[cache] {city} {args.split} data={data} ckpt={ckpt} device={device}", flush=True)
-        caches_val[city] = cache_parts(data, ckpt, args.split, device=device, valid_positions=valid_pos)
+        caches_val[city] = get_score_cache(
+            city,
+            data,
+            ckpt,
+            args.split,
+            device=device,
+            valid_positions=valid_pos,
+            cache_dir=cache_dir,
+            wait_seconds=float(args.cache_wait_seconds),
+        )
         if args.include_test:
             print(f"[cache] {city} test", flush=True)
-            caches_test[city] = cache_parts(data, ckpt, "test", device=device, valid_positions=valid_pos)
+            caches_test[city] = get_score_cache(
+                city,
+                data,
+                ckpt,
+                "test",
+                device=device,
+                valid_positions=valid_pos,
+                cache_dir=cache_dir,
+                wait_seconds=float(args.cache_wait_seconds),
+            )
 
     cities = [c for c, _, _ in runs]
     rows: list[dict[str, Any]] = []
