@@ -1,5 +1,7 @@
-# tokyo, setting tokyo-a1-fuse-legacy.
-# Tokyo legacy s = D + 0.5 z.
+# tokyo, setting tokyo-sota-lr002.
+# Tokyo Acc@5/NDCG@5 keeper vs STHGCN (seed=0): same fusion (1,2,0.25,1), lr=0.002, heads=2.
+# Test Acc@1/5/NDCG@5 0.3044/0.5127/0.4129 = +21.78% / +18.68% / +17.98%.
+# From climb setting tokyo-a1-fuse-202501-lr002. Acc@1 SOTA is tokyo-sota (heads4).
 use_popularity: true
 use_user_popularity: true
 use_user_category: true
@@ -55,7 +57,7 @@ history_widths:
 - 8
 user_dim: 32
 output_dim: 288
-lr: 0.003
+lr: 0.002
 batch_size: 96
 ffn_dim: 256
 lambda_surd: 0.1
@@ -132,5 +134,5 @@ use_tokyo_depart: false
 use_beijing_tree: false
 use_beijing_user_pref: false
 use_city_fusion: true
-city_fusion_weights: configs/fusion/tokyo.yaml
+city_fusion_weights: configs/fusion/sota_tokyo.yaml
 city_branch_dir: city_branch

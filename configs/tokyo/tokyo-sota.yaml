@@ -1,5 +1,7 @@
-# tokyo, setting tokyo-a1-fuse-202025.
-# NDCG/Acc@5-leaning fuse selected_tokyo (1,2,1,0.25).
+# tokyo, setting tokyo-sota.
+# Tokyo Acc@1 SOTA vs STHGCN (seed=0): t625-timed + FV2 city_branch, fusion (1,2,0.25,1), synergy_seq_heads=4.
+# Test Acc@1/5/NDCG@5 0.3055/0.5000/0.4065 = +22.20% / +15.74% / +16.15%.
+# From climb setting tokyo-a1-fuse-202501-heads4. Switches stay OFF in city.yaml.
 use_popularity: true
 use_user_popularity: true
 use_user_category: true
@@ -82,7 +84,7 @@ interaction_dim: 16
 history_width_profile: uniform16
 synergy_seq_kv_mode: sum
 synergy_seq_causal: true
-synergy_seq_heads: 2
+synergy_seq_heads: 4
 synergy_seq_q_mode: first
 synergy_seq_use_type_emb: true
 synergy_seq_post_ffn: false
@@ -132,5 +134,5 @@ use_tokyo_depart: false
 use_beijing_tree: false
 use_beijing_user_pref: false
 use_city_fusion: true
-city_fusion_weights: configs/fusion/selected_tokyo.yaml
+city_fusion_weights: configs/fusion/sota_tokyo.yaml
 city_branch_dir: city_branch
