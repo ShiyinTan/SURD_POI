@@ -33,11 +33,14 @@ fi
 
 if [[ ! -f "$SRC_PREP/city_branch/meta.json" ]]; then
   echo "fitting Bandung city_branch (depart+tree+pref) under $SRC_PREP/city_branch ..."
+  # Bandung has ~22k POIs / 74k train rows; cap trails so FV2 tree fit finishes
+  # before GPU packing (uncapped fit can run >10min with no output).
   python3 -u scripts/fit_city_branch.py \
     --data "$SRC_PREP" \
     --city bandung \
     --all \
     --seed 0 \
+    --max-trails "${CITY_BRANCH_MAX_TRAILS:-20000}" \
     --config configs/bandung/bandung-t599-timed.yaml \
     >"$OUT_ROOT/logs/fit_city_branch.log" 2>&1
 fi
