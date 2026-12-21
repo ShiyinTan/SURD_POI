@@ -26,7 +26,11 @@ from src.data.massive_steps import load_examples, load_vocab
 def main() -> int:
     ap = argparse.ArgumentParser(description="Fit city post-PPT branches")
     ap.add_argument("--data", required=True, help="prepared data dir with examples.pt + vocab.json")
-    ap.add_argument("--city", required=True, choices=["tokyo", "beijing"])
+    ap.add_argument(
+        "--city",
+        required=True,
+        help="city name (tokyo/beijing presets; any city ok with --config for utc offset)",
+    )
     ap.add_argument("--out", default=None, help="output dir (default: <data>/city_branch)")
     ap.add_argument("--depart", action="store_true", help="fit Depart classifier")
     ap.add_argument("--tree", action="store_true", help="fit LightGBM tree")
@@ -55,8 +59,11 @@ def main() -> int:
         # city defaults for convenience
         if args.city == "tokyo":
             args.depart = True
-        else:
+        elif args.city == "beijing":
             args.tree = args.pref = True
+        else:
+            # four-way Unified for other Massive-STEPS cities (Bandung climb etc.)
+            args.depart = args.tree = args.pref = True
 
     data_dir = Path(args.data)
     vocab = load_vocab(data_dir / "vocab.json")
@@ -65,10 +72,13 @@ def main() -> int:
     if not train:
         raise SystemExit("no train examples")
 
-    utc = 9.0 if args.city == "tokyo" else 8.0
+    utc_defaults = {"tokyo": 9.0, "beijing": 8.0, "bandung": 7.0, "jakarta": 7.0}
+    utc = float(utc_defaults.get(args.city, 0.0))
     if args.config:
         cfg = load_config(args.config)
         utc = float(cfg.get("utc_offset_hours", utc))
+    elif args.city not in utc_defaults:
+        raise SystemExit(f"--config required for city={args.city} (need utc_offset_hours)")
 
     signals = data_dir / "signals_train.npz"
     signals_path = signals if signals.is_file() else None
