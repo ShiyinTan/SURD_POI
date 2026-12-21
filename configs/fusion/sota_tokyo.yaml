@@ -1,0 +1,5 @@
+# Tokyo Acc@1 SOTA four-way weights (seed=0).
+# Setting: configs/tokyo/tokyo-sota.yaml (heads4). Keeper: tokyo-sota-lr002.
+# Test Acc@1/5/NDCG@5 0.3055/0.5000/0.4065 = +22.20% / +15.74% / +16.15%.
+# Default OFF globally — enable only via Tokyo setting overlays.
+weights: {ppt: 1.0, depart: 2.0, tree: 0.25, pref: 1.0}
