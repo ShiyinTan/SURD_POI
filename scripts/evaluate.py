@@ -111,6 +111,7 @@ def _load_city_branch(data_dir, cfg):
 
 def evaluate(data_dir, ckpt_path, split, *, fusion_weights=None, valid_positions=False):
     cfg, _vocab, examples, manifest, model, graph_seconds = load_for_eval(data_dir, ckpt_path)
+    from src.city_branch.causal import TIME_POLICY
     from src.city_branch.fusion import resolve_fusion_weights
     from src.city_branch.fusion_weights import read_weights
 
@@ -148,6 +149,9 @@ def evaluate(data_dir, ckpt_path, split, *, fusion_weights=None, valid_positions
     report = {
         "split": split,
         "fusion_weights": active_weights,
+        "city_branch_time_policy": TIME_POLICY if city_branch is not None and (
+            city_branch.use_depart or city_branch.use_pref
+        ) else None,
         "encoder_valid_positions": model.encoder.valid_positions,
         "metrics": metrics,
         "grouped": grouped,

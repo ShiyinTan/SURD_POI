@@ -11,7 +11,7 @@ import numpy as np
 
 from src.city_branch.bjtree import fit_tree as train_tree, load_tree, predict_tree, save_tree
 from src.city_branch.departure import DepartModel
-from src.city_branch.events import build_depart_events, build_pref_events, estimate_poi_coords
+from src.city_branch.causal import TIME_POLICY, CausalDepart, CausalPreference, train_visits, validate_history
 from src.city_branch.fusion_weights import active_branches, read_weights, validate
 from src.city_branch.place_evidence import (
     FEATURE_NAMES,
@@ -79,9 +79,9 @@ def branch_dir_from_cfg(cfg: dict, data_dir: Path) -> Path:
 @dataclass
 class CityBranchState:
     city: str
-    depart: DepartModel | None = None
+    depart: CausalDepart | DepartModel | None = None
     tree: Any | None = None
-    pref: UserPreference | None = None
+    pref: CausalPreference | UserPreference | None = None
     evidence: Any | None = None
     ppt_scale: float = 0.5
     use_depart: bool = False
@@ -149,7 +149,11 @@ class CityBranchState:
                 tree_scores[i] = predict_tree(self.tree, feats)
             parts["tree"] = tree_scores
         if want.get("pref") and self.pref is not None:
-            parts["pref"] = self.pref.scores(uids)
+            if isinstance(self.pref, CausalPreference):
+                parts["pref"] = self.pref.scores(uids, as_of)
+            else:
+                # Low-level callers can inject a standalone table for formula tests.
+                parts["pref"] = self.pref.scores(uids)
         return parts
 
     def predict_additions(self, **kwargs) -> np.ndarray:
@@ -176,15 +180,19 @@ def save_city_branch(state: CityBranchState, directory: Path) -> None:
         "use_pref": state.use_pref,
         **state.meta,
     }
-    (directory / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     if state.depart is not None:
+        if not isinstance(state.depart, CausalDepart):
+            raise ValueError("refusing to save a static Depart table")
         state.depart.save(directory / "depart.npz")
     if state.pref is not None:
-        state.pref.save(directory / "preference.npy")
+        if not isinstance(state.pref, CausalPreference):
+            raise ValueError("refusing to save a static preference table")
+        state.pref.save(directory / "preference.npz")
     if state.tree is not None:
         save_tree(state.tree, directory / "tree.txt")
     if state.evidence is not None:
         save_evidence_meta(state.evidence, directory / "evidence.npz")
+    (directory / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
 def load_city_branch(directory: Path, cfg: dict | None = None) -> CityBranchState:
@@ -207,11 +215,28 @@ def load_city_branch(directory: Path, cfg: dict | None = None) -> CityBranchStat
         use_pref=use_pref,
         meta=meta,
     )
-    # Load any artifact that might be needed (zero weights skip at score time).
-    if (directory / "depart.npz").is_file():
-        state.depart = DepartModel.load(directory / "depart.npz")
-    if (directory / "preference.npy").is_file():
-        state.pref = UserPreference.load(directory / "preference.npy")
+    # Never load the former full-period tables, even for legacy config flags.
+    if use_depart or use_pref:
+        validate_history(cfg)
+        for name, active in (("depart", use_depart), ("preference", use_pref)):
+            if active and not (directory / f"{name}.npz").is_file():
+                raise ValueError(
+                    f"missing timestamped {name} in {directory}; "
+                    "rerun scripts/fit_city_branch.py --depart --pref"
+                )
+    if use_depart:
+        state.depart = CausalDepart.load(directory / "depart.npz")
+    if use_pref:
+        state.pref = CausalPreference.load(directory / "preference.npz")
+    if use_depart and use_pref:
+        # Both branches must describe the same training visits, including ties.
+        # Depart is chronological, Pref stores the original per-trail SGD order.
+        d, m = state.depart, state.pref
+        pref_by_time = m.visits[np.argsort(m.visits["time"], kind="stable")]
+        if (d.n_user, d.n_poi) != (m.n_user, m.n_poi) or any(
+            not np.array_equal(d.visits[field], pref_by_time[field]) for field in ("time", "uid", "y")
+        ):
+            raise ValueError("Depart/Pref training visits differ; rerun scripts/fit_city_branch.py --depart --pref")
     if (directory / "evidence.npz").is_file():
         state.evidence = load_evidence_meta(directory / "evidence.npz")
     if (directory / "tree.txt").is_file():
@@ -269,19 +294,42 @@ def fit_city_branch(
         use_tree=fit_tree,
         use_pref=fit_pref,
     )
-    if signals_path is not None and place_xyz is None:
-        place_xyz, place_xyz_valid, place_cat = load_place_table(
-            Path(signals_path), n_poi=n_poi, n_cat_in=n_cat_in
-        )
-    if fit_depart:
-        events = build_depart_events(train_examples, utc_offset_hours=utc_offset_hours)
-        depart = DepartModel(n_poi, n_user, n_cat_in, utc_offset_hours=utc_offset_hours)
-        xyz, valid = estimate_poi_coords(train_examples, n_poi)
-        depart.set_poi_coords(xyz, valid)
-        info = depart.fit(events)
-        state.depart = depart
-        state.meta["depart_fit"] = info
-    if fit_tree or fit_pref:
+    if fit_depart or fit_pref:
+        visits = train_visits(train_examples, n_poi, utc_offset_hours)
+        if vocab_fingerprint is not None:
+            state.meta["vocab_fingerprint"] = str(vocab_fingerprint)
+        if fit_depart:
+            state.depart = CausalDepart(visits, n_user, n_poi, n_cat_in, utc_offset_hours)
+            state.meta["depart_fit"] = dict(time_policy=TIME_POLICY, events=len(visits), epochs=1)
+        if fit_pref:
+            state.pref = CausalPreference(visits, n_user, n_poi)
+            state.meta["pref_fit"] = dict(time_policy=TIME_POLICY, events=len(visits), epochs=9)
+    if (fit_depart or fit_pref) and not fit_tree and (out_dir / "meta.json").is_file():
+        # An in-place D/M upgrade must leave an existing Tree and its metadata intact.
+        old = json.loads((out_dir / "meta.json").read_text(encoding="utf-8"))
+        if old.get("city") != city or (
+            vocab_fingerprint and old.get("vocab_fingerprint") not in (None, vocab_fingerprint)
+        ):
+            raise ValueError("city or vocabulary changed; use a new branch directory")
+        # Also support upgrading one branch at a time, without re-enabling
+        # an old, static artifact merely because it remains on disk.
+        for name, fitting, filename in (("depart", fit_depart, "depart.npz"),
+                                        ("pref", fit_pref, "preference.npz")):
+            info = old.get(f"{name}_fit") or {}
+            if not fitting and info.get("time_policy") == TIME_POLICY and (out_dir / filename).is_file():
+                state.meta[f"{name}_fit"] = info
+                state.meta[f"use_{name}"] = bool(old.get(f"use_{name}", False))
+        if (out_dir / "tree.txt").is_file() and (out_dir / "evidence.npz").is_file():
+            for key in ("feature_version", "feature_names", "n_checkins", "n_transfers",
+                        "n_starts", "n_ends", "tree_fit", "vocab_fingerprint"):
+                if key in old:
+                    state.meta[key] = old[key]
+            state.meta["use_tree"] = bool(old.get("use_tree", False))
+    if fit_tree:
+        if signals_path is not None and place_xyz is None:
+            place_xyz, place_xyz_valid, place_cat = load_place_table(
+                Path(signals_path), n_poi=n_poi, n_cat_in=n_cat_in
+            )
         evidence = build_evidence_from_examples(
             train_examples,
             n_poi=n_poi,
@@ -315,11 +363,6 @@ def fit_city_branch(
             "sort": ["as_of", "event_key"],
             "feature_version": int(FEATURE_VERSION),
         }
-    if fit_pref:
-        pref = UserPreference(n_user, n_poi)
-        info = pref.fit(build_pref_events(train_examples))
-        state.pref = pref
-        state.meta["pref_fit"] = info
     if weights is not None:
         state.meta["fusion_weights"] = dict(weights)
     save_city_branch(state, out_dir)

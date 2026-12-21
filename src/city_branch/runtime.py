@@ -80,7 +80,7 @@ def apply_city_branch(
     if want["tree"] and (state.tree is None or state.evidence is None):
         raise FileNotFoundError("fusion weight tree>0 but tree/evidence artifacts not loaded")
     if want["pref"] and state.pref is None:
-        raise FileNotFoundError("fusion weight pref>0 but preference.npy not loaded")
+        raise FileNotFoundError("fusion weight pref>0 but timestamped preference.npz not loaded")
 
     # The cache belongs to this fixed set of branch artifacts. Key on the
     # complete inputs and their order, never on a batch number or uid alone.

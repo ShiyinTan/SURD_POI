@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import sys
@@ -40,6 +41,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.evaluate import _attach_for_split, _load_city_branch, load_for_eval
+from src.city_branch.causal import TIME_POLICY
+from src.city_branch.fusion import branch_dir_from_cfg
 from src.city_branch.fusion_weights import WEIGHT_KEYS, combine, read_grid, validate
 from src.city_branch.runtime import _batch_last_fields, _prefix_lists
 from src.data.features import iter_batches
@@ -65,8 +68,26 @@ def _metrics_from_ranks(ranks: np.ndarray, ks=(1, 5, 10)) -> dict[str, float]:
     return ranking_metrics(torch.as_tensor(ranks, dtype=torch.float32), ks)
 
 
-def _cache_path(cache_dir: Path, city: str, split: str) -> Path:
-    return Path(cache_dir) / f"{city}_{split}.npz"
+def _cache_path(cache_dir: Path, city: str, split: str, data_dir: Path,
+                ckpt_path: Path, valid_positions: bool | None) -> Path:
+    """Keep distinct query intervals, branch fits and checkpoints in separate caches."""
+    cfg = torch.load(ckpt_path, map_location="cpu", weights_only=False)["config"]
+    directory = branch_dir_from_cfg(cfg, data_dir)
+    digest = hashlib.sha256(str(valid_positions).encode())
+    sources = [Path(ckpt_path), data_dir / "examples.pt", data_dir / "vocab.json"]
+    sources.extend(directory / name for name in (
+        "meta.json", "depart.npz", "preference.npz", "tree.txt", "evidence.npz"
+    ))
+    sources.extend(p for p in (data_dir / "prior.npz", data_dir / "timed_dest.npz") if p.is_file())
+    sources.extend(sorted(data_dir.glob("signals_*.npz")))
+    for path in sources:
+        if not path.is_file():
+            raise FileNotFoundError(f"missing {path}; rebuild the prepared data or run scripts/fit_city_branch.py --all")
+        digest.update(str(path.resolve()).encode())
+        with path.open("rb") as f:
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(block)
+    return Path(cache_dir) / TIME_POLICY / f"{city}_{split}_{digest.hexdigest()[:20]}.npz"
 
 
 def save_score_cache(cache: dict[str, Any], path: Path) -> None:
@@ -86,6 +107,7 @@ def save_score_cache(cache: dict[str, Any], path: Path) -> None:
             meta=np.asarray(
                 json.dumps(
                     {
+                        "time_policy": TIME_POLICY,
                         "city": cache["city"],
                         "split": cache["split"],
                         "n": cache["n"],
@@ -104,6 +126,8 @@ def load_score_cache(path: Path) -> dict[str, Any]:
     with np.load(path, allow_pickle=False) as z:
         meta_raw = z["meta"]
         meta = json.loads(str(meta_raw.item() if getattr(meta_raw, "shape", ()) == () else meta_raw))
+        if meta.get("time_policy") != TIME_POLICY:
+            raise ValueError("stale fusion score cache; rebuild from timestamped branches")
         return {
             "city": meta["city"],
             "split": meta["split"],
@@ -137,8 +161,8 @@ def get_score_cache(
     if cache_dir is None:
         return cache_parts(data_dir, ckpt_path, split, device=device, valid_positions=valid_positions)
     cache_dir = Path(cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    path = _cache_path(cache_dir, city, split)
+    path = _cache_path(cache_dir, city, split, Path(data_dir), Path(ckpt_path), valid_positions)
+    path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix(".lock")
     if path.is_file():
         print(f"[cache] load {path}", flush=True)
@@ -213,6 +237,7 @@ def cache_parts(
     if not split_examples:
         raise ValueError(f"no examples for split={split}")
 
+    city_branch.depart.plan(split_examples)
     for batch in iter_batches(split_examples, int(cfg["batch_size"]), cfg["city"]):
         batch.to(device)
         scores = model(batch)

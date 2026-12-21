@@ -6,6 +6,7 @@ plus a chord-length distance penalty. Fit with weighted full-vocab CE + AdaGrad.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -149,55 +150,64 @@ class DepartModel:
     def fit(self, events: list[DepartEvent], rng: np.random.Generator | None = None) -> dict:
         """AdaGrad on full-vocab CE for 9 epochs (doc §3.2)."""
         del rng  # deterministic given event order
-        # Accumulators init 0.25
-        a_b = np.full_like(self.b, 0.25)
-        a_U = np.full_like(self.U, 0.25)
-        a_P = np.full_like(self.P, 0.25)
-        a_C = np.full_like(self.C, 0.25)
-        a_H = np.full_like(self.H, 0.25)
+        acc = self.new_accumulators()
+        mean_loss = 0.0
+        for epoch in range(self.epochs):
+            eta = self.eta0 / (1.0 + self.eta_decay * epoch)
+            loss = sum(self.update_event(ev, acc, eta) for ev in events)
+            mean_loss = loss / max(1, len(events))
+        return {"events": len(events), "epochs": self.epochs, "last_mean_nll": mean_loss}
+
+    def new_accumulators(self):
+        # Only updated rows need AdaGrad history. Eagerly filling P's accumulator
+        # would allocate another V x V float matrix in each Bandung worker.
+        width = self.n_poi
+
+        def initial_row():
+            return np.full(width, 0.25, dtype=np.float32)
+
+        return tuple(defaultdict(initial_row) for _ in range(5))
+
+    def update_event(self, ev: DepartEvent, acc, eta: float) -> float:
+        """One full-vocabulary AdaGrad update, shared by offline fit and causal replay."""
+        a_b, a_U, a_P, a_C, a_H = acc
 
         def _adagrad(theta, acc, grad, eta):
             acc += grad * grad
             theta -= eta * grad / np.sqrt(acc)
 
-        n = len(events)
-        for epoch in range(self.epochs):
-            eta = self.eta0 / (1.0 + self.eta_decay * epoch)
-            loss_sum = 0.0
-            for ev in events:
-                logits = self._logits_one(ev)
-                # stable softmax
-                m = float(logits.max())
-                ex = np.exp(logits - m)
-                p = ex / ex.sum()
-                y = int(ev.y)
-                loss_sum += -float(ev.weight) * float(np.log(max(p[y], 1e-12)))
-                g = p.astype(np.float32)
-                g[y] -= 1.0
-                g *= float(ev.weight)
+        logits = self._logits_one(ev)
+        # stable softmax
+        m = float(logits.max())
+        ex = np.exp(logits - m)
+        p = ex / ex.sum()
+        y = int(ev.y)
+        loss = -float(ev.weight) * float(np.log(max(p[y], 1e-12)))
+        g = p.astype(np.float32)
+        g[y] -= 1.0
+        g *= float(ev.weight)
 
-                # bias row
-                gb = self.bias_coef * g + self.l2 * self.b[0]
-                _adagrad(self.b[0], a_b[0], gb, eta)
+        # bias row
+        gb = self.bias_coef * g + self.l2 * self.b[0]
+        _adagrad(self.b[0], a_b[0], gb, eta)
 
-                uid = int(ev.uid)
-                if 0 <= uid < self.n_user:
-                    gu = g + self.l2 * self.U[uid]
-                    _adagrad(self.U[uid], a_U[uid], gu, eta)
+        uid = int(ev.uid)
+        if 0 <= uid < self.n_user:
+            gu = g + self.l2 * self.U[uid]
+            _adagrad(self.U[uid], a_U[uid], gu, eta)
 
-                if ev.has_prev and ev.last_poi >= 0:
-                    gp = self.poi_coef * g + self.l2 * self.P[int(ev.last_poi)]
-                    _adagrad(self.P[int(ev.last_poi)], a_P[int(ev.last_poi)], gp, eta)
-                    cat = int(ev.last_cat)
-                    if 0 <= cat < self.n_cat_in:
-                        gc = self.cat_coef * g + self.l2 * self.C[cat]
-                        _adagrad(self.C[cat], a_C[cat], gc, eta)
-                    hb = int(ev.hour_bin) % 8
-                    gh = self.hour_coef * g + self.l2 * self.H[hb]
-                    _adagrad(self.H[hb], a_H[hb], gh, eta)
-                # distance term is non-parametric
-            mean_loss = loss_sum / max(1, n)
-        return {"events": n, "epochs": self.epochs, "last_mean_nll": mean_loss}
+        if ev.has_prev and ev.last_poi >= 0:
+            gp = self.poi_coef * g + self.l2 * self.P[int(ev.last_poi)]
+            _adagrad(self.P[int(ev.last_poi)], a_P[int(ev.last_poi)], gp, eta)
+            cat = int(ev.last_cat)
+            if 0 <= cat < self.n_cat_in:
+                gc = self.cat_coef * g + self.l2 * self.C[cat]
+                _adagrad(self.C[cat], a_C[cat], gc, eta)
+            hb = int(ev.hour_bin) % 8
+            gh = self.hour_coef * g + self.l2 * self.H[hb]
+            _adagrad(self.H[hb], a_H[hb], gh, eta)
+        # distance term is non-parametric
+        return loss
 
     def save(self, path: Path) -> None:
         path = Path(path)
