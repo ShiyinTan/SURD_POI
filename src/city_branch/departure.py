@@ -11,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
+from src.city_branch.distances import chord_rows, row_norm
+
 EARTH_RADIUS_KM = 6371.0
 
 
@@ -107,14 +109,13 @@ class DepartModel:
             d = d + self.hour_coef * self.H[hb]
             # distance penalty
             if ev.last_xyz is not None and np.isfinite(ev.last_xyz).all() and float(np.linalg.norm(ev.last_xyz)) > 1e-8:
-                for j in range(self.n_poi):
-                    if int(ev.last_poi) == j:
-                        dist = 0.0
-                    elif self.poi_xyz_valid[j]:
-                        dist = _chord_km(ev.last_xyz, self.poi_xyz[j])
-                    else:
-                        dist = 5.0
-                    d[j] = d[j] - np.log1p(dist / self.dist_scale_km)
+                ok = self.poi_xyz_valid & np.isfinite(self.poi_xyz).all(axis=1)
+                ok &= row_norm(self.poi_xyz) >= 1e-8
+                dist = np.full(self.n_poi, 5.0, dtype=np.float64)
+                dist[ok] = chord_rows(ev.last_xyz, self.poi_xyz[ok], EARTH_RADIUS_KM)
+                dist[int(ev.last_poi)] = 0.0
+                # The old scalar np.log1p and subtraction used float64.
+                d = d - np.log1p(dist / self.dist_scale_km)
         return d.astype(np.float32, copy=False)
 
     def predict_queries(

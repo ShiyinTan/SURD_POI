@@ -6,6 +6,7 @@ NDCG@K is 1/log2(rank+1) on a hit, and MRR is 1/rank.
 """
 
 import time
+from copy import copy
 
 import numpy as np
 import torch
@@ -179,12 +180,15 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device, city_branch=
     started = time.perf_counter()
     seen = 0
     for batch in iter_batches(examples, int(cfg["batch_size"]), cfg["city"]):
+        # Batch.to replaces tensor attributes. A shallow copy retains the CPU
+        # inputs for the city branches without another device synchronization.
+        branch_batch = copy(batch) if model_forward and use_branch else None
         batch.to(device)
         tick = time.perf_counter()
         if model_forward:
             scores = model(batch)
             if use_branch:
-                scores = apply_city_branch(scores, batch, city_branch, cfg)
+                scores = apply_city_branch(scores, branch_batch, city_branch, cfg)
             if bool(cfg.get("topk_rerank", False)):
                 # Optional rerank still uses content-only as the secondary view.
                 content = model.encode_query(batch) @ model.W.T + model.b
