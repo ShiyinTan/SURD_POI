@@ -89,6 +89,12 @@ class CityBranchState:
     use_pref: bool = False
     meta: dict = field(default_factory=dict)
 
+    # Enabled only by the multi-epoch trainer. Never serialize scores or
+    # retain PPT logits. A new state gets a new cache, even for the same city.
+    cache_limit_bytes: int = field(default=0, repr=False, compare=False)
+    cache_bytes: int = field(default=0, init=False, repr=False, compare=False)
+    aux_cache: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+
     def n_poi(self) -> int:
         if self.depart is not None:
             return int(self.depart.n_poi)

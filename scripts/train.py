@@ -276,6 +276,11 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
                 c = int(cell)
                 mapped.append(-1 if c < 0 else (c % bins))
             poi_to_loc = torch.as_tensor(mapped, dtype=torch.long, device=device)
+    # Fixed city artifacts are independent of the PPT checkpoint and the epoch.
+    # Keep one instance for this training run, including both evaluation splits.
+    city_branch = _maybe_city_branch(data_dir, cfg)
+    if city_branch is not None:
+        city_branch.cache_limit_bytes = max(0, int(float(cfg.get("city_branch_cache_mb", 128)) * 2**20))
     for epoch in range(epochs):
         # Train and validation read the train index. Test may read train+val.
         _attach_signals(model, cfg, get_index, "train")
@@ -379,7 +384,6 @@ def train(cfg, data_dir, epochs=None, max_steps=None):
             if hasattr(model, "attach_surd_prior"):
                 model.attach_surd_prior(final_prior)
             _attach_signals(model, cfg, get_index, "validation")
-            city_branch = _maybe_city_branch(data_dir, cfg)
             validation, grouped, timing, user_coverage = run_ranking(
                 model, examples.get("validation", []), poi_counts, head_min, cfg, device, city_branch=city_branch
             )

@@ -82,36 +82,58 @@ def apply_city_branch(
     if want["pref"] and state.pref is None:
         raise FileNotFoundError("fusion weight pref>0 but preference.npy not loaded")
 
-    uids = batch.uid.detach().cpu().numpy().astype(np.int64)
-    as_of = batch.as_of.detach().cpu().numpy().astype(np.int64)
-    last_poi, last_cat, last_xyz, last_xyz_valid = _batch_last_fields(batch)
+    # The cache belongs to this fixed set of branch artifacts. Key on the
+    # complete inputs and their order, never on a batch number or uid alone.
+    # Different weights may reuse raw components when the active set matches.
+    ppt = scores.detach().cpu().numpy().astype(np.float32, copy=False)
+    key = None
+    overhead = 0
+    if state.cache_limit_bytes > 0:
+        fields = (batch.uid, batch.as_of, batch.poi, batch.category, batch.loc, batch.valid)
+        payload = tuple((tuple(t.shape), t.dtype, t.detach().cpu().numpy().tobytes()) for t in fields)
+        trails = tuple(getattr(batch, "trail_id", None) or ())
+        splits = tuple(getattr(batch, "split", None) or ())
+        key = (need_depart, need_tree, need_pref, trails, splits, payload)
+        overhead = sum(len(item[2]) for item in payload)
+    cached = state.aux_cache.get(key) if key is not None else None
+    if cached is not None:
+        parts = {"ppt": ppt, **cached}
+    else:
+        uids = batch.uid.detach().cpu().numpy().astype(np.int64)
+        as_of = batch.as_of.detach().cpu().numpy().astype(np.int64)
+        last_poi, last_cat, last_xyz, last_xyz_valid = _batch_last_fields(batch)
 
-    prefix_poi = prefix_cat = prefix_loc = prefix_valid = trail_ids = None
-    if need_tree:
-        prefix_poi, prefix_cat, prefix_loc, prefix_valid = _prefix_lists(batch)
-        trail_ids = list(getattr(batch, "trail_id", None) or [f"batch-{i}" for i in range(uids.shape[0])])
+        prefix_poi = prefix_cat = prefix_loc = prefix_valid = trail_ids = None
+        if need_tree:
+            prefix_poi, prefix_cat, prefix_loc, prefix_valid = _prefix_lists(batch)
+            trail_ids = list(getattr(batch, "trail_id", None) or [f"batch-{i}" for i in range(uids.shape[0])])
 
-    ppt = scores.detach().cpu().numpy().astype(np.float32)
-    parts = state.components(
-        ppt,
-        uids=uids,
-        last_poi=last_poi,
-        last_cat=last_cat,
-        as_of=as_of,
-        last_xyz=last_xyz,
-        last_xyz_valid=last_xyz_valid,
-        want={
-            "ppt": True,
-            "depart": need_depart,
-            "tree": need_tree,
-            "pref": need_pref,
-        },
-        prefix_poi=prefix_poi,
-        prefix_cat=prefix_cat,
-        prefix_loc=prefix_loc,
-        prefix_valid=prefix_valid,
-        trail_ids=trail_ids,
-    )
+        parts = state.components(
+            ppt,
+            uids=uids,
+            last_poi=last_poi,
+            last_cat=last_cat,
+            as_of=as_of,
+            last_xyz=last_xyz,
+            last_xyz_valid=last_xyz_valid,
+            want={
+                "ppt": True,
+                "depart": need_depart,
+                "tree": need_tree,
+                "pref": need_pref,
+            },
+            prefix_poi=prefix_poi,
+            prefix_cat=prefix_cat,
+            prefix_loc=prefix_loc,
+            prefix_valid=prefix_valid,
+            trail_ids=trail_ids,
+        )
+        if key is not None:
+            aux = {k: v for k, v in parts.items() if k != "ppt"}
+            size = overhead + sum(arr.nbytes for arr in aux.values())
+            if state.cache_bytes + size <= state.cache_limit_bytes:
+                state.aux_cache[key] = aux
+                state.cache_bytes += size
     # Zero-weight branches must not appear in parts for combine when missing — strip zeros.
     active_parts = {k: parts[k] for k in parts if float(weights.get(k, 0.0)) > 0.0}
     fused = combine(active_parts, weights)

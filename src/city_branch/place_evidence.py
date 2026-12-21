@@ -14,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
+from src.city_branch.distances import chord_rows
+
 FEATURE_VERSION = 2
 
 FEATURE_NAMES = (
@@ -198,7 +200,42 @@ class EvidenceIndex:
     cat_freq: np.ndarray | None = None
     cat_n_poi: np.ndarray | None = None
 
+    # Events are fixed after build/load. Rebuild aggregates after editing them.
+    _columns: tuple | None = field(default=None, init=False, repr=False, compare=False)
+
+    def _event_columns(self):
+        """Materialize event columns once. Visibility remains query-specific."""
+        if self._columns is not None:
+            c, tr = self._columns
+            if len(c["uid"]) == len(self.checkins) and len(tr["uid"]) == len(self.transfers):
+                return c, tr
+
+        def columns(rows, integers, hours):
+            values = {
+                name: np.asarray([getattr(r, name) for r in rows], dtype=np.int64)
+                for name in integers
+            }
+            for name in hours:
+                values[name] = np.asarray([getattr(r, name) for r in rows], dtype=np.float64)
+            values["trail"] = np.asarray([r.trail_id for r in rows], dtype=object)
+            return values
+
+        c = columns(self.checkins, ("uid", "poi", "cat", "t", "dow", "is_end"), ("hour",))
+        tr = columns(self.transfers, ("uid", "src", "dst", "src_cat", "dst_cat", "arrive_time"),
+                     ("depart_hour",))
+        xyz = np.full((len(self.transfers), 3), np.nan, dtype=np.float32)
+        for i, event in enumerate(self.transfers):
+            if event.src_xyz is not None:
+                xyz[i] = event.src_xyz[:3]
+            elif (self.poi_xyz is not None and self.poi_xyz_valid is not None
+                  and 0 <= event.src < self.n_poi and self.poi_xyz_valid[event.src]):
+                xyz[i] = self.poi_xyz[event.src, :3]
+        tr["xyz"] = xyz
+        self._columns = (c, tr)
+        return self._columns
+
     def rebuild_aggregates(self) -> None:
+        self._columns = None
         self.global_pop = np.zeros(self.n_poi, dtype=np.float32)
         self.indeg = np.zeros(self.n_poi, dtype=np.float32)
         self.outdeg = np.zeros(self.n_poi, dtype=np.float32)
@@ -283,240 +320,156 @@ class EvidenceIndex:
         dow = _civil_dow(as_of, self.utc_offset_hours)
         is_weekend = 1.0 if dow >= 5 else 0.0
 
-        vis = self.visible_checkins(uid, as_of, trail_id)
-        vtr = self.visible_transfers(uid, as_of, trail_id)
+        C = self.n_cat_in
+        c, tr = self._event_columns()
 
-        user_visit = np.zeros(V, dtype=np.float32)
-        user_cat = np.zeros(self.n_cat_in, dtype=np.float32)
-        user_arrive = np.zeros(V, dtype=np.float32)
-        user_depart = np.zeros(V, dtype=np.float32)
-        user_direct = np.zeros((V, V), dtype=np.float32)
-        user_ends = np.zeros(V, dtype=np.float32)
+        def visible(table, time_field):
+            mask = table[time_field] <= int(as_of)
+            own = np.flatnonzero(table["uid"] == uid)
+            mask[own] &= table["trail"][own] != str(trail_id)
+            return mask
+
+        def counts(ids, mask, size=V):
+            ok = mask & (ids >= 0) & (ids < size)
+            return np.bincount(ids[ok], minlength=size).astype(np.float32)
+
+        def hour_gaps(hours):
+            delta = np.abs(hours - hour)
+            return np.minimum(delta, 24.0 - delta)
+
+        def minimum_gap(ids, mask, gaps):
+            result = np.full(V, np.nan, dtype=np.float32)
+            np.fmin.at(result, ids[mask], gaps[mask])
+            return result
+
+        # Check-ins use the visit time. Transfers become visible on arrival.
+        vis = visible(c, "t")
+        mine = vis & (c["uid"] == uid)
+        p, cat = c["poi"], c["cat"]
+        valid_p = (p >= 0) & (p < V)
+        own_p = mine & valid_p
+        ends = c["is_end"].astype(bool)
+        visit_gap = hour_gaps(c["hour"])
+        user_visit = counts(p, mine)
+        user_cat = counts(cat, mine, C)
+        gpop = counts(p, vis)
+        cat_freq = counts(cat, vis, C)
+        last_count = counts(p, vis & ends)
         last_visit_t = np.full(V, -1, dtype=np.int64)
-        recent10 = np.zeros(V, dtype=np.float32)
-        recent30 = np.zeros(V, dtype=np.float32)
-        hour_depart_match = np.zeros(V, dtype=np.float32)
-        min_depart_gap = np.full(V, np.nan, dtype=np.float32)
-        min_arrive_gap = np.full(V, np.nan, dtype=np.float32)
-        same_dow = np.zeros(V, dtype=np.float32)
-        visit_soon = np.zeros(V, dtype=np.float32)
+        np.maximum.at(last_visit_t, p[own_p], c["t"][own_p])
+
+        def recent(mask, days):
+            values = np.zeros(V, dtype=np.float32)
+            age = (int(as_of) - c["t"][mask]) / 86400.0
+            # Preserve event order and float32 rounding at each addition.
+            dtype = np.result_type(np.float32(0) + 1.0)
+            np.add.at(values, p[mask], np.exp(-age / days).astype(dtype))
+            return values
+
+        vtr = visible(tr, "arrive_time")
+        personal = vtr & (tr["uid"] == uid)
+        src, dst = tr["src"], tr["dst"]
+        sc, dc = tr["src_cat"], tr["dst_cat"]
+        valid_dst = (dst >= 0) & (dst < V)
+        depart_gap = hour_gaps(tr["depart_hour"])
+        outdeg = counts(src, vtr)
+        # Only the row and column for the current origin are ever read.
+        origin = vtr & (src == last_poi) & (0 <= last_poi < V)
+        reverse = vtr & (dst == last_poi) & (0 <= last_poi < V)
+        category = vtr & (sc == last_cat) & (0 <= last_cat < C)
+
+        # Peers count distinct other users, even when they visited j repeatedly.
         peers = np.zeros(V, dtype=np.float32)
-        last_count = np.zeros(V, dtype=np.float32)
-        depart_hour_g = np.zeros(V, dtype=np.float32)
-        arrive_hour_g = np.zeros(V, dtype=np.float32)
-        direct_g = np.zeros((V, V), dtype=np.float32)
-        from_cat = np.zeros((self.n_cat_in, V), dtype=np.float32)
-        cat_to_cat = np.zeros((self.n_cat_in, self.n_cat_in), dtype=np.float32)
-        poi_to_cat = np.zeros((V, self.n_cat_in), dtype=np.float32)
-        personal_cat_to_cat = np.zeros((self.n_cat_in, self.n_cat_in), dtype=np.float32)
-        personal_origin = 0.0
-        user_hist_size = 0
-
-        gpop = np.zeros(V, dtype=np.float32)
-        indeg = np.zeros(V, dtype=np.float32)
-        outdeg = np.zeros(V, dtype=np.float32)
-        cat_freq = np.zeros(self.n_cat_in, dtype=np.float32)
-
-        for c in vis:
-            if c.uid == uid:
-                user_hist_size += 1
-            if 0 <= c.poi < V:
-                gpop[c.poi] += 1.0
-                if c.uid == uid:
-                    user_visit[c.poi] += 1.0
-                    last_visit_t[c.poi] = max(int(last_visit_t[c.poi]), int(c.t))
-                    age_days = max(0.0, (int(as_of) - int(c.t)) / 86400.0)
-                    recent10[c.poi] += float(np.exp(-age_days / 10.0))
-                    if int(c.dow) == int(dow):
-                        same_dow[c.poi] += 1.0
-                    # directed window: (visit_hour - current_hour) % 24 < 3
-                    if ((float(c.hour) - hour) % 24.0) < 3.0:
-                        visit_soon[c.poi] += 1.0
-                    gap = _hour_gap(c.hour, hour)
-                    prev = min_arrive_gap[c.poi]
-                    if not np.isfinite(prev) or gap < prev:
-                        min_arrive_gap[c.poi] = gap
-                recent30[c.poi] += float(
-                    np.exp(-max(0.0, (int(as_of) - int(c.t)) / 86400.0) / 30.0)
-                )
-                if c.is_end:
-                    last_count[c.poi] += 1.0
-                    if c.uid == uid:
-                        user_ends[c.poi] += 1.0
-            if c.uid == uid and 0 <= c.cat < self.n_cat_in:
-                user_cat[c.cat] += 1.0
-            if 0 <= c.cat < self.n_cat_in:
-                cat_freq[c.cat] += 1.0
-            if _hour_gap(c.hour, hour) <= 2.0 and 0 <= c.poi < V:
-                arrive_hour_g[c.poi] += 1.0
-
-        for tr in vtr:
-            if 0 <= tr.src < V:
-                outdeg[tr.src] += 1.0
-            if 0 <= tr.dst < V:
-                indeg[tr.dst] += 1.0
-            if 0 <= tr.src < V and 0 <= tr.dst < V:
-                direct_g[tr.src, tr.dst] += 1.0
-            if tr.uid == uid:
-                if 0 <= tr.src < V and 0 <= tr.dst < V:
-                    user_direct[tr.src, tr.dst] += 1.0
-                if 0 <= tr.src < V:
-                    user_depart[tr.src] += 1.0
-                if 0 <= tr.dst < V:
-                    user_arrive[tr.dst] += 1.0
-                if 0 <= tr.dst < V and _hour_gap(tr.depart_hour, hour) <= 2.0:
-                    hour_depart_match[tr.dst] += 1.0
-                if 0 <= tr.dst < V:
-                    gap = _hour_gap(tr.depart_hour, hour)
-                    prev = min_depart_gap[tr.dst]
-                    if not np.isfinite(prev) or gap < prev:
-                        min_depart_gap[tr.dst] = gap
-                if 0 <= tr.src_cat < self.n_cat_in and 0 <= tr.dst_cat < self.n_cat_in:
-                    personal_cat_to_cat[tr.src_cat, tr.dst_cat] += 1.0
-            if _hour_gap(tr.depart_hour, hour) <= 2.0 and 0 <= tr.dst < V:
-                depart_hour_g[tr.dst] += 1.0
-            if 0 <= tr.src_cat < self.n_cat_in and 0 <= tr.dst < V:
-                from_cat[tr.src_cat, tr.dst] += 1.0
-            if 0 <= tr.src_cat < self.n_cat_in and 0 <= tr.dst_cat < self.n_cat_in:
-                cat_to_cat[tr.src_cat, tr.dst_cat] += 1.0
-            if 0 <= tr.src < V and 0 <= tr.dst_cat < self.n_cat_in:
-                poi_to_cat[tr.src, tr.dst_cat] += 1.0
-
-        if last_poi >= 0 and 0 <= last_poi < V:
-            personal_origin = float(user_visit[last_poi])
-
-        # peers: other users who visited last_poi and also j (once per user)
         if last_poi >= 0:
-            users_at_origin = {c.uid for c in vis if c.poi == last_poi and c.uid != uid}
-            user_pois: dict[int, set[int]] = defaultdict(set)
-            for c in vis:
-                if c.uid in users_at_origin and 0 <= c.poi < V:
-                    user_pois[c.uid].add(c.poi)
-            for pois in user_pois.values():
-                for j in pois:
-                    peers[j] += 1.0
+            others = np.unique(c["uid"][vis & (p == last_poi) & ~mine])
+            mask = vis & valid_p & np.isin(c["uid"], others)
+            if mask.any():
+                pairs = np.unique(c["uid"][mask] * V + p[mask])
+                peers = np.bincount(pairs % V, minlength=V).astype(np.float32)
 
-        # near: other users' transfers from origins within 1 km of current start
-        near_dest = np.zeros(V, dtype=np.float32)
-        near_hour = np.zeros(V, dtype=np.float32)
+        near = np.zeros_like(vtr)
         if last_xyz is not None:
-            for tr in vtr:
-                if tr.uid == uid or tr.src == last_poi:
-                    continue
-                src_xyz = tr.src_xyz
-                if src_xyz is None and self.poi_xyz is not None and self.poi_xyz_valid is not None:
-                    if 0 <= tr.src < V and self.poi_xyz_valid[tr.src]:
-                        src_xyz = self.poi_xyz[tr.src]
-                if src_xyz is None:
-                    continue
-                if _chord_km(src_xyz, last_xyz) <= 1.0 and 0 <= tr.dst < V:
-                    near_dest[tr.dst] += 1.0
-                    if _hour_gap(tr.depart_hour, hour) <= 2.0:
-                        near_hour[tr.dst] += 1.0
+            eligible = vtr & ~personal & (src != last_poi) & valid_dst
+            near[eligible] = chord_rows(tr["xyz"][eligible], last_xyz, EARTH_RADIUS_KM) <= 1.0
 
-        # prefix hist counts: exclude the last (current) step
-        hist_count = np.zeros(V, dtype=np.float32)
-        hist_steps = steps[:-1] if prefix_len else steps
-        for idx in hist_steps:
-            raw = int(prefix_poi[idx])
-            if raw >= 2:
-                hist_count[raw - 2] += 1.0
+        # Category lookup is a gather per column. Mask invalid input IDs.
+        cj = self.poi_cat if self.poi_cat is not None else np.zeros(V, dtype=np.int64)
+        known = (cj >= 0) & (cj < C)
 
-        user_visit_sum = float(user_visit.sum()) + 1e-6
-        user_cat_sum = float(user_cat.sum()) + 1e-6
-        cat_n_poi = (
-            self.cat_n_poi if self.cat_n_poi is not None else np.ones(self.n_cat_in, dtype=np.float32)
-        )
+        def gather(values):
+            result = np.zeros(V, dtype=np.float32)
+            result[known] = values[cj[known]]
+            return result
 
-        for j in range(V):
-            cj = int(self.poi_cat[j]) if self.poi_cat is not None else 0
-            row = feats[j]
-            # 0..7
-            row[0] = 1.0 if j == last_poi else 0.0
-            row[1] = hist_count[j]
-            row[2] = 1.0 if cj == last_cat and last_cat > 0 and cj > 0 else 0.0
-            row[3] = float(prefix_len)
-            row[4] = 1.0 if last_poi >= 0 else 0.0
-            row[5] = hour
-            row[6] = is_weekend
-            row[7] = float(user_hist_size)
-            # 8..16
-            row[8] = user_visit[j]
-            row[9] = user_visit[j] / user_visit_sum
-            row[10] = user_cat[cj] if 0 <= cj < self.n_cat_in else 0.0
-            row[11] = (user_cat[cj] / user_cat_sum) if 0 <= cj < self.n_cat_in else 0.0
-            row[12] = user_ends[j]
-            row[13] = user_arrive[j]
-            row[14] = user_depart[j]
-            row[15] = user_direct[last_poi, j] if last_poi >= 0 else 0.0
-            row[16] = user_direct[j, last_poi] if last_poi >= 0 else 0.0
-            # 17..23
-            if last_visit_t[j] >= 0:
-                row[17] = (int(as_of) - int(last_visit_t[j])) / 86400.0
-            else:
-                row[17] = np.nan
-            row[18] = recent10[j]
-            row[19] = hour_depart_match[j]
-            row[20] = min_depart_gap[j]
-            row[21] = min_arrive_gap[j]
-            row[22] = same_dow[j]
-            row[23] = visit_soon[j]
-            # 24..28 distances: NaN when missing; identical origin→cand → 0
-            if last_poi >= 0 and j == last_poi:
-                row[24] = 0.0
-            elif (
-                last_xyz is not None
-                and self.poi_xyz is not None
-                and self.poi_xyz_valid is not None
-                and self.poi_xyz_valid[j]
-            ):
-                row[24] = _chord_km(last_xyz, self.poi_xyz[j])
-            else:
-                row[24] = np.nan
-            min_d = np.nan
-            if self.poi_xyz is not None and self.poi_xyz_valid is not None and self.poi_xyz_valid[j]:
-                for i_poi, cnt in enumerate(user_visit):
-                    if cnt <= 0 or not self.poi_xyz_valid[i_poi]:
-                        continue
-                    d = _chord_km(self.poi_xyz[i_poi], self.poi_xyz[j])
-                    if not np.isfinite(min_d) or d < min_d:
-                        min_d = d
-            row[25] = min_d
-            row[26] = near_dest[j]
-            row[27] = near_hour[j]
-            row[28] = peers[j]
-            # 29..36
-            row[29] = gpop[j]
-            row[30] = indeg[j]
-            row[31] = outdeg[j]
-            row[32] = last_count[j]
-            row[33] = (last_count[j] + 0.5) / (gpop[j] + 1.0)
-            row[34] = recent30[j]
-            row[35] = depart_hour_g[j]
-            row[36] = arrive_hour_g[j]
-            # 37..39
-            row[37] = direct_g[last_poi, j] if last_poi >= 0 else 0.0
-            row[38] = direct_g[j, last_poi] if last_poi >= 0 else 0.0
-            row[39] = from_cat[last_cat, j] if 0 <= last_cat < self.n_cat_in else 0.0
-            # 40..49
-            row[40] = cat_freq[cj] if 0 <= cj < self.n_cat_in else 0.0
-            row[41] = cat_n_poi[cj] if 0 <= cj < self.n_cat_in else 0.0
-            row[42] = (cat_freq[cj] / max(cat_n_poi[cj], 1.0)) if 0 <= cj < self.n_cat_in else 0.0
-            row[43] = (
-                cat_to_cat[last_cat, cj]
-                if 0 <= last_cat < self.n_cat_in and 0 <= cj < self.n_cat_in
-                else 0.0
-            )
-            row[44] = poi_to_cat[last_poi, cj] if last_poi >= 0 and 0 <= cj < self.n_cat_in else 0.0
-            row[45] = (gpop[j] + 0.5) / (row[40] + 1.0) if 0 <= cj < self.n_cat_in else 0.0
-            row[46] = outdeg[last_poi] if last_poi >= 0 else 0.0
-            row[47] = gpop[last_poi] if last_poi >= 0 else 0.0
-            row[48] = personal_origin
-            row[49] = (
-                personal_cat_to_cat[last_cat, cj]
-                if 0 <= last_cat < self.n_cat_in and 0 <= cj < self.n_cat_in
-                else 0.0
-            )
+        # 0..16. The current step is excluded from history counts.
+        hist = prefix_poi[steps[:-1]] - 2
+        feats[:, 0] = np.arange(V) == last_poi
+        feats[:, 1] = counts(hist, hist >= 0)
+        feats[:, 2] = (cj == last_cat) & (last_cat > 0)
+        feats[:, 3:8] = [prefix_len, last_poi >= 0, hour, is_weekend, mine.sum()]
+        scalar_dtype = np.result_type(np.float32(0) + 1.0)
+        feats[:, 8] = user_visit
+        feats[:, 9] = user_visit.astype(scalar_dtype) / (float(user_visit.sum()) + 1e-6)
+        feats[:, 10] = gather(user_cat)
+        feats[:, 11] = feats[:, 10].astype(scalar_dtype) / (float(user_cat.sum()) + 1e-6)
+        feats[:, 12] = counts(p, mine & ends)
+        feats[:, 13] = counts(dst, personal)
+        feats[:, 14] = counts(src, personal)
+        feats[:, 15] = counts(dst, origin & personal)
+        feats[:, 16] = counts(src, reverse & personal)
+
+        # 17..23. Unknown visit times and gaps retain NaN.
+        seen = last_visit_t >= 0
+        feats[seen, 17] = (int(as_of) - last_visit_t[seen]) / 86400.0
+        feats[:, 18] = recent(own_p, 10.0)
+        feats[:, 19] = counts(dst, personal & (depart_gap <= 2.0))
+        feats[:, 20] = minimum_gap(dst, personal & valid_dst, depart_gap)
+        feats[:, 21] = minimum_gap(p, own_p, visit_gap)
+        feats[:, 22] = counts(p, mine & (c["dow"] == dow))
+        feats[:, 23] = counts(p, mine & (((c["hour"] - hour) % 24.0) < 3.0))
+
+        # 24..28. Stream over distinct visible visits, not every vocabulary ID.
+        # Each iteration works on all valid candidates with O(V) scratch space.
+        if self.poi_xyz is not None and self.poi_xyz_valid is not None:
+            valid = self.poi_xyz_valid
+            xyz = self.poi_xyz[valid]
+            if last_xyz is not None:
+                feats[valid, 24] = chord_rows(last_xyz, xyz, EARTH_RADIUS_KM)
+            visited = np.flatnonzero((user_visit > 0) & valid)
+            if visited.size:
+                best = np.full(len(xyz), np.inf, dtype=np.float64)
+                for i in visited:
+                    np.minimum(best, chord_rows(self.poi_xyz[i], xyz, EARTH_RADIUS_KM), out=best)
+                feats[valid, 25] = best
+        if 0 <= last_poi < V:
+            feats[last_poi, 24] = 0.0
+        feats[:, 26] = counts(dst, near)
+        feats[:, 27] = counts(dst, near & (depart_gap <= 2.0))
+        feats[:, 28] = peers
+
+        # 29..49. Keep the static category denominator used at tree fit time.
+        feats[:, 29] = gpop
+        feats[:, 30] = counts(dst, vtr)
+        feats[:, 31] = outdeg
+        feats[:, 32] = last_count
+        feats[:, 33] = (last_count.astype(scalar_dtype) + 0.5) / (gpop.astype(scalar_dtype) + 1.0)
+        feats[:, 34] = recent(vis & valid_p, 30.0)
+        feats[:, 35] = counts(dst, vtr & (depart_gap <= 2.0))
+        feats[:, 36] = counts(p, vis & (visit_gap <= 2.0))
+        feats[:, 37] = counts(dst, origin)
+        feats[:, 38] = counts(src, reverse)
+        feats[:, 39] = counts(dst, category)
+        feats[:, 40] = gather(cat_freq)
+        feats[:, 41] = gather(self.cat_n_poi if self.cat_n_poi is not None else np.ones(C))
+        feats[:, 42] = feats[:, 40] / np.maximum(feats[:, 41], 1.0)
+        feats[:, 43] = gather(counts(dc, category, C))
+        feats[:, 44] = gather(counts(dc, origin, C))
+        ratio = (gpop.astype(scalar_dtype) + 0.5) / (feats[:, 40].astype(scalar_dtype) + 1.0)
+        feats[:, 45] = np.where(known, ratio, 0.0)
+        feats[:, 46:49] = 0.0
+        if 0 <= last_poi < V:
+            feats[:, 46:49] = [outdeg[last_poi], gpop[last_poi], user_visit[last_poi]]
+        feats[:, 49] = gather(counts(dc, category & personal, C))
         return feats
 
 
@@ -709,8 +662,11 @@ def save_evidence_meta(index: EvidenceIndex, path: Path) -> None:
 
 
 def load_evidence_meta(path: Path, *, require_version: int | None = FEATURE_VERSION) -> EvidenceIndex:
-    blob = np.load(Path(path), allow_pickle=True)
-    ver = int(blob["feature_version"]) if "feature_version" in blob.files else 1
+    # NpzFile.__getitem__ decompresses the entire column on every access.
+    # Read each column once before rebuilding the event objects below.
+    with np.load(Path(path), allow_pickle=True) as archive:
+        blob = {name: archive[name] for name in archive.files}
+    ver = int(blob["feature_version"]) if "feature_version" in blob else 1
     if require_version is not None and ver != int(require_version):
         raise ValueError(
             f"evidence feature_version={ver} incompatible with required {require_version}; refit tree+evidence"
@@ -732,8 +688,8 @@ def load_evidence_meta(path: Path, *, require_version: int | None = FEATURE_VERS
     trails = blob["c_trail"].tolist()
     xyz = blob["c_xyz"]
     valid = blob["c_xyz_valid"]
-    is_start = blob["c_is_start"] if "c_is_start" in blob.files else np.zeros(len(trails), dtype=np.bool_)
-    is_end = blob["c_is_end"] if "c_is_end" in blob.files else np.zeros(len(trails), dtype=np.bool_)
+    is_start = blob["c_is_start"] if "c_is_start" in blob else np.zeros(len(trails), dtype=np.bool_)
+    is_end = blob["c_is_end"] if "c_is_end" in blob else np.zeros(len(trails), dtype=np.bool_)
     for i in range(len(trails)):
         idx.checkins.append(
             Checkin(
@@ -749,7 +705,7 @@ def load_evidence_meta(path: Path, *, require_version: int | None = FEATURE_VERS
                 is_end=bool(is_end[i]),
             )
         )
-    if "t_uid" in blob.files:
+    if "t_uid" in blob:
         t_trails = blob["t_trail"].tolist()
         for i in range(len(t_trails)):
             src = int(blob["t_src"][i])
