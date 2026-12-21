@@ -14,10 +14,13 @@ import json
 import sys
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.city_branch.causal import validate_history
 from src.city_branch.fusion import fit_city_branch
 from src.config import load_config
 from src.data.massive_steps import load_examples, load_vocab
@@ -32,9 +35,9 @@ def main() -> int:
         help="city name (tokyo/beijing presets; any city ok with --config for utc offset)",
     )
     ap.add_argument("--out", default=None, help="output dir (default: <data>/city_branch)")
-    ap.add_argument("--depart", action="store_true", help="fit Depart classifier")
+    ap.add_argument("--depart", action="store_true", help="index training visits for chronological Depart updates")
     ap.add_argument("--tree", action="store_true", help="fit LightGBM tree")
-    ap.add_argument("--pref", action="store_true", help="fit user preference M")
+    ap.add_argument("--pref", action="store_true", help="index training visits for as-of preference lookup")
     ap.add_argument("--all", action="store_true", help="fit depart+tree+pref (Unified four-way)")
     ap.add_argument("--weights", default=None, help="fusion YAML; fit branches with weight>0")
     ap.add_argument("--ppt-scale", type=float, default=0.5)
@@ -66,6 +69,10 @@ def main() -> int:
             args.depart = args.tree = args.pref = True
 
     data_dir = Path(args.data)
+    needs_visits = args.depart or args.pref or (weights and (weights["depart"] or weights["pref"]))
+    prepared_cfg = data_dir / "config.yaml"
+    if needs_visits and prepared_cfg.is_file():
+        validate_history(yaml.safe_load(prepared_cfg.read_text(encoding="utf-8")) or {})
     vocab = load_vocab(data_dir / "vocab.json")
     examples = load_examples(data_dir / "examples.pt", vocab.fingerprint())
     train = examples.get("train", [])
@@ -76,13 +83,15 @@ def main() -> int:
     utc = float(utc_defaults.get(args.city, 0.0))
     if args.config:
         cfg = load_config(args.config)
+        if needs_visits:
+            validate_history(cfg)
         utc = float(cfg.get("utc_offset_hours", utc))
     elif args.city not in utc_defaults:
         raise SystemExit(f"--config required for city={args.city} (need utc_offset_hours)")
 
     signals = data_dir / "signals_train.npz"
     signals_path = signals if signals.is_file() else None
-    if signals_path is None:
+    if signals_path is None and (args.tree or (weights and weights["tree"])):
         print(f"warning: missing {signals}; tree place table will be empty", flush=True)
 
     out = Path(args.out) if args.out else data_dir / "city_branch"
@@ -107,9 +116,9 @@ def main() -> int:
     report = {
         "out": str(out),
         "city": state.city,
-        "use_depart": state.use_depart,
-        "use_tree": state.use_tree,
-        "use_pref": state.use_pref,
+        "use_depart": state.meta.get("use_depart", state.use_depart),
+        "use_tree": state.meta.get("use_tree", state.use_tree),
+        "use_pref": state.meta.get("use_pref", state.use_pref),
         "meta": state.meta,
         "n_train": len(train),
         "n_poi": vocab.n_poi,

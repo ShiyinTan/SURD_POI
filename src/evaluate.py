@@ -169,6 +169,7 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device, city_branch=
         empty = ranking_metrics(torch.zeros(0), ks)
         timing = {"samples_per_s": 0.0, "latency_p50": 0.0, "latency_p95": 0.0, "n": 0}
         return empty, {}, timing, 0.0
+    from src.city_branch.causal import CausalDepart
     from src.city_branch.fusion import city_branch_enabled
     from src.city_branch.runtime import apply_city_branch
 
@@ -179,6 +180,8 @@ def run_ranking(model, examples, poi_counts, head_min, cfg, device, city_branch=
     latencies = []
     started = time.perf_counter()
     seen = 0
+    if model_forward and use_branch and isinstance(city_branch.depart, CausalDepart):
+        city_branch.depart.plan(examples)
     for batch in iter_batches(examples, int(cfg["batch_size"]), cfg["city"]):
         # Batch.to replaces tensor attributes. A shallow copy retains the CPU
         # inputs for the city branches without another device synchronization.

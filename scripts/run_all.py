@@ -545,6 +545,21 @@ def _write_json(path, payload):
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def can_resume_report(previous):
+    """Do not let --resume pass off a static Depart/Pref run as a new result."""
+    if previous.get("status") != "ok":
+        return False
+    for split in ("validation", "test"):
+        result = previous.get(split) or {}
+        weights = result.get("fusion_weights") or {}
+        if weights.get("depart", 0) > 0 or weights.get("pref", 0) > 0:
+            from src.city_branch.causal import TIME_POLICY
+
+            if result.get("city_branch_time_policy") != TIME_POLICY:
+                return False
+    return True
+
+
 def run_city(city_name, config_path, out_dir, gpu, synthetic=False, epochs=None, max_steps=None, reprepare=False):
     """Prepare if needed, train, then score validation and test. Writes run.json."""
     from src.config import load_config
@@ -786,7 +801,7 @@ def _run_bucket(
                     previous = json.loads(run_path.read_text(encoding="utf-8"))
                 except json.JSONDecodeError:
                     previous = {}
-                if previous.get("status") == "ok":
+                if can_resume_report(previous):
                     city_log(city.name, setting, gpu, f"gpu {gpu} skip {city.name}")
                     continue
             city_dir.mkdir(parents=True, exist_ok=True)

@@ -31,24 +31,37 @@ if [[ ! -f "$SRC_PREP/vocab.json" ]]; then
   exit 1
 fi
 
-if [[ ! -f "$SRC_PREP/city_branch/meta.json" ]]; then
-  echo "fitting Bandung city_branch (depart+tree+pref) under $SRC_PREP/city_branch ..."
-  # Bandung has ~22k POIs / 74k train rows; cap trails so FV2 tree fit finishes
-  # before GPU packing (uncapped fit can run >10min with no output).
+# Old prepared directories can have meta.json but still hold static tables.
+# Refresh only Depart/Pref when the expensive fitted Tree is already present.
+ensure_bandung_branches() {
+  local data="$1" log="$2" branch="$1/city_branch"
+  local flags=(--all)
+  if [[ -s "$branch/meta.json" && -s "$branch/tree.txt" && -s "$branch/evidence.npz" ]]; then
+    if [[ -s "$branch/depart.npz" && -s "$branch/preference.npz" ]] && \
+       python3 - "$branch/meta.json" <<'PYMETA'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    meta = json.load(f)
+sys.exit(0 if all(meta.get(k, {}).get("time_policy") == "train_as_of_v1"
+                  for k in ("depart_fit", "pref_fit")) else 1)
+PYMETA
+    then
+      return 0
+    fi
+    flags=(--depart --pref)
+  fi
+  echo "fitting Bandung city_branch under $branch (${flags[*]}) ..."
   python3 -u scripts/fit_city_branch.py \
-    --data "$SRC_PREP" \
+    --data "$data" \
     --city bandung \
-    --all \
+    "${flags[@]}" \
     --seed 0 \
     --max-trails "${CITY_BRANCH_MAX_TRAILS:-20000}" \
     --config configs/bandung/bandung-t599-timed.yaml \
-    >"$OUT_ROOT/logs/fit_city_branch.log" 2>&1
-fi
+    >"$log" 2>&1
+}
 
-if [[ ! -f "$SRC_PREP/city_branch/meta.json" ]]; then
-  echo "city_branch fit failed; see $OUT_ROOT/logs/fit_city_branch.log" >&2
-  exit 1
-fi
+ensure_bandung_branches "$SRC_PREP" "$OUT_ROOT/logs/fit_city_branch.log"
 
 idx=0
 for setting in "${SETTINGS[@]}"; do
@@ -57,11 +70,14 @@ for setting in "${SETTINGS[@]}"; do
   mkdir -p "$dest"
   if [[ ! -f "$dest/prepared/vocab.json" ]]; then
     mkdir -p "$dest/prepared"
-    rsync -a --delete --exclude checkpoints "$SRC_PREP/" "$dest/prepared/"
+    rsync -a --delete --exclude checkpoints --exclude preference.npy "$SRC_PREP/" "$dest/prepared/"
   fi
-  if [[ ! -f "$dest/prepared/city_branch/meta.json" ]]; then
-    rsync -a "$SRC_PREP/city_branch/" "$dest/prepared/city_branch/"
+  if [[ ! -f "$dest/prepared/city_branch/meta.json" ]] &&
+     cmp -s "$SRC_PREP/vocab.json" "$dest/prepared/vocab.json" &&
+     cmp -s "$SRC_PREP/examples.pt" "$dest/prepared/examples.pt"; then
+    rsync -a --exclude preference.npy "$SRC_PREP/city_branch/" "$dest/prepared/city_branch/"
   fi
+  ensure_bandung_branches "$dest/prepared" "$OUT_ROOT/logs/fit_${setting}.log"
   CUDA_VISIBLE_DEVICES=$gpu \
     python3 -u scripts/run_all.py \
       --cities bandung \
