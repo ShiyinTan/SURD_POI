@@ -17,3 +17,6 @@ results/scheduler/**
 results/**/.ipynb_checkpoints/
 results/**/_archive/
 logs/
+
+# Local build of the optional chronological event index
+src/city_branch/_global_stream*.so
