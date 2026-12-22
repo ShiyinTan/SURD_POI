@@ -462,6 +462,9 @@ def parse_options(argv=None, evaluation=False, *, default_config=DEFAULT_CONFIG)
             p.error("stat_set must be all, first7, or new")
         if float(cfg.get("weight_decay", 0.0) or 0.0) < 0:
             p.error("weight_decay must be non-negative")
+        joint_lr = cfg.get("joint_controller_lr")
+        if joint_lr is not None and float(joint_lr) <= 0:
+            p.error("joint_controller_lr must be positive when set")
     elif cfg["history"] != "all_target":
         p.error("expected all_target")
     if cfg["model"] in TREE_MODES:

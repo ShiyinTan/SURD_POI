@@ -68,11 +68,17 @@ def optimizer(model, cfg):
     decay = float(cfg.get("weight_decay", 0.0) or 0.0)
     if not isinstance(model, PPT17):
         return torch.optim.Adam(model.parameters(), lr=cfg["lr"], weight_decay=decay)
+    ctrl_lr = cfg.get("joint_controller_lr")
+    if ctrl_lr is None:
+        ctrl_lr = cfg["lr"]
     return torch.optim.Adam(
         [
             {"params": [p for p in model.net.parameters() if p.requires_grad]},
             {"params": [model.base, model.log_gain], "lr": cfg["stat_lr"]},
-            {"params": list(model.controller.parameters()) if model.controller else []},
+            {
+                "params": list(model.controller.parameters()) if model.controller else [],
+                "lr": float(ctrl_lr),
+            },
         ],
         lr=cfg["lr"],
         weight_decay=decay,

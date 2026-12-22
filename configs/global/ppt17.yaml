@@ -35,3 +35,5 @@ controller_epochs: 2
 surd_route: both
 stat_set: all
 weight_decay: 0.0
+# null keeps the controller on the backbone lr during end-to-end Dynamic training.
+joint_controller_lr: null
