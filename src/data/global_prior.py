@@ -109,9 +109,9 @@ def priors(a, include_all, start=256):
         start = (end * 3 + 1) // 2
 
 
-def save_priors(a, path):
+def save_priors(a, path, scopes=("all", "train")):
     path = Path(path)
-    for scope in ("all", "train"):
+    for scope in scopes:
         table = list(priors(a, scope == "all"))
         np.savez(
             path / f"{scope}_prior.npz",

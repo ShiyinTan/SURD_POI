@@ -1,0 +1,13 @@
+# Frozen model. From the repository root, optionally override --cities beijing.
+device: cuda:0          # refuse silent fallback. --device cpu for the reference scorer
+chunk_rows: 8192        # candidate rows on GPU, reduce on OOM
+batch_size: 1024        # queries per CPU retrieval batch
+cities: null            # all 15 cities in configs/global_revisions.json
+modes: [all_target]     # all splits, strictly before target time
+raw: replay_data        # use --raw /path/to/parquet to override
+models: SURD_POI_GlobalHistory/models
+base: SURD_POI_GlobalHistory/base
+frozen: configs/global/fusion.json  # archived val-selected and exploratory test-selected weights
+reference: SURD_POI_GlobalHistory/metrics.csv
+online: false
+tune_test: false        # apply saved parameters, do not fit them again

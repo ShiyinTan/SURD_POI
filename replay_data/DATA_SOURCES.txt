@@ -1,0 +1,17 @@
+Massive-STEPS, CRUISEResearchGroup, Hugging Face dataset cards: Apache-2.0 (see LICENSE-Apache-2.0.txt).
+Only Beijing is included. Beijing changes for replay: selected seven columns only, removed schema metadata, renamed files, recompressed with zstd. No row changes. Other cities are fetched directly from their original dataset at the pinned revisions.
+bandung  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Bandung/tree/4cc5860d5a7008d9c49e3cdfc26d9e85278382a9/tabular
+beijing  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Beijing/tree/8007a700bcd0cde0b555f5bb268df1bf1df572df/tabular
+istanbul  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Istanbul/tree/3f6dcb0064c2f60b56cf1fccb8f60934c1d9f089/tabular
+jakarta  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Jakarta/tree/d6cca56a3c4c2c4387d580f25e5215961865a053/tabular
+kuwait-city  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Kuwait-City/tree/c61390cd83e906ad04e8de4a1cf17840c704b9b7/tabular
+melbourne  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Melbourne/tree/b9bd60f0df56fd046667764854c58ffb48357cf6/tabular
+moscow  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Moscow/tree/ccb3378a9a1e9b11d5be96c1c1558ebb103fcd04/tabular
+new-york  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-New-York/tree/1e6af440a88ee54c83b1e30930290699e194a726/tabular
+palembang  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Palembang/tree/07fb6d9a99d61f42daa5985aaccf13b6f45727fe/tabular
+petaling-jaya  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Petaling-Jaya/tree/65fafc40b15edd4cf1a040e5b749c5446928cca1/tabular
+sao-paulo  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Sao-Paulo/tree/90d88fa5b5612211eb0993409bfc275a917a8120/tabular
+shanghai  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Shanghai/tree/89ae4832211302920c4b1712ec2e3b563e82b518/tabular
+sydney  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Sydney/tree/08035bf250acf64272796fed3a805b2da35bc615/tabular
+tangerang  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Tangerang/tree/07250ea721d71bb2ea80de10fc1d683a91533355/tabular
+tokyo  https://huggingface.co/datasets/CRUISEResearchGroup/Massive-STEPS-Tokyo/tree/aec2047f59af7f1a2e23ccda43900fde1b4b1c82/tabular
