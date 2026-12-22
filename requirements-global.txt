@@ -1,0 +1,4 @@
+-r requirements.txt
+pybind11>=2.11
+pandas>=2.0
+pyarrow>=14
