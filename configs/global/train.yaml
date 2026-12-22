@@ -1,0 +1,27 @@
+# Reference fit from raw Massive-STEPS, no pretrained model or previous ballots.
+# Keep all 15 cities for the reference. Training on one city fits a different model.
+device: cpu             # scoring. Override with --device cuda:0 for torch traversal
+train_device: cpu       # native learner. --train-device cuda:0 requires CUDA LightGBM
+batch_size: 1024
+chunk_rows: 8192
+cities: null
+modes: [all_target]
+raw: replay_data
+models: null
+base: null
+online: false
+tune_test: false
+training:
+  limit: 1500           # maximum sampled Train terminals per city
+  sample_seed: 0
+  trees: 120
+  learning_rate: 0.08
+  num_leaves: 15
+  max_bin: 63
+  min_data_in_leaf: 35
+  min_sum_hessian_in_leaf: 3.0
+  max_delta_step: 3.0
+  lambda_l2: 1.0
+  feature_fraction: 0.85
+  num_threads: 1
+  seed: 0

@@ -1,0 +1,5 @@
+# Keep frozen model bytes and archived rankings intact on all checkouts.
+SURD_POI_GlobalHistory/models/*.txt binary
+SURD_POI_GlobalHistory/base/*.npz binary
+SURD_POI_GlobalHistory/metrics.csv binary
+replay_data/*.parquet binary

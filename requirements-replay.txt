@@ -1,0 +1,8 @@
+# Python 3.12. Install the CPU or cu126 PyTorch wheel separately (scripts/setup_replay.sh).
+numpy==2.3.5
+scipy==1.17.0
+pandas==2.2.3
+pyarrow==27.0.0
+PyYAML==6.0.3
+lightgbm==4.7.0
+pybind11==3.1.0

@@ -24,11 +24,13 @@ def schedule(a, q, mode):
     return before, order
 
 
-def training_queries(a, limit=1500):
+def training_queries(a, limit=1500, sample_seed=0):
     q = a["q"]
     train = q[a["part"][q] == 0]
     if limit and len(train) > limit:
-        train = train[np.sort(np.random.default_rng(0).choice(len(train), limit, replace=False))]
+        train = train[
+            np.sort(np.random.default_rng(sample_seed).choice(len(train), limit, replace=False))
+        ]
     return train
 
 
@@ -59,8 +61,8 @@ def batches(a, path, q, mode, batch_size=512):
         yield r, ids, g, np.column_stack((x, extra))
 
 
-def learning_rows(a, path, mode, limit):
-    q = training_queries(a, limit)
+def learning_rows(a, path, mode, limit, sample_seed=0):
+    q = training_queries(a, limit, sample_seed)
     xs, gs, ys = [], [], []
     for r, ids, g, x in batches(a, path, q, mode):
         label = ids == np.repeat(a["p"][q[r]], g)
@@ -72,7 +74,24 @@ def learning_rows(a, path, mode, limit):
     return tuple(map(np.concatenate, (xs, gs, ys)))
 
 
-def fit(x, g, y, trees=120):
+TRAIN_DEFAULTS = dict(
+    limit=1500,
+    sample_seed=0,
+    trees=120,
+    learning_rate=0.08,
+    num_leaves=15,
+    max_bin=63,
+    min_data_in_leaf=35,
+    min_sum_hessian_in_leaf=3.0,
+    max_delta_step=3.0,
+    lambda_l2=1.0,
+    feature_fraction=0.85,
+    num_threads=1,
+    seed=0,
+)
+
+
+def fit(x, g, y, trees=120, train_device="cpu", **options):
     import lightgbm as lgb
 
     start = g.cumsum() - g
@@ -84,21 +103,14 @@ def fit(x, g, y, trees=120):
         prob = z / np.repeat(np.add.reduceat(z, start), g)
         return prob - y, np.maximum(prob * (1 - prob), 1e-6)
 
-    params = dict(
-        objective=objective,
-        learning_rate=0.08,
-        num_leaves=15,
-        max_bin=63,
-        min_data_in_leaf=35,
-        min_sum_hessian_in_leaf=3.0,
-        max_delta_step=3.0,
-        lambda_l2=1.0,
-        feature_fraction=0.85,
-        num_threads=1,
-        force_col_wise=True,
-        verbosity=-1,
-        seed=0,
-    )
+    params = {k: v for k, v in TRAIN_DEFAULTS.items() if k not in ("trees", "limit", "sample_seed")}
+    if set(options) - set(params):
+        raise ValueError(f"unknown training keys: {set(options)-set(params)}")
+    params.update(options, objective=objective, verbosity=-1)
+    if train_device == "cpu":
+        params["force_col_wise"] = True
+    else:
+        params.update(device_type="cuda", gpu_device_id=int(train_device.split(":")[1]))
     return lgb.train(params, lgb.Dataset(x, label=y, feature_name=NAMES), num_boost_round=trees)
 
 
@@ -107,7 +119,7 @@ def read_events(path):
         return dict(f)
 
 
-def train(cache, models, cities, mode, limit=1500):
+def train(cache, models, cities, mode, limit=1500, sample_seed=0, **options):
     # One training set per scope and time policy. No val or test labels used
     # as optimization targets. Earlier held-out observations are valid history.
     xs, gs, ys = [], [], []
@@ -115,8 +127,8 @@ def train(cache, models, cities, mode, limit=1500):
     for city in cities:
         path = Path(cache) / city
         a = read_events(path)
-        x, g, y = learning_rows(a, path, mode, limit)
-        counts[city] = [len(training_queries(a, limit)), len(g), len(x)]
+        x, g, y = learning_rows(a, path, mode, limit, sample_seed)
+        counts[city] = [len(training_queries(a, limit, sample_seed)), len(g), len(x)]
         print(mode, city, counts[city], flush=True)
         xs.append(x)
         gs.append(g)
@@ -124,7 +136,7 @@ def train(cache, models, cities, mode, limit=1500):
         del a, x, g, y
     x = np.concatenate(xs)
     del xs
-    model = fit(x, np.concatenate(gs), np.concatenate(ys))
+    model = fit(x, np.concatenate(gs), np.concatenate(ys), **options)
     models = Path(models)
     models.mkdir(parents=True, exist_ok=True)
     model.save_model(str(models / f"{mode}.txt"))
@@ -158,7 +170,18 @@ def topk(ids, g, z, k=12):
     return p, scores
 
 
-def evaluate(cache, models, out, city, mode, compare_fixed=True):
+def evaluate(
+    cache,
+    models,
+    out,
+    city,
+    mode,
+    compare_fixed=True,
+    *,
+    device="cpu",
+    chunk_rows=8192,
+    batch_size=1024,
+):
     import lightgbm as lgb
 
     path = Path(cache) / city
@@ -172,12 +195,20 @@ def evaluate(cache, models, out, city, mode, compare_fixed=True):
     forest = {k: lgb.Booster(model_file=str(Path(models) / f"{k}.txt")) for k in names}
     if any(tree.feature_name() != NAMES for tree in forest.values()):
         raise ValueError("model mismatch")
+    if device != "cpu":
+        from src.city_branch.global_device import TorchForest
+
+        forest = {k: TorchForest(tree, device, chunk_rows) for k, tree in forest.items()}
     saved = {k: (np.empty((len(q), 12), "i"), np.empty((len(q), 12), "f")) for k in names}
     covered, seen = np.zeros((2, len(q)), bool)
     sizes = np.zeros(len(q), "i")
-    for r, ids, g, x in batches(a, path, q, mode, 1024):
+    for r, ids, g, x in batches(a, path, q, mode, batch_size):
         for key, model in forest.items():
-            z = model.predict(x, raw_score=True, num_threads=1)
+            z = (
+                model.predict(x, raw_score=True, num_threads=1)
+                if device == "cpu"
+                else model.predict(x)
+            )
             saved[key][0][r], saved[key][1][r] = topk(ids, g, z)
         # Only diagnostics use labels. Candidate retrieval and sorting are complete.
         same = ids == np.repeat(y[r], g)

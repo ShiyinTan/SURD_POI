@@ -66,7 +66,7 @@ class Ballot:
         return dict(first=first, rest=max(GRID, key=rest_quality))
 
 
-def blend(folder, base, tune_test=False):
+def blend(folder, base, tune_test=False, frozen=None):
     folder = Path(folder)
     data = {}
     for split in ("validation", "test"):
@@ -83,9 +83,21 @@ def blend(folder, base, tune_test=False):
         return Ballot(pred, d["top"], d["scores"]), pred
 
     report = {}
-    for sel in (["val", "test"] if tune_test else ["val"]):
+    if frozen is not None and tune_test:
+        raise ValueError("choose either frozen weights or tuning")
+    selections = frozen if frozen is not None else (["val", "test"] if tune_test else ["val"])
+    if not selections or set(selections) - {"val", "test"}:
+        raise ValueError("expected val and/or test fusion parameters")
+    for sel in selections:
         split = "validation" if sel == "val" else "test"
-        params = ballots(split, sel)[0].fit(data[split]["y"])
+        if frozen is not None:
+            params = frozen[sel]
+            if set(params) != {"first", "rest"} or any(
+                tuple(v) not in GRID for v in params.values()
+            ):
+                raise ValueError("invalid frozen weights")
+        else:
+            params = ballots(split, sel)[0].fit(data[split]["y"])
         ballot, pred = ballots("test", sel)
         top = ballot.top(params)
         y = data["test"]["y"]

@@ -20,3 +20,8 @@ logs/
 
 # Local build of the optional chronological event index
 src/city_branch/_global_stream*.so
+
+# Local replay data, archived rankings, and isolated environments
+/.venv-replay-*/
+/replay_data/*.parquet
+!/replay_data/tab_beijing_*.parquet

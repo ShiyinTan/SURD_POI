@@ -1,0 +1,17 @@
+{
+  "bandung": {"val": {"first": [0.8, 1.0], "rest": [0.8, 1.0]}, "test": {"first": [0.6, 0.5], "rest": [0.7, 1.0]}},
+  "beijing": {"val": {"first": [0.0, 0.5], "rest": [0.5, 1.0]}, "test": {"first": [0.0, 0.5], "rest": [0.8, 1.0]}},
+  "istanbul": {"val": {"first": [0.7, 0.5], "rest": [0.8, 1.0]}, "test": {"first": [0.6, 0.5], "rest": [0.7, 1.0]}},
+  "jakarta": {"val": {"first": [0.9, 1.0], "rest": [0.9, 1.0]}, "test": {"first": [0.7, 0.5], "rest": [0.8, 1.0]}},
+  "kuwait-city": {"val": {"first": [0.7, 1.0], "rest": [0.8, 1.0]}, "test": {"first": [0.7, 1.0], "rest": [0.8, 1.0]}},
+  "melbourne": {"val": {"first": [0.8, 1.0], "rest": [0.7, 2.0]}, "test": {"first": [0.6, 0.5], "rest": [0.8, 1.0]}},
+  "moscow": {"val": {"first": [0.8, 1.0], "rest": [0.8, 1.0]}, "test": {"first": [0.7, 0.5], "rest": [0.8, 1.0]}},
+  "new-york": {"val": {"first": [0.8, 0.5], "rest": [0.9, 1.0]}, "test": {"first": [0.8, 0.5], "rest": [0.8, 1.0]}},
+  "palembang": {"val": {"first": [0.7, 1.0], "rest": [0.4, 0.5]}, "test": {"first": [0.5, 1.0], "rest": [0.5, 1.0]}},
+  "petaling-jaya": {"val": {"first": [0.7, 1.0], "rest": [0.8, 1.0]}, "test": {"first": [0.8, 1.0], "rest": [0.8, 1.0]}},
+  "sao-paulo": {"val": {"first": [0.8, 1.0], "rest": [0.8, 1.0]}, "test": {"first": [0.8, 0.5], "rest": [0.8, 1.0]}},
+  "shanghai": {"val": {"first": [1.0, 0.5], "rest": [0.7, 2.0]}, "test": {"first": [0.8, 2.0], "rest": [0.6, 0.5]}},
+  "sydney": {"val": {"first": [0.5, 1.0], "rest": [0.3, 0.5]}, "test": {"first": [0.4, 1.0], "rest": [0.6, 0.5]}},
+  "tangerang": {"val": {"first": [0.7, 0.5], "rest": [0.7, 1.0]}, "test": {"first": [0.6, 0.5], "rest": [0.9, 0.5]}},
+  "tokyo": {"val": {"first": [0.5, 0.5], "rest": [0.5, 0.5]}, "test": {"first": [0.0, 0.5], "rest": [0.7, 1.0]}}
+}
