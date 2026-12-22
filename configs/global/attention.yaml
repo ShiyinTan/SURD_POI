@@ -1,0 +1,23 @@
+# Optional shortlist mode. Explicitly pass this file using --config.
+# One frozen all_target LightGBM model, one neural reranker, one device.
+model: surd_xattn_lightgbm
+history: all_target
+protocol: sthgcn
+remove_unseen_user_poi: true
+device: auto                  # cuda:0 when available. Explicit cuda:N never falls back.
+cities: null                  # all 15. Override with --cities beijing bandung
+raw: replay_data
+fetch_missing: true           # only in the bundled replay_data directory
+tree: SURD_POI_GlobalHistory/models/all_target.txt
+cache: artifacts/attention_cache
+seed: 0
+candidates: 32               # maximum number of visible POIs reranked per query
+train_limit: 0               # all eligible Train terminals. 8192 = earlier sampled experiment
+fast_xattn: true
+epochs: 8                    # validation selects the best epoch and scale
+batch_size: 128
+eval_batch_size: 256
+lr: 0.002
+lambda_surd: 0.1
+residual_l2: 0.02
+scales: [0.1, 0.25, 0.5, 1.0, 1.5]  # epoch and scale selected on validation only

@@ -29,7 +29,7 @@ def information(y, state, support, alpha):
     return result
 
 
-def compact_prior(y, codes, n, cfg):
+def compact_prior(y, codes, n, cfg, *, return_global=False):
     """Return teacher times weight. Columns match src.data.surd.allocate_26."""
     support = np.bincount(y, minlength=n)
     cols = []
@@ -66,4 +66,5 @@ def compact_prior(y, codes, n, cfg):
     weight = shrink * info[:, -1] / (info[:, -1] + cfg["kappa_I"])
     raw = atoms / np.where(ok, total, 1)[:, None]
     teacher = shrink[:, None] * raw + (1 - shrink[:, None]) * avg
-    return (teacher * (weight * ok)[:, None]).astype(np.float32)
+    weighted = (teacher * (weight * ok)[:, None]).astype(np.float32)
+    return (weighted, avg.astype(np.float32)) if return_global else weighted

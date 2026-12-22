@@ -1,6 +1,7 @@
-"""Train the full-vocabulary scorer and keep one improving checkpoint.
+"""Train PPT-17 Dynamic by default. With --data, use the prepared full-vocabulary scorer.
 
-The checkpoint split defaults to test Acc@1 (select_by: test, select_metric: recall@1).
+The default trainer selects on validation. The following details concern --data only.
+Prepared profiles default to test Acc@1 (select_by: test, select_metric: recall@1).
 Validation metrics are still logged every epoch. Early stopping tracks the same metric.
 checkpoints/best.pt is written only when the tracked metric improves.
 checkpoints/last.pt is not kept.
@@ -14,11 +15,20 @@ import json
 import sys
 from pathlib import Path
 
-import torch
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+# Prepared --data directories and their full-vocabulary checkpoints retain
+# the original interface. Import the shared trainer before torch initializes.
+if __name__ == "__main__" and not any(arg.split("=", 1)[0] == "--data" for arg in sys.argv[1:]):
+    from scripts.train_route_attention import main as experiment_main, DYNAMIC_CONFIG
+
+    experiment_main(default_config=DYNAMIC_CONFIG)
+    raise SystemExit(0)
+
+import torch
 
 from src.config import load_config, set_seed
 from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS, collate_prefixes, iter_batches

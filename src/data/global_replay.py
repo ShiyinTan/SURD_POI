@@ -105,12 +105,13 @@ def ledger(city, frames):
     return output
 
 
-def prepare(city, out, raw=None):
+def prepare(city, out, raw=None, *, verbose=True):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     a = ledger(city, read_city(city, raw))
     np.savez(out / "events.npz", **a)
-    print(city, len(a["p"]), np.bincount(a["part"][a["q"]], minlength=3), flush=True)
+    if verbose:
+        print(city, len(a["p"]), np.bincount(a["part"][a["q"]], minlength=3), flush=True)
     return a
 
 

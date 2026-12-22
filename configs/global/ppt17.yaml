@@ -1,0 +1,30 @@
+# Full PPT-17 with optional tree comparison.
+model: ppt17_dynamic
+history: train_isolated
+protocol: sthgcn
+remove_unseen_user_poi: true
+device: auto
+cities: null
+raw: replay_data
+fetch_missing: true
+cache: artifacts/ppt_cache
+seed: 0
+fast_xattn: true
+epochs: 8
+batch_size: 128
+eval_batch_size: 256
+lr: 0.002
+lambda_surd: 0.1
+tree_rounds: 100
+tree_leaves: 31
+tree_lr: 0.08
+fusion_scales: [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0]
+controller_hidden: 64
+stat_lr: 0.025
+neural_gain: 0.4
+# pop, user_count, user_cat, repeat, proximity, near, cat_transition, same_cat,
+# same, age (negative), user_hour, user_share, user_direct, direct, direct_share, back
+stat_init: [0.4, 1.5, 0.35, -0.5, 1.8, 0.9, 0.3, 0.4, -2.0, 0.25, 0.75, 0.4, 0.8, 1.5, 1.0, 0.6]
+# Only for the optional ppt17_warm two-stage control.
+controller_lr: 0.0005
+controller_epochs: 2

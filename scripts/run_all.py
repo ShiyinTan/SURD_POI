@@ -1,4 +1,6 @@
-"""Download, prepare, train, and evaluate every Massive-STEPS city.
+"""Default: gated S_PPT and LightGBM over all STHGCN POIs. Use --setting base for the old city pipeline.
+
+Legacy city jobs:
 
 Cities are dealt round-robin across the GPU ids you pass. One physical GPU runs at
 most 3 SURD jobs at once, including jobs already started by another SURD launcher.
@@ -8,10 +10,10 @@ Each city reads configs/<city>/base.yaml, which overlays configs/city.yaml.
 --setting popularity reads configs/<city>/popularity.yaml and writes
 results/<city>/popularity/. No setting writes results/<city>/base/.
 
-    python3 scripts/run_all.py --cities palembang --gpus 0
+    python3 scripts/run_all.py --cities palembang --setting base --gpus 0
     python3 scripts/run_all.py --cities palembang --setting popularity --gpus 0
-    python3 scripts/run_all.py --cities shanghai,tokyo --gpus 0,1
-    python3 scripts/run_all.py --resume
+    python3 scripts/run_all.py --cities shanghai,tokyo --setting base --gpus 0
+    python3 scripts/run_all.py --setting base --resume
 
 One relevant POI per sample, so Acc@K and Recall@K are the same number. The summary
 writes both names. mean_rank and median_rank are over the full training vocabulary.
@@ -191,6 +193,8 @@ def _cuda_devices(pid):
 
 
 def _is_surd_job(cmd):
+    if "scripts/train_route_attention.py" in cmd:
+        return True
     if "scripts/train.py" in cmd or "scripts/evaluate.py" in cmd or "scripts/prepare.py" in cmd:
         return True
     return "scripts/run_all.py" in cmd and "--worker" in cmd
@@ -1630,7 +1634,7 @@ def parse_args(argv):
     parser.add_argument("--config", default="configs/city.yaml")
     parser.add_argument("--setting", default="", help="configs/<city>/<setting>.yaml; empty uses configs/<city>/base.yaml")
     parser.add_argument("--out", default="results")
-    parser.add_argument("--gpus", default="0,1,2,3")
+    parser.add_argument("--gpus", default="0")
     parser.add_argument("--cities", default="", help="comma-separated subset, default all 15 cities")
     parser.add_argument("--city", default="", help=argparse.SUPPRESS)
     parser.add_argument("--gpu", type=int, default=0, help=argparse.SUPPRESS)
@@ -1648,7 +1652,36 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
+def default_job(argv):
+    """Keep explicitly named city profiles, synthetic data and internal workers intact."""
+    probe = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    probe.add_argument("--worker", action="store_true")
+    probe.add_argument("--synthetic", action="store_true")
+    probe.add_argument("--setting")
+    probe.add_argument("--config", type=Path)
+    options, rest = probe.parse_known_args(argv)
+    if options.worker or options.synthetic or options.setting not in (None, "", "joint", "ppt_full"):
+        return None
+    if options.config:
+        cfg = yaml.safe_load(options.config.read_text())
+        if isinstance(cfg, dict) and (
+            "city" in cfg or options.config.parent.name in {c.name for c in CITIES}
+        ):
+            return None
+        rest += ["--config", str(options.config)]
+    elif options.setting == "ppt_full":
+        rest += ["--config", str(ROOT / "configs/global/ppt.yaml")]
+    elif options.setting == "joint":
+        rest += ["--config", str(ROOT / "configs/global/attention.yaml")]
+    return rest
+
+
 def main(argv=None):
+    args_joint = default_job(argv)
+    if args_joint is not None:
+        from scripts.train_route_attention import main as experiment_main, DYNAMIC_CONFIG
+
+        return experiment_main(args_joint, default_config=DYNAMIC_CONFIG)
     args = parse_args(argv)
     if args.worker:
         if not args.city:

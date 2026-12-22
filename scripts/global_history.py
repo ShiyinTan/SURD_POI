@@ -1,4 +1,4 @@
-"""Run split-blind history experiments without changing existing train/evaluate defaults."""
+"""Standalone historical controls and frozen replays. Use train.py for the full-dictionary default."""
 
 import argparse
 import importlib

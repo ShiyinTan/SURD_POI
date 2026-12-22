@@ -171,9 +171,9 @@ class SurdMoERouter(nn.Module):
         index_mode: str = "output_id",
     ) -> torch.Tensor:
         """s̄ ∈ R^{B×26} from valid history SURD (never uses label)."""
-        steps, step_ok = history_teacher_steps(teacher, poi, valid, index_mode=index_mode)
         if self.step_score is None or self.pool in {"mean", "avg", "average"}:
             return mean_history_teacher(teacher, poi, valid, index_mode=index_mode)
+        steps, step_ok = history_teacher_steps(teacher, poi, valid, index_mode=index_mode)
         scores = self.step_score(steps.float()).squeeze(-1)  # B,T
         scores = scores.masked_fill(~step_ok, float("-inf"))
         blocked = torch.isinf(scores).all(dim=-1, keepdim=True)

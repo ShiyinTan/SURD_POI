@@ -158,6 +158,7 @@ class SeqSynergyCrossAttn(nn.Module):
         self.pure = bool(pure)
         self.mix_prod = bool(mix_prod) and not self.pure
         self.q_mode = str(q_mode or "first").lower()
+        self.query_residual = False
         self.xq = nn.Linear(self.d, self.d)
         self.xk = nn.Linear(self.d, self.d)
         self.xv = nn.Linear(self.d, self.d)
@@ -189,6 +190,13 @@ class SeqSynergyCrossAttn(nn.Module):
             )
         else:
             self.norm1 = self.norm2 = self.ff = None
+
+    def gated_context(self, q, k, context):
+        """Retain same-step Q/K interactions even when only one key is visible."""
+        if not self.query_residual:
+            return context
+        match = (q * k).sum(-1, keepdim=True) / math.sqrt(self.head_dim)
+        return context * (2 * torch.sigmoid(match))
 
     def _add_type(self, x, source: str):
         if self.type_emb is None:
@@ -245,8 +253,11 @@ class SeqSynergyCrossAttn(nn.Module):
         blocked = torch.isinf(scores).all(dim=-1, keepdim=True)
         scores = scores.masked_fill(blocked, 0.0)
         weights = torch.softmax(scores, dim=-1).masked_fill(blocked, 0.0)
-        ctx = torch.matmul(weights, vh).permute(0, 2, 1, 3).contiguous().view(batch, length, self.d)
+        ctx = self.gated_context(qh, kh, torch.matmul(weights, vh))
+        ctx = ctx.permute(0, 2, 1, 3).contiguous().view(batch, length, self.d)
         attn_out = self.out(ctx)
+        if self.query_residual:
+            attn_out = low[q_name] + attn_out
         if self.drop is not None:
             attn_out = self.drop(attn_out)
         if self.post_ffn:
