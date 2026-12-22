@@ -252,6 +252,33 @@ def test_cached_router_identical_and_not_shared_across_passes(real):
         assert hits > 0
 
 
+def test_ablation_defaults_and_stat_masks(real):
+    cfg, profile, views = real
+    assert cfg["surd_route"] == "both" and cfg["stat_set"] == "all" and cfg["weight_decay"] == 0
+    data = views[0]
+    data.prepare_sparse()
+    base = exp.make_model(profile, data.sizes).eval()
+    first = exp.make_model(dict(profile, stat_set="first7"), data.sizes).eval()
+    new = exp.make_model(dict(profile, stat_set="new"), data.sizes).eval()
+    off = exp.make_model(dict(profile, surd_route="off"), data.sizes).eval()
+    sample = exp.make_model(dict(profile, surd_route="sample"), data.sizes).eval()
+    cand = exp.make_model(dict(profile, surd_route="candidate"), data.sizes).eval()
+    length = data.true_length[data.rows[:4]]
+    query = torch.zeros(4, base.net.history_dim + base.net.user_dim)
+    assert torch.equal(first.coefficients(query, length)[:, 7:], torch.zeros(4, 9))
+    assert torch.equal(new.coefficients(query, length)[:, :7], torch.zeros(4, 7))
+    assert torch.equal(base.coefficients(query, length), first.base.expand(4, -1))
+    assert off.surd_route == "off" and sample.surd_route == "sample" and cand.surd_route == "candidate"
+    _, ix, batch, sid, width = next(data.batches(data.rows, 8, training=True))
+    with torch.inference_mode():
+        z0 = base(batch, data, ix, sid, width)
+        z_off = off(batch, data, ix, sid, width)
+        z_sample = sample(batch, data, ix, sid, width)
+        z_cand = cand(batch, data, ix, sid, width)
+    assert z0.shape == z_off.shape == z_sample.shape == z_cand.shape
+    assert not torch.equal(z0, z_off)
+
+
 def test_warm_freezes_static_and_trains_only_mlp(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "lightgbm", None)
     base = [

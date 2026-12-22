@@ -27,13 +27,17 @@ class FullPPT(SURDBase):
             or self.net.logit_fuse.norm_mode != "zscore"
         ):
             raise ValueError("full PPT requires bilateral routing and z-score fusion")
+        self.surd_route = str(cfg.get("surd_route", "both") or "both").lower()
+        if self.surd_route not in {"both", "sample", "candidate", "off"}:
+            raise ValueError("surd_route must be both, sample, candidate, or off")
 
     def neural_logits(self, batch, data, sid, drop_cross=False):
         net = self.net
         q = net.encode_query(batch)
         sample = None
         weights = net.W
-        if sid >= 0:
+        route = self.surd_route
+        if sid >= 0 and route != "off":
             # At inference neither the dictionary nor its router changes within a release.
             # During fitting recompute both for every optimizer step.
             cache = (
@@ -48,14 +52,16 @@ class FullPPT(SURDBase):
                 weighted = data.atoms[sid + 1]
                 rho = weighted.sum(1, keepdim=True)
                 teacher = torch.where(rho > 0, weighted / rho.clamp_min(1e-12), data.fallback[sid])
-            mean = net.surd_moe.pool_history(
-                teacher, batch.poi, batch.valid, index_mode="output_id"
-            )
-            sample, _ = net.surd_moe.route(mean)
+            if route in {"both", "sample"}:
+                mean = net.surd_moe.pool_history(
+                    teacher, batch.poi, batch.valid, index_mode="output_id"
+                )
+                sample, _ = net.surd_moe.route(mean)
             if key not in cache:
-                router = net.surd_moe_cand if net.surd_moe_cand is not None else net.surd_moe
-                candidate, _ = router.route(teacher.index_select(0, data.output_ids))
-                weights = gate_vectors(net.W, candidate, net.widths, net.user_dim)
+                if route in {"both", "candidate"}:
+                    router = net.surd_moe_cand if net.surd_moe_cand is not None else net.surd_moe
+                    candidate, _ = router.route(teacher.index_select(0, data.output_ids))
+                    weights = gate_vectors(net.W, candidate, net.widths, net.user_dim)
                 cache[key] = teacher, weights
         if drop_cross:
             if self.training:

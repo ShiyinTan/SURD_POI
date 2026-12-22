@@ -38,7 +38,17 @@ def profile_for(city, cfg, kind):
     profile.update(test_context=cfg["history"], variant=kind)
     if kind in ("static", "dynamic"):
         profile.update(
-            {k: cfg[k] for k in ("stat_lr", "controller_hidden", "stat_init", "neural_gain")}
+            {
+                k: cfg[k]
+                for k in (
+                    "stat_lr",
+                    "controller_hidden",
+                    "stat_init",
+                    "neural_gain",
+                    "surd_route",
+                    "stat_set",
+                )
+            }
         )
         profile["feature_order"] = list(NAMES)
     return profile
@@ -55,8 +65,9 @@ def make_model(profile, sizes):
 
 
 def optimizer(model, cfg):
+    decay = float(cfg.get("weight_decay", 0.0) or 0.0)
     if not isinstance(model, PPT17):
-        return torch.optim.Adam(model.parameters(), lr=cfg["lr"])
+        return torch.optim.Adam(model.parameters(), lr=cfg["lr"], weight_decay=decay)
     return torch.optim.Adam(
         [
             {"params": [p for p in model.net.parameters() if p.requires_grad]},
@@ -64,6 +75,7 @@ def optimizer(model, cfg):
             {"params": list(model.controller.parameters()) if model.controller else []},
         ],
         lr=cfg["lr"],
+        weight_decay=decay,
     )
 
 
@@ -117,7 +129,11 @@ def fit_controller(city, cfg, profile, train, val, save, static):
         raise ValueError("incompatible static checkpoint")
     model.requires_grad_(False)
     model.controller.requires_grad_(True)
-    opt = torch.optim.Adam(model.controller.parameters(), lr=cfg["controller_lr"])
+    opt = torch.optim.Adam(
+        model.controller.parameters(),
+        lr=cfg["controller_lr"],
+        weight_decay=float(cfg.get("weight_decay", 0.0) or 0.0),
+    )
     train.prepare_sparse()
     val.prepare_sparse()
     best = None

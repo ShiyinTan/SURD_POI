@@ -16,6 +16,15 @@ class PPT17(FullPPT):
         if self.base.shape != (len(NAMES),):
             raise ValueError("expected 16 POI-dependent weights")
         self.log_gain = nn.Parameter(torch.tensor(float(cfg["neural_gain"])).log())
+        self.stat_set = str(cfg.get("stat_set", "all") or "all").lower()
+        if self.stat_set not in {"all", "first7", "new"}:
+            raise ValueError("stat_set must be all, first7, or new")
+        mask = torch.ones(len(NAMES))
+        if self.stat_set == "first7":
+            mask[7:] = 0
+        elif self.stat_set == "new":
+            mask[:7] = 0
+        self.register_buffer("stat_mask", mask)
         self.controller = None
         if dynamic:
             hidden = cfg["controller_hidden"]
@@ -30,10 +39,10 @@ class PPT17(FullPPT):
 
     def coefficients(self, query, length):
         if self.controller is None:
-            return self.base.expand(len(length), -1)
+            return (self.base * self.stat_mask).expand(len(length), -1)
         # query = 256 SURD-gated block coordinates plus 32 gated user coordinates.
         meta = torch.stack([length.float().log1p(), (length == 1).float()], 1)
-        return self.base + self.controller(torch.cat([query, meta], 1))
+        return (self.base + self.controller(torch.cat([query, meta], 1))) * self.stat_mask
 
     def forward(self, batch, data, ix, sid, width, *, drop_cross=False, features=None):
         a, q = self.neural_logits(batch, data, sid, drop_cross)

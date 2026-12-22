@@ -456,6 +456,12 @@ def parse_options(argv=None, evaluation=False, *, default_config=DEFAULT_CONFIG)
             or min(cfg["controller_hidden"], cfg["stat_lr"], cfg["neural_gain"]) <= 0
         ):
             p.error("invalid PPT-17 parameters")
+        if cfg.get("surd_route", "both") not in ("both", "sample", "candidate", "off"):
+            p.error("surd_route must be both, sample, candidate, or off")
+        if cfg.get("stat_set", "all") not in ("all", "first7", "new"):
+            p.error("stat_set must be all, first7, or new")
+        if float(cfg.get("weight_decay", 0.0) or 0.0) < 0:
+            p.error("weight_decay must be non-negative")
     elif cfg["history"] != "all_target":
         p.error("expected all_target")
     if cfg["model"] in TREE_MODES:

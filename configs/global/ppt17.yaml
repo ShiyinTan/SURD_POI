@@ -28,3 +28,10 @@ stat_init: [0.4, 1.5, 0.35, -0.5, 1.8, 0.9, 0.3, 0.4, -2.0, 0.25, 0.75, 0.4, 0.8
 # Only for the optional ppt17_warm two-stage control.
 controller_lr: 0.0005
 controller_epochs: 2
+# Ablation switches. Defaults keep bilateral SURD routing and all 16 ranking stats.
+# surd_route: both | sample | candidate | off
+# stat_set: all | first7 | new
+# weight_decay 0 keeps the previous Adam update.
+surd_route: both
+stat_set: all
+weight_decay: 0.0
