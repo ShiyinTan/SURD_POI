@@ -1,4 +1,4 @@
-"""Score a fixed split with exact full-vocabulary ranks.
+"""Replay full S_PPT or joint checkpoints, or use --data for legacy full-vocabulary ranks.
 
     python3 scripts/evaluate.py --data artifacts/synthetic --ckpt artifacts/synthetic/checkpoints/best.pt
     python3 scripts/evaluate.py --data artifacts/synthetic --ckpt ... --split test
@@ -10,11 +10,20 @@ import sys
 import time
 from pathlib import Path
 
-import torch
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+# Prepared --data directories and their full-vocabulary checkpoints retain
+# the original interface. Import the shared trainer before torch initializes.
+if __name__ == "__main__" and not any(arg.split("=", 1)[0] == "--data" for arg in sys.argv[1:]):
+    from scripts.train_route_attention import main as experiment_main, DYNAMIC_CONFIG
+
+    experiment_main(evaluation=True, default_config=DYNAMIC_CONFIG)
+    raise SystemExit(0)
+
+import torch
 
 from src.data.features import FEATURE_VERSION, LOC_FIELDS, TIME_FIELDS
 from src.data.signals import (

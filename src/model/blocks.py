@@ -127,6 +127,12 @@ class MultiHeadSelfAttention(nn.Module):
         q = q.permute(0, 2, 1, 3)
         k = k.permute(0, 2, 1, 3)
         v = v.permute(0, 2, 1, 3)
+        if getattr(self, "use_sdpa", False):
+            causal = torch.ones(length, length, device=x.device, dtype=torch.bool).tril()
+            allowed = causal & ~key_padding[:, None, None, :]
+            context = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=allowed)
+            context = context.masked_fill(key_padding[:, None, :, None], 0)
+            return self.out(context.transpose(1, 2).reshape(batch, length, -1))
         scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.d_head)
         causal = torch.triu(torch.ones(length, length, dtype=torch.bool, device=x.device), diagonal=1)
         scores = scores.masked_fill(causal.view(1, 1, length, length), float("-inf"))
@@ -292,7 +298,7 @@ class SourceEncoder(nn.Module):
             f"got {mode!r}"
         )
 
-    def forward(self, batch, return_states=False, token_deltas=None):
+    def forward(self, batch, return_states=False, token_deltas=None, states_only=False):
         length = batch.poi.shape[1]
         if length > self.max_history:
             raise ValueError(f"prefix length {length} exceeds max_history {self.max_history}")
@@ -317,6 +323,8 @@ class SourceEncoder(nn.Module):
                     tokens[name] = tokens[name] + delta
         # True = ignore. Left-padding (right-aligned). Default readout = last valid step.
         padding = ~batch.valid
+        if states_only:
+            return {name: self.encoders[name](tokens[name], padding) for name in SOURCES}
         last = last_valid_index(batch.valid)
         hidden = {}
         full = {}
@@ -591,6 +599,9 @@ class InteractionBlocks(nn.Module):
         rows = torch.arange(valid.shape[0], device=valid.device)
         last = last_valid_index(valid)
         packed = torch.cat([states[name][rows, last] for name in SOURCES], dim=-1)
+        if getattr(self, "packed_xattn", False):
+            from src.model.fast_xattn import packed_blocks
+            return packed_blocks(self, states, valid, packed)
         low = {
             name: torch.tanh(self.to_interaction[name](states[name])) for name in SOURCES
         }

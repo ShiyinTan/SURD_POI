@@ -21,8 +21,8 @@ def resolve_device(spec):
     )
     if torch.version.cuda is None:
         raise RuntimeError(
-            f"CPU-only PyTorch ({detail}). Run bash scripts/setup_replay.sh cuda "
-            "and use .venv-replay-cu126/bin/python."
+            f"CPU-only PyTorch ({detail}). Run bash scripts/setup_replay.sh cuda ppt "
+            "and use .venv-ppt-cu126/bin/python for full PPT, or use the replay environment."
         )
     if not torch.cuda.is_available() or index >= torch.cuda.device_count():
         raise RuntimeError(

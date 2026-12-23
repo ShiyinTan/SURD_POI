@@ -92,6 +92,13 @@ class Recommender(nn.Module):
             base_width=int(widths[0]),
         )
         self._seq_synergy = seq_synergy_enabled(cfg)
+        if cfg.get("synergy_query_residual", False):
+            attn = self.blocks.seq_xattn
+            if attn is None or not attn.pure or attn.kv_mode not in ("sum","add") or attn.post_ffn:
+                raise ValueError("query residual requires pure sum XAttn without post-FFN")
+            attn.query_residual = True
+        self.fast_xattn = False
+        self.set_fast_xattn(self._seq_synergy and bool(cfg.get("fast_xattn", False)))
         self.user_provider = user_provider
         self.user_gate = nn.Linear(int(cfg["encoder_dim"]) * len(SOURCES) + user_dim, 1)
         nn.init.zeros_(self.user_gate.weight)
@@ -217,6 +224,14 @@ class Recommender(nn.Module):
             if self.surd_moe_cand_separate:
                 # Candidate routing gets its own gates; sample routing stays shared-init identical.
                 self.surd_moe_cand = SurdMoERouter(**moe_kw)
+
+    def set_fast_xattn(self, enabled=True):
+        from src.model.fast_xattn import supports_packed
+        self.fast_xattn = bool(enabled)
+        self.blocks.packed_xattn = self.fast_xattn and supports_packed(self.blocks)
+        for encoder in self.encoder.encoders.values():
+            for layer in encoder.layers:
+                layer.attn.use_sdpa = self.fast_xattn
 
     def clear_surd_prior(self) -> None:
         """Detach teacher buffer (epoch start / no-snapshot batches)."""
@@ -364,8 +379,10 @@ class Recommender(nn.Module):
         if gate_mode in {"teacher_hist", "hist_teacher", "surd_hist"}:
             hist_rows = self._history_teacher_rows(batch)
         if self._seq_synergy:
-            _hidden, full = self.encoder(batch, return_states=True, token_deltas=token_deltas)
-            del _hidden
+            if self.fast_xattn:
+                full = self.encoder(batch, states_only=True, token_deltas=token_deltas)
+            else:
+                _, full = self.encoder(batch, return_states=True, token_deltas=token_deltas)
             if self.use_surd_hist_token:
                 full = self._inject_hist_surd_tokens(full, batch)
             pieces, trajectory, history = self.blocks.forward_sequence(
@@ -512,7 +529,10 @@ class Recommender(nn.Module):
         omega_s, omega_c = self._surd_moe_omegas(batch)
         use_moe = omega_s is not None or omega_c is not None
         if use_moe and not self._strong_logit_expr():
-            from src.model.surd_inject import blockwise_gated_logits
+            if self.fast_xattn:
+                from src.model.fast_xattn import fused_logits as blockwise_gated_logits
+            else:
+                from src.model.surd_inject import blockwise_gated_logits
 
             logits = blockwise_gated_logits(
                 query,

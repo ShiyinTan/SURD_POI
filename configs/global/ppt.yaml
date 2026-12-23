@@ -1,0 +1,17 @@
+# Full S_PPT. Every query scores every STHGCN-eligible train POI.
+model: ppt_full
+history: all_target
+protocol: sthgcn
+remove_unseen_user_poi: true
+device: auto
+cities: null
+raw: replay_data
+fetch_missing: true
+cache: artifacts/ppt_cache
+seed: 0
+fast_xattn: true
+epochs: 8
+batch_size: 128
+eval_batch_size: 256
+lr: 0.002
+lambda_surd: 0.1

@@ -82,7 +82,7 @@ def codes_for_history(a, idx, warmup):
     return result
 
 
-def priors(a, include_all, start=256):
+def priors(a, include_all, start=256, *, retain_atoms=False, return_global=False):
     # No use of the eventual stream size to schedule a release. Each snapshot
     # includes every earlier transition through a WHOLE timestamp bucket.
     eligible = a["valid"] & a["edge"]
@@ -99,13 +99,22 @@ def priors(a, include_all, start=256):
     n = int(a["n_train_poi"])
     while start <= len(t):
         end = np.searchsorted(t, t[start - 1], side="right")
-        teacher = compact_prior(y[:end], codes[:end], int(y[:end].max()) + 1, CFG)
+        teacher, fallback = compact_prior(
+            y[:end], codes[:end], int(y[:end].max()) + 1, CFG, return_global=True
+        )
         vals = np.zeros((n, 8), np.float32)
         v = teacher[:n]
         vals[: len(v)] = np.column_stack(
             [v.sum(1), v[:, :4].sum(1), v[:, 4:15].sum(1), v[:, 15:].sum(1), v[:, :4]]
         )
-        yield int(t[end - 1]), int(end), vals
+        row = (int(t[end - 1]), int(end), vals)
+        if retain_atoms:
+            # Same release as the 8 tree statistics. Preserve all 26 weighted atoms for XAttn.
+            atoms = np.zeros((n, 26), np.float32)
+            atoms[:len(v)] = v
+            yield (*row, atoms, fallback) if return_global else (*row, atoms)
+        else:
+            yield row
         start = (end * 3 + 1) // 2
 
 

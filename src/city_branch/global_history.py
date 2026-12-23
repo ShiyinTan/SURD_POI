@@ -4,7 +4,6 @@ from pathlib import Path
 import json
 import numpy as np
 from src.data.global_replay import ROOT, PARTS
-from src.city_branch._global_stream import Stream
 
 NAMES = (ROOT / "configs/global_route_features.txt").read_text().split()
 MODES = ("train_prefix", "train_target", "all_prefix", "all_target")
@@ -35,6 +34,8 @@ def training_queries(a, limit=1500, sample_seed=0):
 
 
 def batches(a, path, q, mode, batch_size=512):
+    from src.city_branch._global_stream import Stream
+
     before, order = schedule(a, q, mode)
     tape = np.column_stack([a[k] for k in ("t", "u", "p", "c", "trip", "slot", "edge")])
     index = Stream(tape, a["xyz"], order, int(a["n_train_poi"]))

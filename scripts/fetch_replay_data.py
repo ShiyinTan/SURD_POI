@@ -43,7 +43,11 @@ def fetch(item):
         )
         if hashlib.sha256(part.read_bytes()).hexdigest() != HASHES[path.name]:
             raise ValueError(f"Unexpected SHA-256 for {path.name}")
-        path.hardlink_to(part)
+        try:
+            path.hardlink_to(part)
+        except FileExistsError:
+            if hashlib.sha256(path.read_bytes()).hexdigest() != HASHES[path.name]:
+                raise
     print(f"Downloaded and verified {path.name}", flush=True)
 
 
@@ -52,15 +56,23 @@ def main():
     parser.add_argument("--cities", nargs="+", choices=sorted(REVISIONS))
     parser.add_argument("--raw", type=Path, default=ROOT / "replay_data")
     args = parser.parse_args()
-    args.raw.mkdir(parents=True, exist_ok=True)
+    fetch_missing(args.raw, args.cities or REVISIONS)
+
+
+def fetch_missing(raw, cities):
+    raw = Path(raw)
+    raw.mkdir(parents=True, exist_ok=True)
     jobs = [
-        (args.raw, c, s)
-        for c in sorted(set(args.cities or REVISIONS))
+        (raw, c, s)
+        for c in sorted(set(cities))
         for s in ("train", "validation", "test")
+        if not (raw / f"tab_{c}_{s}.parquet").is_file()
     ]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(fetch, jobs))
-    print(f"Ready: {len(jobs)} files in {args.raw}")
+    if jobs:
+        print(f"Fetching {len(jobs)} missing files in {raw}", flush=True)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(fetch, jobs))
+    print(f"Ready: {len(set(cities))*3} files in {raw}")
 
 
 if __name__ == "__main__":
