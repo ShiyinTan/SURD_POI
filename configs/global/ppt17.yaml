@@ -1,4 +1,6 @@
 # Full PPT-17 with optional tree comparison.
+# Shared matched eight-city defaults. City-specific backbone, rounds, selected
+# checkpoint, and locked alpha/beta/gamma live in configs/<city>/ppt17.yaml.
 model: ppt17_dynamic
 history: train_isolated
 protocol: sthgcn
@@ -37,3 +39,7 @@ stat_set: all
 weight_decay: 0.0
 # null keeps the controller on the backbone lr during end-to-end Dynamic training.
 joint_controller_lr: null
+# Shared neural-correction defaults from the matched eight-city lock.
+field_epochs: 15
+alpha_grid: [0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 2.0]
+beta_grid: [0.8, 1.0, 1.2]

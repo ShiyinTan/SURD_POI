@@ -4,3 +4,5 @@ scipy==1.17.0
 pandas==2.2.3
 pyarrow==27.0.0
 PyYAML==6.0.3
+# C++17 event statistics for scripts/ppt17_locked.py
+pybind11==3.1.0

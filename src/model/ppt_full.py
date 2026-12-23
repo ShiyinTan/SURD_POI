@@ -6,6 +6,15 @@ from src.model.fast_xattn import gate_vectors
 from src.model.route_attention import SURDBase
 
 
+def route_name(value):
+    # PyYAML 1.1 parses unquoted off as False. Never silently turn it back on.
+    if value is False:
+        return "off"
+    if not isinstance(value, str) or value.lower() not in {"both", "sample", "candidate", "off"}:
+        raise ValueError("surd_route must be both, sample, candidate, or off")
+    return value.lower()
+
+
 class FullPPT(SURDBase):
     def __init__(self, cfg, sizes):
         super().__init__(cfg, sizes)
@@ -27,9 +36,7 @@ class FullPPT(SURDBase):
             or self.net.logit_fuse.norm_mode != "zscore"
         ):
             raise ValueError("full PPT requires bilateral routing and z-score fusion")
-        self.surd_route = str(cfg.get("surd_route", "both") or "both").lower()
-        if self.surd_route not in {"both", "sample", "candidate", "off"}:
-            raise ValueError("surd_route must be both, sample, candidate, or off")
+        self.surd_route = route_name(cfg.get("surd_route", "both"))
 
     def neural_logits(self, batch, data, sid, drop_cross=False):
         net = self.net

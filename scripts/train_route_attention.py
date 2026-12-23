@@ -50,6 +50,29 @@ def save_json(path, obj):
     path.write_text(json.dumps(obj, indent=2, default=str, allow_nan=False) + "\n")
 
 
+CITY_PPT17_LOCK_KEYS = ("rounds", "selected", "validation", "test_tuned")
+
+
+def overlay_city_ppt17(city, cfg):
+    """Apply configs/<city>/ppt17.yaml on top of the shared PPT-17 defaults."""
+    path = ROOT / "configs" / city / "ppt17.yaml"
+    if cfg.get("model") not in PPT17_MODES or not path.is_file():
+        return cfg
+    extra = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(extra, dict):
+        raise ValueError(f"expected city PPT-17 config: {path}")
+    train = {k: v for k, v in extra.items() if k not in CITY_PPT17_LOCK_KEYS}
+    unknown = set(train) - set(cfg)
+    if unknown:
+        raise ValueError(f"{path} has unrecognized keys {sorted(unknown)}")
+    out = {**cfg, **train}
+    if "surd_route" in out:
+        from src.model.ppt_full import route_name
+
+        out["surd_route"] = route_name(out.get("surd_route", "both"))
+    return out
+
+
 def fit_epoch(model, data, opt, cfg):
     from src.model.route_attention import combine
 
@@ -456,8 +479,16 @@ def parse_options(argv=None, evaluation=False, *, default_config=DEFAULT_CONFIG)
             or min(cfg["controller_hidden"], cfg["stat_lr"], cfg["neural_gain"]) <= 0
         ):
             p.error("invalid PPT-17 parameters")
-        if cfg.get("surd_route", "both") not in ("both", "sample", "candidate", "off"):
-            p.error("surd_route must be both, sample, candidate, or off")
+        from src.model.ppt_full import route_name
+
+        try:
+            cfg["surd_route"] = route_name(cfg.get("surd_route", "both"))
+        except ValueError as exc:
+            p.error(str(exc))
+        if model_name in ("ppt17_gated", "ppt17_original") and cfg["stat_set"] != "all":
+            p.error("stat_set applies to the 17-feature heads only")
+        if model_name == "ppt17_warm" and cfg.get("joint_controller_lr") is not None:
+            p.error("Warm freezes its backbone. Use controller_lr, not joint_controller_lr.")
         if cfg.get("stat_set", "all") not in ("all", "first7", "new"):
             p.error("stat_set must be all, first7, or new")
         if float(cfg.get("weight_decay", 0.0) or 0.0) < 0:
@@ -557,6 +588,7 @@ def run_cities(out, cities, job):
         train_city = run_city
     reports = []
     for city in cities:
+        city_cfg = overlay_city_ppt17(city, cfg)
         target = out / city
         if target.exists():
             report = json.loads((target / "report.json").read_text())
@@ -574,7 +606,9 @@ def run_cities(out, cities, job):
             # Publish only a finished city, so a failed run can be resumed safely.
             with TemporaryDirectory(dir=out) as tmp:
                 staging = Path(tmp) / city
-                report = train_city(city, cfg, staging, checkpoint_path(ckpt, city), job["ablate"])
+                report = train_city(
+                    city, city_cfg, staging, checkpoint_path(ckpt, city), job["ablate"]
+                )
                 staging.rename(target)
         reports.append(report)
     return reports
@@ -607,7 +641,7 @@ def main(argv=None, *, evaluation=False, default_config=DEFAULT_CONFIG):
         from scripts.train_ppt import resolved_profile as profile
     else:
         profile = resolved_profile
-    profiles = {c: profile(c, cfg) for c in cities}
+    profiles = {c: profile(c, overlay_city_ppt17(c, cfg)) for c in cities}
     if a.check:
         print("Inputs available:", cities, cfg["device"])
         return

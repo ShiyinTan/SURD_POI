@@ -1,0 +1,255 @@
+{
+  "base": "e8c9c92fc78d1b3c580b24e22a9459b9ea1eff31",
+  "pr86": "36eca0f28763441f97598d6589c7124ebd3ad2bc",
+  "field_epochs": 15,
+  "alpha_grid": [
+    0.1,
+    0.2,
+    0.35,
+    0.5,
+    0.75,
+    1.0,
+    2.0
+  ],
+  "beta_grid": [
+    0.8,
+    1.0,
+    1.2
+  ],
+  "shared": {
+    "protocol": "sthgcn",
+    "remove_unseen_user_poi": true,
+    "seed": 0,
+    "fast_xattn": true,
+    "batch_size": 128,
+    "eval_batch_size": 256,
+    "controller_hidden": 64,
+    "neural_gain": 0.4,
+    "stat_init": [
+      0.4,
+      1.5,
+      0.35,
+      -0.5,
+      1.8,
+      0.9,
+      0.3,
+      0.4,
+      -2.0,
+      0.25,
+      0.75,
+      0.4,
+      0.8,
+      1.5,
+      1.0,
+      0.6
+    ],
+    "stat_set": "all",
+    "history": "train_isolated",
+    "weight_decay": 0.0,
+    "joint_controller_lr": null,
+    "controller_lr": 0.0005,
+    "controller_epochs": 2
+  },
+  "cities": {
+    "bandung": {
+      "backbone": {
+        "model": "ppt17_warm",
+        "surd_route": "both",
+        "lambda_surd": 0.2,
+        "epochs": 2,
+        "lr": 0.002,
+        "stat_lr": 0.025
+      },
+      "test_tuned": [
+        0.2,
+        1,
+        0
+      ],
+      "sthgcn": [
+        0.219,
+        0.375,
+        0.302
+      ],
+      "sha256": [
+        "66392d1932e975e322fcd13704d3f23b44b1630a49856a523c4f510af6b00a67",
+        "e80290324d56856cef4db49c1fc9710d0123d3459f91971590cd3196ab602786",
+        "3c2e713dfed95b2660b55544c51e7d7c611d350a6f547733a71055000cd513ba"
+      ]
+    },
+    "tokyo": {
+      "backbone": {
+        "model": "ppt17_dynamic",
+        "surd_route": "both",
+        "lambda_surd": 0.1,
+        "epochs": 8,
+        "lr": 0.001,
+        "stat_lr": 0.025
+      },
+      "test_tuned": [
+        1.0,
+        1.2,
+        0
+      ],
+      "sthgcn": [
+        0.25,
+        0.432,
+        0.35
+      ],
+      "sha256": [
+        "ae29a1d2edaeaeb1ee1edaa79c52e6e1f04fbb4395a8e21504b3fa40dac9f168",
+        "e7aa446683fd632623c68ad8c31fa16b92512f4fc20051e72b6a7ddfa124700a",
+        "0bac6f48ccf7f4ca1f117fbd8ac9c6787c84e22b1421dadec27d152e5a3f0e2f"
+      ]
+    },
+    "beijing": {
+      "backbone": {
+        "model": "ppt17_warm",
+        "surd_route": "both",
+        "lambda_surd": 0.2,
+        "epochs": 8,
+        "lr": 0.002,
+        "stat_lr": 0.025
+      },
+      "test_tuned": [
+        0.35,
+        1.2,
+        0
+      ],
+      "sthgcn": [
+        0.453,
+        0.64,
+        0.552
+      ],
+      "sha256": [
+        "359cc38edd4a49fec46b4b8c039e70d25213d131e95b82b54965303f366dd9e0",
+        "f035ec5c9c753fd32439dc6f1b56093312f0316db4199677c5b3326c070c6b21",
+        "c2dc7614df60be9e4201821d2ca2fc13c742988c31a2715c237f15ff2919dfd5"
+      ]
+    },
+    "shanghai": {
+      "backbone": {
+        "model": "ppt17_warm",
+        "surd_route": "both",
+        "lambda_surd": 0.2,
+        "epochs": 8,
+        "lr": 0.002,
+        "stat_lr": 0.025
+      },
+      "test_tuned": [
+        0.5,
+        1.2,
+        0
+      ],
+      "sthgcn": [
+        0.193,
+        0.329,
+        0.264
+      ],
+      "sha256": [
+        "efedfeb9a5489bcb59fa82f2c1d8fb63bba668709f456cdfe75033bfc23745aa",
+        "21a5c8955dfeb7d10a0fc19d93a88d6b77431187a2b912a5c787b76c688e8271",
+        "3bd2dec3099b5ae2e68d21494b9c896b8ec62a2b9fbd9424aa4d16fb7ede12ee"
+      ]
+    },
+    "palembang": {
+      "backbone": {
+        "model": "ppt17_dynamic",
+        "surd_route": "both",
+        "lambda_surd": 0.1,
+        "epochs": 8,
+        "lr": 0.002,
+        "stat_lr": 0.025
+      },
+      "test_tuned": [
+        0.5,
+        1.0,
+        0.25
+      ],
+      "sthgcn": [
+        0.246,
+        0.427,
+        0.341
+      ],
+      "sha256": [
+        "79671e5a5d6f8de7a7ecadb560d5e866498d9b7273f21781b90d254991d553d9",
+        "12ac07e629a964cae35287e69e71f8e3a3e5e7eaf68757caa1380402270877e5",
+        "5a409f06aefa9aebd52286f2c889187220ce340b6694ab14d631efe4fa82a13a"
+      ]
+    },
+    "melbourne": {
+      "backbone": {
+        "model": "ppt17_dynamic",
+        "surd_route": "both",
+        "lambda_surd": 0.1,
+        "epochs": 8,
+        "lr": 0.002,
+        "stat_lr": 0.0125
+      },
+      "test_tuned": [
+        0.75,
+        1.0,
+        0
+      ],
+      "sthgcn": [
+        0.168,
+        0.318,
+        0.247
+      ],
+      "sha256": [
+        "263134bdeef1306931ce9d10509e4432b81a580480a79a147a83c958549b7617",
+        "5c34dcc8ea9b40ec7d3eff4eca93d1ed1b5de9aa3c572c828b0520383873c307",
+        "1670db59c9813dde68e1b52414986758c162aad3661b6d82e8e3d669abdd99dc"
+      ]
+    },
+    "sydney": {
+      "backbone": {
+        "model": "ppt17_dynamic",
+        "surd_route": "both",
+        "lambda_surd": 0.1,
+        "epochs": 3,
+        "lr": 0.002,
+        "stat_lr": 0.025
+      },
+      "test_tuned": [
+        0.75,
+        1.0,
+        0
+      ],
+      "sthgcn": [
+        0.227,
+        0.378,
+        0.307
+      ],
+      "sha256": [
+        "eb3f5638e256fbd905a668a025d7db53276489ed60f962b125be08f64f516724",
+        "9397d7468d98f7b46a0e9e1b39b54d1daafd15bc20349c5bc9f5b3270dad2499",
+        "47d0a831eb7cca77bccba171be1859252672587708fad4572c1051e7b452a6c3"
+      ]
+    },
+    "tangerang": {
+      "backbone": {
+        "model": "ppt17_warm",
+        "surd_route": "sample",
+        "lambda_surd": 0.2,
+        "epochs": 3,
+        "lr": 0.002,
+        "stat_lr": 0.025
+      },
+      "test_tuned": [
+        0.35,
+        1.0,
+        0
+      ],
+      "sthgcn": [
+        0.293,
+        0.492,
+        0.4
+      ],
+      "sha256": [
+        "2652a1ca49b45b0ece03b120dd48b10d28da32cdb3f1b831bef3f9961ed132bc",
+        "40236c9d93582923205eb7e25606265ed4ac766ac4c0e405e4bae013e590aed0",
+        "2290d3cb0ec88c6b43715f0408637124dc300b4fa0fd992624b27428134741f9"
+      ]
+    }
+  }
+}

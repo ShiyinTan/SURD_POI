@@ -1,0 +1,570 @@
+{
+  "config_sha256": "7d61858573aa26504e744f5b0dfda3b7a29ae551634c53e590843cd03063e346",
+  "weights_sha256": "3255cdba686e18d9d19d24deb34d924f31ab31d0bce6a4621040c27e620fbd2a",
+  "cities": {
+    "bandung": {
+      "city": "bandung",
+      "train_count": 38732,
+      "dictionary": 17549,
+      "val_key": "e9596edbeadb4f17389134212ec2a611b8c084065039ebde5cdfde67c4323942",
+      "test_key": "344acee28f5e947958ebc70e5c5923ad1f7bba389da1cbb81134a5eaacd022a4",
+      "epochs": {
+        "static": 1,
+        "dynamic": 2
+      },
+      "sthgcn": [
+        0.219,
+        0.375,
+        0.302
+      ],
+      "test": {
+        "ppt17": {
+          "params": null,
+          "n": 9627,
+          "hits1": 1596,
+          "hits5": 3253,
+          "acc1": 0.1657837332502337,
+          "acc5": 0.3379038121948686,
+          "ndcg5": 0.2560599931129578,
+          "top5_sha256": "8afa867f043423bdb206dbb07987da956bd421634cd12b1f25199848299fa5a6",
+          "beats": [
+            false,
+            false,
+            false
+          ]
+        },
+        "validation": {
+          "params": [
+            0.2,
+            1.0,
+            0.0
+          ],
+          "n": 9627,
+          "hits1": 2230,
+          "hits5": 3937,
+          "acc1": 0.2316401786641737,
+          "acc5": 0.4089539835878259,
+          "ndcg5": 0.3262891780300056,
+          "top5_sha256": "cace4283732df8d64d4315150eeec12dd8a7b2fe0a0291e8cfcd62257e8e6fe9",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "test_tuned": {
+          "params": [
+            0.2,
+            1,
+            0
+          ],
+          "n": 9627,
+          "hits1": 2230,
+          "hits5": 3937,
+          "acc1": 0.2316401786641737,
+          "acc5": 0.4089539835878259,
+          "ndcg5": 0.3262891780300056,
+          "top5_sha256": "cace4283732df8d64d4315150eeec12dd8a7b2fe0a0291e8cfcd62257e8e6fe9",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        }
+      }
+    },
+    "tokyo": {
+      "city": "tokyo",
+      "train_count": 3836,
+      "dictionary": 1887,
+      "val_key": "f924bdf498be1d63e3adb62ab395d6994ec157d0cd89eb50332b499ce4d1bf43",
+      "test_key": "9ff88ecf70bfe1151e950a6aab6a23183ffface836c36fbd37f664ecbd11aadb",
+      "epochs": {
+        "dynamic": 2
+      },
+      "sthgcn": [
+        0.25,
+        0.432,
+        0.35
+      ],
+      "test": {
+        "ppt17": {
+          "params": null,
+          "n": 907,
+          "hits1": 229,
+          "hits5": 419,
+          "acc1": 0.25248070562293273,
+          "acc5": 0.4619625137816979,
+          "ndcg5": 0.3631512213275089,
+          "top5_sha256": "8e3f877b0d5d2fc6066d41786701d914ea565a4974a6d2e3634212e0e5b79a6e",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "validation": {
+          "params": [
+            1.0,
+            1.2,
+            0.0
+          ],
+          "n": 907,
+          "hits1": 245,
+          "hits5": 438,
+          "acc1": 0.2701212789415656,
+          "acc5": 0.4829106945975744,
+          "ndcg5": 0.382239239811327,
+          "top5_sha256": "0bf6068e2558bbf8a2fe7e1d60d6621a4b416ab693dd4e70a2243abfafbd034a",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "test_tuned": {
+          "params": [
+            1.0,
+            1.2,
+            0
+          ],
+          "n": 907,
+          "hits1": 245,
+          "hits5": 438,
+          "acc1": 0.2701212789415656,
+          "acc5": 0.4829106945975744,
+          "ndcg5": 0.382239239811327,
+          "top5_sha256": "0bf6068e2558bbf8a2fe7e1d60d6621a4b416ab693dd4e70a2243abfafbd034a",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        }
+      }
+    },
+    "beijing": {
+      "city": "beijing",
+      "train_count": 400,
+      "dictionary": 373,
+      "val_key": "2a540033e22a840027c2b73d20e7df5da3dcaba468d1a23bc0f2db7b0d4dbca9",
+      "test_key": "1814752e4d3741217695cf47e458b7c5d170129826de57f0d3a8a341a14256c0",
+      "epochs": {
+        "static": 6,
+        "dynamic": 1
+      },
+      "sthgcn": [
+        0.453,
+        0.64,
+        0.552
+      ],
+      "test": {
+        "ppt17": {
+          "params": null,
+          "n": 75,
+          "hits1": 36,
+          "hits5": 50,
+          "acc1": 0.48,
+          "acc5": 0.6666666666666666,
+          "ndcg5": 0.572433111458277,
+          "top5_sha256": "986cabfa4112aea8d09ae4ba9a7cc53e63c509a6ff4cf19d7f93e08cf2aa67a7",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "validation": {
+          "params": [
+            0.1,
+            0.8,
+            0.0
+          ],
+          "n": 75,
+          "hits1": 35,
+          "hits5": 50,
+          "acc1": 0.4666666666666667,
+          "acc5": 0.6666666666666666,
+          "ndcg5": 0.5722751633605948,
+          "top5_sha256": "34add605550b2b9699b095fe942966fb037401c6f5e20c59084c4e347b2dbee0",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "test_tuned": {
+          "params": [
+            0.35,
+            1.2,
+            0
+          ],
+          "n": 75,
+          "hits1": 38,
+          "hits5": 52,
+          "acc1": 0.5066666666666667,
+          "acc5": 0.6933333333333334,
+          "ndcg5": 0.5940996887928321,
+          "top5_sha256": "c37a8cd8c6aa27dc7b6710eb8c1aaf34d0855da771ba434c829555278975cff7",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        }
+      }
+    },
+    "shanghai": {
+      "city": "shanghai",
+      "train_count": 2544,
+      "dictionary": 2262,
+      "val_key": "1e33b6bb461a449ba98aee1422b76ea88a15c1141bf6b6e0a2631ece00e2d1c7",
+      "test_key": "9dad66edd6c4a3881bfa3814cb7225e4b95910dac6e0156dd428d098565f65e0",
+      "epochs": {
+        "static": 1,
+        "dynamic": 1
+      },
+      "sthgcn": [
+        0.193,
+        0.329,
+        0.264
+      ],
+      "test": {
+        "ppt17": {
+          "params": null,
+          "n": 493,
+          "hits1": 81,
+          "hits5": 162,
+          "acc1": 0.1643002028397566,
+          "acc5": 0.3286004056795132,
+          "ndcg5": 0.2539729069418667,
+          "top5_sha256": "6b00a5338a5ff8e31c7f06254a4c07e5b9fd81fa8f747332c3bd2bdd6b1ad22f",
+          "beats": [
+            false,
+            false,
+            false
+          ]
+        },
+        "validation": {
+          "params": [
+            2.0,
+            1.0,
+            0.0
+          ],
+          "n": 493,
+          "hits1": 96,
+          "hits5": 175,
+          "acc1": 0.1947261663286004,
+          "acc5": 0.35496957403651114,
+          "ndcg5": 0.2822131055805006,
+          "top5_sha256": "4dbce582b356c252e39093e3df22bc35daa1adac3cd06d60dd4d71816a9e9980",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "test_tuned": {
+          "params": [
+            0.5,
+            1.2,
+            0
+          ],
+          "n": 493,
+          "hits1": 100,
+          "hits5": 186,
+          "acc1": 0.2028397565922921,
+          "acc5": 0.3772819472616633,
+          "ndcg5": 0.2955754723686136,
+          "top5_sha256": "028cd1abd1e7c3730b993382f872df6f6e07e1bc991c4c8f9d166ea62881b201",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        }
+      }
+    },
+    "palembang": {
+      "city": "palembang",
+      "train_count": 3289,
+      "dictionary": 2599,
+      "val_key": "eba85569a4d6a9adda27acb50ec43c049a445f7e7e598657f931c8ab5e8f90b0",
+      "test_key": "4ae406db63e93d704e33aff44dd8332409382a1225169ca987eec85af61e38d8",
+      "epochs": {
+        "dynamic": 2
+      },
+      "sthgcn": [
+        0.246,
+        0.427,
+        0.341
+      ],
+      "test": {
+        "ppt17": {
+          "params": null,
+          "n": 729,
+          "hits1": 168,
+          "hits5": 279,
+          "acc1": 0.23045267489711935,
+          "acc5": 0.38271604938271603,
+          "ndcg5": 0.30994715986357246,
+          "top5_sha256": "dd0ed4704443c89ee88726712ce430e798ef278166e965564fbd1af5af555ab3",
+          "beats": [
+            false,
+            false,
+            false
+          ]
+        },
+        "validation": {
+          "params": [
+            0.35,
+            1.0,
+            0.0
+          ],
+          "n": 729,
+          "hits1": 190,
+          "hits5": 307,
+          "acc1": 0.2606310013717421,
+          "acc5": 0.42112482853223593,
+          "ndcg5": 0.34580437915210954,
+          "top5_sha256": "d6fc8839841e09506d92fb9c1f4c2562b8c4b81eb02a7a8c4ae7f78afb7ab45d",
+          "beats": [
+            true,
+            false,
+            true
+          ]
+        },
+        "test_tuned": {
+          "params": [
+            0.5,
+            1.0,
+            0.25
+          ],
+          "n": 729,
+          "hits1": 188,
+          "hits5": 313,
+          "acc1": 0.2578875171467764,
+          "acc5": 0.42935528120713307,
+          "ndcg5": 0.34767994690860965,
+          "top5_sha256": "6f5f28e0ae420bc4c783c8dd2047114bb0cba1a99899cd80ca2c059e744f4f5d",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        }
+      }
+    },
+    "melbourne": {
+      "city": "melbourne",
+      "train_count": 5504,
+      "dictionary": 4207,
+      "val_key": "a017eb5683a2017eede40124232858b1ec89871f5580e5808ec4af3cc99723de",
+      "test_key": "688344503f92728cbb7bc0dba036889b05a961c182725f1a9f25b8eec66c24b9",
+      "epochs": {
+        "dynamic": 2
+      },
+      "sthgcn": [
+        0.168,
+        0.318,
+        0.247
+      ],
+      "test": {
+        "ppt17": {
+          "params": null,
+          "n": 1151,
+          "hits1": 206,
+          "hits5": 384,
+          "acc1": 0.1789748045178106,
+          "acc5": 0.3336229365768897,
+          "ndcg5": 0.260090301074586,
+          "top5_sha256": "81293d21621f60c3f9b44b9da33a51c4c8c4ab44180ea0f0760f1467bb61b35c",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "validation": {
+          "params": [
+            0.5,
+            1.0,
+            0.0
+          ],
+          "n": 1151,
+          "hits1": 231,
+          "hits5": 418,
+          "acc1": 0.20069504778453517,
+          "acc5": 0.3631624674196351,
+          "ndcg5": 0.2857968075912001,
+          "top5_sha256": "e1e28494bc3dca21f6e16dd1c64169cefbe3ef98418d5139dc39ed17c224ac95",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "test_tuned": {
+          "params": [
+            0.75,
+            1.0,
+            0
+          ],
+          "n": 1151,
+          "hits1": 233,
+          "hits5": 421,
+          "acc1": 0.20243266724587317,
+          "acc5": 0.365768896611642,
+          "ndcg5": 0.28665998862720093,
+          "top5_sha256": "83f3e77853b51046979d7512cf7feb25fa7a1e9dfe37c67b1531f5f3d823ba81",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        }
+      }
+    },
+    "sydney": {
+      "city": "sydney",
+      "train_count": 7103,
+      "dictionary": 5224,
+      "val_key": "43cfd9d59b41ca9d1c424d65559c9c818d24942cc0b63fed0e109d3a04a82c4a",
+      "test_key": "2c4d12c83d9fc14be270cef6b1829226248c08ab332d3efa891b728b1d489b0a",
+      "epochs": {
+        "dynamic": 2
+      },
+      "sthgcn": [
+        0.227,
+        0.378,
+        0.307
+      ],
+      "test": {
+        "ppt17": {
+          "params": null,
+          "n": 1552,
+          "hits1": 325,
+          "hits5": 588,
+          "acc1": 0.20940721649484537,
+          "acc5": 0.3788659793814433,
+          "ndcg5": 0.2984741443965219,
+          "top5_sha256": "0b72a6c5ca34ad516979ee6c9372c3c3e356c9297ba5ba16d9bf8778665bda49",
+          "beats": [
+            false,
+            true,
+            false
+          ]
+        },
+        "validation": {
+          "params": [
+            0.5,
+            1.2,
+            0.0
+          ],
+          "n": 1552,
+          "hits1": 378,
+          "hits5": 628,
+          "acc1": 0.24355670103092783,
+          "acc5": 0.40463917525773196,
+          "ndcg5": 0.32749211960042757,
+          "top5_sha256": "32095b69b1ff64400f0748a14bae643a29cc1385536f458f91fcc9cde4f0d07a",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "test_tuned": {
+          "params": [
+            0.75,
+            1.0,
+            0
+          ],
+          "n": 1552,
+          "hits1": 383,
+          "hits5": 641,
+          "acc1": 0.24677835051546393,
+          "acc5": 0.41301546391752575,
+          "ndcg5": 0.3326503351025947,
+          "top5_sha256": "9da9e10aa702c5c10dfcb338e288f6f1d6c2f923eeb6bd89c85f49660b8ac9ec",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        }
+      }
+    },
+    "tangerang": {
+      "city": "tangerang",
+      "train_count": 11188,
+      "dictionary": 6447,
+      "val_key": "bcb066a43d284c36542aa87edd46c45805ef0a57018eb8cedc8cf7947cf80a10",
+      "test_key": "30d3378e123cc91bdc173b21d46acf6c4a7404a89cbc50383c83a5d049d85450",
+      "epochs": {
+        "static": 2,
+        "dynamic": 1
+      },
+      "sthgcn": [
+        0.293,
+        0.492,
+        0.4
+      ],
+      "test": {
+        "ppt17": {
+          "params": null,
+          "n": 2667,
+          "hits1": 748,
+          "hits5": 1271,
+          "acc1": 0.28046494188226473,
+          "acc5": 0.47656542932133483,
+          "ndcg5": 0.3862151619264029,
+          "top5_sha256": "e0b7b8efbad50503296506046ef1fe4bf63dd2b86446d5f701aa61c1f6562a87",
+          "beats": [
+            false,
+            false,
+            false
+          ]
+        },
+        "validation": {
+          "params": [
+            0.2,
+            1.2,
+            0.0
+          ],
+          "n": 2667,
+          "hits1": 879,
+          "hits5": 1425,
+          "acc1": 0.3295838020247469,
+          "acc5": 0.5343082114735658,
+          "ndcg5": 0.43929500967171564,
+          "top5_sha256": "ad150419333cc7c68d9a3c7d64ae49f6b3bf144a334848f7f0f4ebf76feab01f",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        },
+        "test_tuned": {
+          "params": [
+            0.35,
+            1.0,
+            0
+          ],
+          "n": 2667,
+          "hits1": 881,
+          "hits5": 1434,
+          "acc1": 0.3303337082864642,
+          "acc5": 0.5376827896512936,
+          "ndcg5": 0.44211047763283345,
+          "top5_sha256": "4d2de91f6043eed047e7154f2390d8e36f344f61742be95b7fb5606ebffce39c",
+          "beats": [
+            true,
+            true,
+            true
+          ]
+        }
+      }
+    }
+  }
+}
