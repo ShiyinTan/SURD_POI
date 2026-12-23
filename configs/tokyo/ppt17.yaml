@@ -1,0 +1,12 @@
+# Tokyo matched PPT-17 settings. Shared defaults stay in configs/global/ppt17.yaml.
+model: ppt17_dynamic
+surd_route: both
+lambda_surd: 0.1
+epochs: 8
+lr: 0.001
+stat_lr: 0.025
+rounds: 8
+selected:
+  dynamic: 2
+validation: [1.0, 1.2, 0.0]
+test_tuned: [1.0, 1.2, 0]

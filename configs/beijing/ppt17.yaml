@@ -1,0 +1,13 @@
+# Beijing matched PPT-17 settings. Shared defaults stay in configs/global/ppt17.yaml.
+model: ppt17_warm
+surd_route: both
+lambda_surd: 0.2
+epochs: 8
+lr: 0.002
+stat_lr: 0.025
+rounds: 8+2
+selected:
+  static: 6
+  dynamic: 1
+validation: [0.1, 0.8, 0.0]
+test_tuned: [0.35, 1.2, 0]

@@ -303,7 +303,33 @@ class Stream {
         if (ids.empty())
             ids.push_back(-1);
     }
-    void query(int end, I before, vector<int> &ids, vector<Features> &out) {
+    // Nonzeros of the user, trail, co-visit and compact-support spatial kernels.
+    // Independent of labels, score order and any budget. The dense field is
+    // evaluated on every column, including those without any of these signals.
+    void support(const Visit &q, int start, int end, vector<int> &ids) {
+        for (int i = start; i <= end; ++i)
+            ids.push_back(events[i].p);
+        for (int i : person[q.u])
+            ids.push_back(events[i].p);
+        for (auto [p, _] : place[q.p].cooccur)
+            ids.push_back(p);
+        if (valid(q.xyz)) {
+            auto [x, y, z] = cell(q.xyz);
+            for (int i = x - 1; i <= x + 1; ++i)
+                for (int j = y - 1; j <= y + 1; ++j)
+                    for (int k = z - 1; k <= z + 1; ++k) {
+                        auto found = cells.find({i, j, k});
+                        if (found != cells.end())
+                            for (int p : found->second)
+                                if (km(q.xyz, place[p].xyz) <= .25)
+                                    ids.push_back(p);
+                    }
+        }
+        sort(ids.begin(), ids.end());
+        ids.erase(lower_bound(ids.begin(), ids.end(), n), ids.end());
+        ids.erase(unique(ids.begin(), ids.end()), ids.end());
+    }
+    void query(int end, I before, vector<int> &ids, vector<Features> &out, bool field = false) {
         const auto &q = events.at(end);
         if (q.t >= before)
             throw invalid_argument("prefix includes a tied or future check-in");
@@ -313,10 +339,13 @@ class Stream {
         const double h = hour(q.t);
         const int dow = weekday(q.t);
         const I now = before - 1;
-        retrieve(q, start, end, ids);
+        if (field)
+            support(q, start, end, ids);
+        else
+            retrieve(q, start, end, ids);
         size_t base = out.size();
         out.resize(base + ids.size());
-        if (ids[0] < 0)
+        if (ids.empty() || ids[0] < 0)
             return;
         unordered_map<int, int> pos;
         unordered_set<int> prefix;
@@ -573,6 +602,42 @@ class Stream {
         person.resize(nu);
         latest.assign(nt, -1);
     }
+    // Dense mass at every eligible POI, plus ragged residual features.
+    py::tuple field_batch(Buffer<I> last, Buffer<I> cut, Buffer<I> dictionary) {
+        auto end = last.unchecked<1>();
+        auto before = cut.unchecked<1>();
+        auto vocab = dictionary.unchecked<1>();
+        if (end.shape(0) != before.shape(0))
+            throw invalid_argument("unaligned inputs");
+        for (int j = 0; j < vocab.shape(0); ++j)
+            if (vocab(j) < 0 || vocab(j) >= n || (j && vocab(j) <= vocab(j - 1)))
+                throw invalid_argument("bad dictionary");
+        py::array_t<float> mass({end.shape(0), vocab.shape(0)});
+        auto dst = mass.mutable_unchecked<2>();
+        vector<int> ids, groups, local;
+        vector<Features> x;
+        vector<I> observed;
+        for (int i = 0; i < end.shape(0); i++) {
+            advance(before(i));
+            local.clear();
+            query(end(i), before(i), local, x, true);
+            const auto &q = events.at(end(i));
+            for (int j = 0; j < vocab.shape(0); ++j) {
+                const auto &s = place[vocab(j)];
+                double d = km(q.xyz, s.xyz);
+                double proximity = isfinite(d) ? 1. / (1. + d) : .15;
+                dst(i, j) = (.025 + s.stops + .12 * s.arrivals + .015 * s.visits)
+                            * (.1 + proximity);
+            }
+            ids.insert(ids.end(), local.begin(), local.end());
+            groups.push_back(local.size());
+            observed.push_back(cursor);
+        }
+        return py::make_tuple(
+            py::array_t<int>(ids.size(), ids.data()), py::array_t<int>(groups.size(), groups.data()),
+            py::array_t<float>({int(x.size()), 104}, x.empty() ? nullptr : x.front().data()),
+            py::array_t<I>(observed.size(), observed.data()), mass);
+    }
     py::tuple batch(Buffer<I> last, Buffer<I> cut) {
         auto end = last.unchecked<1>();
         auto before = cut.unchecked<1>();
@@ -599,5 +664,6 @@ class Stream {
 PYBIND11_MODULE(_global_stream, m) {
     py::class_<Stream>(m, "Stream")
         .def(py::init<Buffer<I>, Buffer<double>, Buffer<I>, int>())
+        .def("field_batch", &Stream::field_batch)
         .def("batch", &Stream::batch);
 }

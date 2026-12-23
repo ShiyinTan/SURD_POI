@@ -16,7 +16,7 @@ class PPT17(FullPPT):
         if self.base.shape != (len(NAMES),):
             raise ValueError("expected 16 POI-dependent weights")
         self.log_gain = nn.Parameter(torch.tensor(float(cfg["neural_gain"])).log())
-        self.stat_set = str(cfg.get("stat_set", "all") or "all").lower()
+        self.stat_set = str(cfg.get("stat_set", "all")).lower()
         if self.stat_set not in {"all", "first7", "new"}:
             raise ValueError("stat_set must be all, first7, or new")
         mask = torch.ones(len(NAMES))

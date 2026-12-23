@@ -51,6 +51,8 @@ def profile_for(city, cfg, kind):
             }
         )
         profile["feature_order"] = list(NAMES)
+    if kind in ("original", "gated") and cfg.get("surd_route", "both") != "both":
+        profile["surd_route"] = cfg["surd_route"]
     return profile
 
 
